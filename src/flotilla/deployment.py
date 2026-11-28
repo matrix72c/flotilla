@@ -9,6 +9,8 @@ read-only runtime layer mounts. They never read the configuration's internal tab
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
@@ -19,10 +21,9 @@ from typing import TYPE_CHECKING, Any
 
 from flotilla.config import PlatformConfig, platform_key
 from flotilla.core.anchor import Anchor
-from flotilla.environment import read_env_file
 from flotilla.models.plan import TrialPlan
+from flotilla.models.platform import memory
 from flotilla.platform.base import SharedVolume
-from flotilla.resources import memory
 from flotilla.runtime.client import Flotilla, with_options
 from flotilla.runtime.types import CleanupError, OpenOptions, RuntimeEvent
 
@@ -327,3 +328,36 @@ class Deployment:
             if not report.clean:
                 raise CleanupError(report)
         return results
+
+
+# Explicit credential-file loading for CPU tools; never execute shell code.
+
+
+def load_env_file(path: str | Path) -> None:
+    """Load literal KEY=value assignments. No expansion, sourcing or logging values."""
+    os.environ.update(read_env_file(path))
+
+
+def read_env_file(path: str | Path) -> dict[str, str]:
+    """Parse literal KEY=value assignments without touching the process environment."""
+    values: dict[str, str] = {}
+    for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, sep, raw = line.partition("=")
+        key = key.strip()
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise ValueError(f"invalid environment assignment at line {number}")
+        try:
+            parts = shlex.split(raw, comments=True)
+        except ValueError:
+            raise ValueError(f"invalid environment quoting at line {number}") from None
+        if len(parts) > 1:
+            raise ValueError(f"quote whitespace in environment value at line {number}")
+        if key in values:
+            raise ValueError(f"duplicate environment variable {key} at line {number}")
+        values[key] = parts[0] if parts else ""
+    return values

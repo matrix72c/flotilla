@@ -8,7 +8,7 @@ from flotilla.capabilities import Evidence, ProbeSettings
 from flotilla.core.anchor import Anchor, AnchorSettings
 from flotilla.platform.base import ErrorCategory, ExecResult, FlotillaError, ProcessSpec
 from flotilla.probe import _Run
-from flotilla.probe_checks import _mountinfo, attempt, storage
+from flotilla.probe.checks import _mountinfo, attempt, storage
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 SETTINGS = ProbeSettings(image="probe@sha256:" + "a" * 64, share_release="r1", endpoint="http://os.test")
@@ -34,7 +34,7 @@ async def test_each_storage_restriction_stands_or_falls_on_its_own(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch, broken: str | None
 ) -> None:
     """One restriction failing must not take the others' evidence with it."""
-    from flotilla import probe_checks
+    from flotilla.probe import checks
 
     SharedTree(platform)
     anchor = Anchor(platform, clock, "storage-test", AnchorSettings(image="anchor"))
@@ -66,7 +66,7 @@ async def test_each_storage_restriction_stands_or_falls_on_its_own(
         return Evidence(True, "independent test observation")
 
     platform.set_exec_handler(execute)
-    monkeypatch.setattr(probe_checks, "no_auto_mount", no_mount)
+    monkeypatch.setattr(checks, "no_auto_mount", no_mount)
     try:
         results = await clock.run(storage(run))
         assert results["no_auto_mount"].held is (broken != "no_auto_mount")

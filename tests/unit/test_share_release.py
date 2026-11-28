@@ -16,10 +16,10 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from flotilla.busybox import BUSYBOX_SHA256
 from flotilla.core.anchor import Anchor, AnchorSettings
 from flotilla.platform.base import ErrorCategory, FlotillaError
 from flotilla.share import release as share_release
+from flotilla.share.busybox import BUSYBOX_SHA256
 from flotilla.share.release import (
     ANCHOR_BUSYBOX,
     BUILTIN_COMPONENT,

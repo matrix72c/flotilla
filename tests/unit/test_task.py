@@ -11,7 +11,7 @@ import pytest
 from flotilla.cli import main
 from flotilla.compose.task import TaskError, find_tasks, load_task
 from flotilla.config import PlatformConfig
-from flotilla.scan import scan
+from flotilla.inspect import scan
 from flotilla.testing.config import toml_file
 from flotilla.testing.planning import _caps
 

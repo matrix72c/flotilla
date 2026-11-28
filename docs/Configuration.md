@@ -15,7 +15,7 @@ client-side path must be absolute: a spec outlives the directory it was written 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `backend` | `"opensandbox"` | Sandbox backend. The built-in `opensandbox` backend reads `[opensandbox]`; any other name must be a backend registered in the `BACKENDS` table in `flotilla/config.py` |
+| `backend` | `"opensandbox"` | Sandbox backend. The built-in `opensandbox` backend reads `[opensandbox]`; any other name must be a backend registered in the `BACKENDS` table in the `flotilla/config` package |
 | `[backends.<name>]` | | The selected third-party backend's settings, validated by that backend. Every backend table has `endpoint` and `credential_env` with the same meaning as in `[opensandbox]` |
 
 A configuration contains exactly one backend table: `[opensandbox]` for the built-in backend, or `[backends.<name>]` matching `backend`. See [Writing a backend](Writing_a_Backend.md).

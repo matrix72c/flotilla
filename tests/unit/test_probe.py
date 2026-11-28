@@ -30,7 +30,7 @@ async def test_an_unmeasured_restriction_is_never_evidence_that_it_holds(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The fake platform answers no isolation check, so every property must come back not held."""
-    from flotilla import probe_checks
+    from flotilla.probe import checks
 
     anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor@sha256:abc"))
     await clock.run(anchor.start())
@@ -42,7 +42,7 @@ async def test_an_unmeasured_restriction_is_never_evidence_that_it_holds(
         await run.anchor.mkdir(f"launches/Lp/{run.run_id}", stage="prepare")
         return IsolationEvidence()
 
-    monkeypatch.setattr(probe_checks, "measure", nothing)
+    monkeypatch.setattr(checks, "measure", nothing)
     evidence = await clock.run(probe(platform, clock, anchor, SETTINGS))
     assert evidence.gaps() == list(evidence.gaps())  # every property, in declaration order
     assert len(evidence.gaps()) == 7
@@ -56,7 +56,7 @@ async def test_an_unmeasured_restriction_is_never_evidence_that_it_holds(
 async def test_a_check_that_raises_does_not_become_evidence(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from flotilla.probe_checks import attempt
+    from flotilla.probe.checks import attempt
 
     async def explode() -> None:
         raise RuntimeError("private remote response")
@@ -71,7 +71,7 @@ async def test_a_check_that_raises_does_not_become_evidence(
 async def test_cleanup_on_cancellation(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from flotilla import probe_checks
+    from flotilla.probe import checks
 
     anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor"))
     await clock.run(anchor.start())
@@ -80,7 +80,7 @@ async def test_cleanup_on_cancellation(
         await run._create(run._spec("pending"))
         raise asyncio.CancelledError()
 
-    monkeypatch.setattr(probe_checks, "measure", cancelled)
+    monkeypatch.setattr(checks, "measure", cancelled)
     with pytest.raises(asyncio.CancelledError):
         await clock.run(probe(platform, clock, anchor, SETTINGS))
     assert [iid for iid in platform.iids() if PROBE_LABEL in platform.spec_of(iid).labels] == []
@@ -91,7 +91,7 @@ async def test_cleanup_on_cancellation(
 async def test_unconfirmed_deletion_fails_cleanup_without_echoing_the_remote_message(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from flotilla import probe_checks
+    from flotilla.probe import checks
 
     anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor"))
     await clock.run(anchor.start())
@@ -106,7 +106,7 @@ async def test_unconfirmed_deletion_fails_cleanup_without_echoing_the_remote_mes
         monkeypatch.setattr(platform, "delete", fail_delete)
         return IsolationEvidence()
 
-    monkeypatch.setattr(probe_checks, "measure", create)
+    monkeypatch.setattr(checks, "measure", create)
     evidence = await clock.run(probe(platform, clock, anchor, SETTINGS))
     assert not evidence.cleanup.held
     assert "not confirmed deleted" in evidence.cleanup.observed

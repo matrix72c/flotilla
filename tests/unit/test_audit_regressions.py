@@ -14,8 +14,8 @@ from flotilla.compose.plan_task import PlanError, synthesize_command
 from flotilla.compose.task import load_task
 from flotilla.config import ResourceDefaults
 from flotilla.core.admission import admission_errors
+from flotilla.inspect import scan
 from flotilla.platform.base import Capabilities
-from flotilla.scan import scan
 from flotilla.testing.planning import APP, FakeConfigs, _caps, _task, plan, plan_project
 
 

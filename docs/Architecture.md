@@ -31,8 +31,8 @@ Bottom up; each layer may import the layers below it, and the import contracts i
 | `models` | The vocabulary every layer passes around: plans, verification shapes, errors | `models is the bottom of the graph` |
 | `platform` | The sandbox protocol (`platform.base`) and the backends behind it | `platform does not depend on core` |
 | `core` | Trial lifecycle: labels, renewal, reconciliation, cleanup, capacity, transfers | `core depends only on platform.base` |
-| `compose` | Task resolution: Compose project in, `TrialPlan` out; offline and stateless | `compose resolves tasks and nothing else`, `offline path (compose/scan) does not call the platform` |
-| `runtime` | Admission, environment handles, monitoring, the maintenance loop | `runtime does not plan or grade tasks`, `runtime does not import adapters`, `runtime does not inspect or scan` |
+| `compose` | Task resolution: Compose project in, `TrialPlan` out; offline and stateless | `compose resolves tasks and nothing else`, `offline path (compose) does not call the platform` |
+| `runtime` | Admission, environment handles, monitoring, the maintenance loop | `runtime does not plan or grade tasks`, `runtime does not import adapters`, `runtime does not inspect` |
 | `config` | The platform spec; plans tasks lazily through `plan_for` | the `compose` and `runtime` contracts above, read from below |
 | `deployment` | The consumer entry point; wraps `config` in `plan`, `plan_environment`, clients, validation | `integrations, probe, cli, and testing are outermost` |
 | integrations, probe, cli, testing | Consumers of the whole stack; nothing internal imports them | same contract |
@@ -64,7 +64,7 @@ flowchart LR
 
 `runtime` owns admission, environment handles, monitoring, and cleanup. Each client has one maintenance loop in a separate thread. Diagnostic callbacks use a bounded dispatcher thread; local file reads use owned thread work that must settle before their directory is removed.
 
-`backends` defines the settings table and the `Backend` protocol; `BACKENDS` in `flotilla/config.py` selects the platform: the built-in OpenSandbox backend or another in-tree backend, and every caller (runtime, probe, GC, share) constructs it through `PlatformConfig.build_platform`. See [Writing a backend](Writing_a_Backend.md).
+`backends` defines the settings table and the `Backend` protocol; `BACKENDS` in the `flotilla/config` package selects the platform: the built-in OpenSandbox backend or another in-tree backend, and every caller (runtime, probe, GC, share) constructs it through `PlatformConfig.build_platform`. See [Writing a backend](Writing_a_Backend.md).
 
 `core` depends on the Platform protocol and injected Clock. Its anchor is a renewable sandbox mounting the shared root. Launch and trial labels allow reconciliation after uncertain creates; a create response timeout does not imply that creation failed. Startup reserves replacement capacity and uses actual dependency gates. Cleanup releases capacity only after deletion is confirmed.
 

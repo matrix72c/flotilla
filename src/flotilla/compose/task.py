@@ -12,7 +12,7 @@ from typing import Any
 from flotilla.compose import parse
 from flotilla.compose.model import MAIN, Finding, Project
 from flotilla.compose.paths import confined
-from flotilla.resources import cpu, memory
+from flotilla.models.platform import cpu, memory
 
 TASK_FILE = "task.toml"
 ENV_DIR = "environment"

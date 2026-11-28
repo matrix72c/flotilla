@@ -10,7 +10,6 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any, Literal, cast
 
-from flotilla import resources as resource_values
 from flotilla.compose.model import (
     MAIN,
     Condition,
@@ -25,9 +24,9 @@ from flotilla.compose.model import (
     VolumeMount,
 )
 from flotilla.compose.paths import valid_name
+from flotilla.compose.units import parse_duration
 from flotilla.models.filesystem import TmpfsMount, memory_bytes, validate_mounts
-from flotilla.models.platform import TASK_DEVICE_PATHS, TaskDevice
-from flotilla.units import parse_duration
+from flotilla.models.platform import TASK_DEVICE_PATHS, TaskDevice, cpu, memory
 
 DEFAULT_NETWORK = "default"
 KEEPALIVE = ("sh", "-c", "sleep infinity")
@@ -641,7 +640,7 @@ def _tmpfs_mount(target: object, options: Mapping[str, object], path: str, c: _C
     try:
         if not isinstance(target, str):
             raise ValueError("tmpfs target must be a canonical absolute directory")
-        size = memory_bytes(resource_values.memory(options["size"])) if "size" in options else None
+        size = memory_bytes(memory(options["size"])) if "size" in options else None
         mode = options.get("mode", "1777")
         if isinstance(mode, str) and re.fullmatch(r"[0-7]{1,4}", mode):
             mode = int(mode, 8)
@@ -667,7 +666,7 @@ def _shm_size(value: object, path: str, c: _Collector) -> int | None:
     try:
         if isinstance(value, bool):
             raise ValueError("shm_size must be a byte count or K/M/G/T quantity")
-        return memory_bytes(resource_values.memory(value))
+        return memory_bytes(memory(value))
     except ValueError as exc:
         c.reject(path, str(exc))
         return None
@@ -978,8 +977,8 @@ def _resources(raw: Mapping[str, Any], path: str, c: _Collector) -> dict[str, st
             c.reject(f"{path}.deploy.resources.limits.{key}", "unsupported resource limit")
     out = {}
     for field, alias, dest, parse in (
-        ("cpus", "cpus", "cpu", resource_values.cpu),
-        ("mem_limit", "memory", "memory", resource_values.memory),
+        ("cpus", "cpus", "cpu", cpu),
+        ("mem_limit", "memory", "memory", memory),
     ):
         try:
             direct = parse(raw[field]) if field in raw else None

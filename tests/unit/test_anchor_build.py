@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 
 from flotilla import anchor_build
-from flotilla.anchor_assets.extract_busybox import extract
 from flotilla.anchor_build import AnchorBuildOptions, build_anchor
+from flotilla.anchor_build.assets.extract_busybox import extract
 
 LOCAL = "sha256:" + "2" * 64
 REMOTE = "sha256:" + "3" * 64
@@ -235,7 +235,7 @@ def test_busybox_tampering_never_writes_output(tmp_path: Path, stage: str) -> No
 
 
 def test_packaged_assets_build_a_busybox_only_anchor() -> None:
-    assets = Path(anchor_build.__file__).parent / "anchor_assets"
+    assets = Path(anchor_build.__file__).parent / "assets"
     dockerfile = (assets / "Dockerfile").read_text()
     verify = (assets / "verify.sh").read_text()
     assert "FROM scratch" in dockerfile

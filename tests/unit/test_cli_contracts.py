@@ -9,7 +9,7 @@ from flotilla.anchor_build import AnchorBuildOptions, AnchorBuildResult
 from flotilla.capabilities import ISOLATION_PROPERTIES, UNMEASURED, IsolationEvidence
 from flotilla.cli import _build_parser, main
 from flotilla.config import ConfigError, PlatformConfig
-from flotilla.environment import load_env_file
+from flotilla.deployment import load_env_file
 from flotilla.testing.config import config
 from flotilla.testing.reports import evidence, no, ok
 

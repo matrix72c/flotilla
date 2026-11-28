@@ -432,10 +432,9 @@ async def test_configured_create_timeout_reaches_http(
 ) -> None:
     import httpx
 
-    from flotilla import config
     from flotilla.platform.base import ExternalPolicy, InstanceSpec
     from flotilla.platform.base import Resources as PlatformResources
-    from flotilla.platform.opensandbox import OpenSandboxPlatform, build
+    from flotilla.platform.opensandbox import OpenSandboxPlatform, backend, build
     from flotilla.runtime import manager
 
     cfg, fake, _ = deployment
@@ -453,7 +452,7 @@ async def test_configured_create_timeout_reaches_http(
         built.update(kwargs)
         return build(**kwargs, transport=httpx.MockTransport(handle))
 
-    monkeypatch.setattr(config, "build_opensandbox", factory)
+    monkeypatch.setattr(backend, "build_opensandbox", factory)
     # The CLI commands construct through `build_platform`; the runtime must reach the same factory.
     platform = (
         cfg.build_platform(clock=SystemClock(), caps=fake.caps) if entry == "config" else manager.Manager(cfg).platform

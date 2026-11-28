@@ -16,8 +16,8 @@ from typing import Any
 
 from flotilla.config import PlatformConfig
 from flotilla.models.plan import TrialPlan
+from flotilla.models.platform import cpu, memory
 from flotilla.platform.base import Resources
-from flotilla.resources import cpu, memory
 from flotilla.runtime.environment import Environment
 from flotilla.runtime.events import EventDispatcher
 from flotilla.runtime.manager import Manager
