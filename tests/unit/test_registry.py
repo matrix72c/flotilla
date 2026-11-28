@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -59,7 +60,7 @@ ROUTES = {
 
 def test_reads_the_config_section_of_the_image_config() -> None:
     with configs(ROUTES) as images:
-        assert images.image_config(f"{NAME}@{DIGEST}") == CONFIG
+        assert images.resolve(f"{NAME}@{DIGEST}") == (f"{NAME}@{DIGEST}", CONFIG)
 
 
 def test_a_multi_platform_index_resolves_to_the_amd64_manifest() -> None:
@@ -69,49 +70,96 @@ def test_a_multi_platform_index_resolves_to_the_amd64_manifest() -> None:
         f"/v2/ns/app/blobs/{BLOB}": IMAGE,
     }
     with configs(routes) as images:
-        assert images.image_config(f"{NAME}@{DIGEST}") == CONFIG
+        assert images.resolve(f"{NAME}@{DIGEST}") == (f"{NAME}@{DIGEST}", CONFIG)
 
 
 def test_an_index_without_amd64_is_refused() -> None:
     index = {**INDEX, "manifests": INDEX["manifests"][:1]}
     with configs({f"/v2/ns/app/manifests/{DIGEST}": index}) as images, pytest.raises(RegistryError, match="amd64"):
-        images.image_config(f"{NAME}@{DIGEST}")
+        images.resolve(f"{NAME}@{DIGEST}")
 
 
 def test_a_non_amd64_image_is_refused() -> None:
     routes = {**ROUTES, f"/v2/ns/app/blobs/{BLOB}": {**IMAGE, "architecture": "arm64"}}
     with configs(routes) as images, pytest.raises(RegistryError, match="linux/amd64"):
-        images.image_config(f"{NAME}@{DIGEST}")
+        images.resolve(f"{NAME}@{DIGEST}")
 
 
 @pytest.mark.parametrize(
     "reference",
     [
-        "registry.example.com/ns/app:latest",
-        "registry.example.com/ns/app",
         f"registry.example.com/ns/app@md5:{'a' * 32}",
         f"registry.example.com/ns/app@sha256:{'a' * 63}",
+        f"registry.example.com/ns/app@{DIGEST}:{DIGEST}",
         f"app@{DIGEST}",  # no registry host, so there is nothing to read from
+        "registry.example.com/ns/app:late:st",
     ],
 )
-def test_only_a_digest_pinned_reference_with_a_host_is_accepted(reference: str) -> None:
-    """A tag can move between runs, so it cannot name the image a trial ran."""
+def test_a_reference_that_names_nothing_readable_is_refused(reference: str) -> None:
     with configs(ROUTES) as images, pytest.raises(RegistryError):
-        images.image_config(reference)
+        images.resolve(reference)
+
+
+def test_a_tag_is_resolved_once_and_the_plan_sees_the_digest() -> None:
+    """A tag is read once per process and pinned: the run records the digest the tag named."""
+    seen: list[str] = []
+
+    def tagged(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=MANIFEST, headers={"docker-content-digest": DIGEST})
+
+    routes = {
+        "/v2/ns/app/manifests/v1": tagged,
+        f"/v2/ns/app/manifests/{DIGEST}": MANIFEST,
+        f"/v2/ns/app/blobs/{BLOB}": IMAGE,
+    }
+    with configs(routes, record=seen) as images:
+        for _ in range(2):
+            assert images.resolve(f"{NAME}:v1") == (f"{NAME}@{DIGEST}", CONFIG)
+    assert seen == [
+        "/v2/ns/app/manifests/v1",
+        f"/v2/ns/app/manifests/{DIGEST}",
+        f"/v2/ns/app/blobs/{BLOB}",
+    ]
+
+
+def test_a_bare_repository_name_reads_the_implicit_latest_tag() -> None:
+    def tagged(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=MANIFEST, headers={"docker-content-digest": DIGEST})
+
+    routes = {
+        "/v2/ns/app/manifests/latest": tagged,
+        f"/v2/ns/app/manifests/{DIGEST}": MANIFEST,
+        f"/v2/ns/app/blobs/{BLOB}": IMAGE,
+    }
+    with configs(routes) as images:
+        assert images.resolve(NAME) == (f"{NAME}@{DIGEST}", CONFIG)
+
+
+def test_a_tag_without_a_digest_header_is_pinned_by_the_body_hash() -> None:
+    # httpx writes JSON compact; the hash is of exactly the bytes the registry sent.
+    body = json.dumps(MANIFEST, separators=(",", ":")).encode()
+    computed = "sha256:" + hashlib.sha256(body).hexdigest()
+    routes = {
+        "/v2/ns/app/manifests/v1": MANIFEST,
+        f"/v2/ns/app/manifests/{computed}": MANIFEST,
+        f"/v2/ns/app/blobs/{BLOB}": IMAGE,
+    }
+    with configs(routes) as images:
+        assert images.resolve(f"{NAME}:v1") == (f"{NAME}@{computed}", CONFIG)
 
 
 def test_one_read_per_digest_however_many_callers_ask() -> None:
     seen: list[str] = []
     with configs(ROUTES, record=seen) as images:
         for _ in range(3):
-            assert images.image_config(f"{NAME}@{DIGEST}") == CONFIG
+            assert images.resolve(f"{NAME}@{DIGEST}") == (f"{NAME}@{DIGEST}", CONFIG)
     assert seen == [f"/v2/ns/app/manifests/{DIGEST}", f"/v2/ns/app/blobs/{BLOB}"]
 
 
 def test_a_stored_config_is_read_back_without_the_registry(tmp_path: Path) -> None:
     """A digest names one config forever, so a cached entry can never be stale."""
     with configs(ROUTES, store=tmp_path) as images:
-        assert images.image_config(f"{NAME}@{DIGEST}") == CONFIG
+        assert images.resolve(f"{NAME}@{DIGEST}") == (f"{NAME}@{DIGEST}", CONFIG)
     stored = tmp_path / f"{DIGEST.replace(':', '-')}.json"
     assert json.loads(stored.read_text()) == CONFIG
 
@@ -119,7 +167,7 @@ def test_a_stored_config_is_read_back_without_the_registry(tmp_path: Path) -> No
         raise AssertionError(f"a cached digest must not be fetched again: {request.url}")
 
     with configs({f"/v2/ns/app/manifests/{DIGEST}": refuse}, store=tmp_path) as images:
-        assert images.image_config(f"{NAME}@{DIGEST}") == CONFIG
+        assert images.resolve(f"{NAME}@{DIGEST}") == (f"{NAME}@{DIGEST}", CONFIG)
 
 
 def test_a_challenge_is_answered_at_the_realm_the_registry_names() -> None:
@@ -148,7 +196,7 @@ def test_a_challenge_is_answered_at_the_realm_the_registry_names() -> None:
         "/token": token,
     }
     with configs(routes, credentials={HOST: ("user", "secret")}) as images:
-        assert images.image_config(f"{NAME}@{DIGEST}") == CONFIG
+        assert images.resolve(f"{NAME}@{DIGEST}") == (f"{NAME}@{DIGEST}", CONFIG)
     assert len(issued) == 1
     assert issued[0].url.host == "auth.example.com"
     assert dict(issued[0].url.params) == {"service": "svc", "scope": "repository:ns/app:pull"}
@@ -163,7 +211,7 @@ def test_a_realm_that_is_not_https_is_refused() -> None:
         configs({f"/v2/ns/app/manifests/{DIGEST}": manifest}) as images,
         pytest.raises(RegistryError, match="https token realm"),
     ):
-        images.image_config(f"{NAME}@{DIGEST}")
+        images.resolve(f"{NAME}@{DIGEST}")
 
 
 def test_a_realm_that_hands_back_no_token_is_refused() -> None:
@@ -172,7 +220,7 @@ def test_a_realm_that_hands_back_no_token_is_refused() -> None:
 
     routes = {f"/v2/ns/app/manifests/{DIGEST}": manifest, "/token": {"expires_in": 300}}
     with configs(routes) as images, pytest.raises(RegistryError, match="no token"):
-        images.image_config(f"{NAME}@{DIGEST}")
+        images.resolve(f"{NAME}@{DIGEST}")
 
 
 def test_a_second_401_is_reported_rather_than_retried_forever() -> None:
@@ -181,13 +229,13 @@ def test_a_second_401_is_reported_rather_than_retried_forever() -> None:
 
     routes = {f"/v2/ns/app/manifests/{DIGEST}": manifest, "/token": {"token": "wrong"}}
     with configs(routes) as images, pytest.raises(RegistryError, match=r"HTTP 401|refused the credentials"):
-        images.image_config(f"{NAME}@{DIGEST}")
+        images.resolve(f"{NAME}@{DIGEST}")
 
 
 def test_a_manifest_without_a_config_blob_is_refused() -> None:
     routes = {f"/v2/ns/app/manifests/{DIGEST}": {"mediaType": MANIFEST["mediaType"], "layers": []}}
     with configs(routes) as images, pytest.raises(RegistryError, match="no config blob"):
-        images.image_config(f"{NAME}@{DIGEST}")
+        images.resolve(f"{NAME}@{DIGEST}")
 
 
 def test_an_unreachable_registry_is_a_registry_error() -> None:
@@ -196,4 +244,4 @@ def test_an_unreachable_registry_is_a_registry_error() -> None:
 
     client = httpx.Client(transport=httpx.MockTransport(fail))
     with ImageConfigs(client=client) as images, pytest.raises(RegistryError, match="cannot read"):
-        images.image_config(f"{NAME}@{DIGEST}")
+        images.resolve(f"{NAME}@{DIGEST}")

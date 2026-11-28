@@ -71,7 +71,7 @@ The probe writes nothing. It prints each isolation property with what it observe
 
 ## 4. Task directories and input roots
 
-Every service image must already be published where the platform can pull from, and named by digest. Task directories are not deployed at all: a run names them directly, and the client reads and uploads them (see [Running tasks](Native_Tasks.md)); a dataset must only stay unchanged while jobs are reading it.
+Every service image must already be published where the platform can pull from, by digest or by tag — a tag is pinned when the task is planned. Task directories are not deployed at all: a run names them directly, and the client reads and uploads them (see [Running tasks](Native_Tasks.md)); a dataset must only stay unchanged while jobs are reading it.
 
 What a deployment does declare is the storage roots. Keep `storage` on storage this deployment owns, and declare other owners' read-only shares as named input roots:
 

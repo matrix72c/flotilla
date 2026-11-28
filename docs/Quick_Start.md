@@ -48,7 +48,8 @@ confirmed cleanup. Run it once per deployment, before running any task on it.
 
 A dataset is a directory of task directories; keep it wherever the client can read it. Nothing is
 published or staged: the run names a task directory, and Flotilla uploads what each service needs
-into its sandbox. Every image must be named by digest (`repo@sha256:...`) and declare a root `USER`.
+into its sandbox. Every image is named by digest or tag (`repo@sha256:...`, `repo:tag`; a tag is
+pinned when planned) and must declare a root `USER`.
 See [Running tasks](Native_Tasks.md) for the task layout and binding rules.
 
 ## 4. Execute

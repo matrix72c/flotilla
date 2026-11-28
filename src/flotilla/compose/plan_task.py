@@ -8,7 +8,8 @@ registry read per distinct image.
 
 The only input flotilla cannot compute is the image config (`Entrypoint`, `Cmd`, `WorkingDir`,
 `User`), which the platform does not read on its own. That comes from `ImageConfigs`, keyed by
-digest and so cacheable forever.
+digest and so cacheable forever. A service's image is pinned when it is read: the plan's units
+name images by digest even when the task named a tag.
 
 Task files are never published: each sandbox that needs a file or directory gets it uploaded by
 the client before it starts, and only references that share live storage become a shared volume
@@ -55,9 +56,9 @@ class PlanError(ValueError):
 
 
 class ImageConfigSource(Protocol):
-    """Reads the `config` section of an image config, by digest."""
+    """Pins an image reference to a digest and reads that image's `config` section."""
 
-    def image_config(self, pinned: str) -> Mapping[str, Any]: ...
+    def resolve(self, image: str) -> tuple[str, Mapping[str, Any]]: ...
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,9 @@ def plan_task(
     if missing:
         raise PlanError(f"{task.name}: no resources resolved for {missing}")
 
-    meta = {name: _meta(name, svc, configs) for name, svc in project.services.items()}
+    resolved = {name: _meta(name, svc, configs) for name, svc in project.services.items()}
+    images = {name: image for name, (image, _) in resolved.items()}
+    meta = {name: m for name, (_, m) in resolved.items()}
     prefix = _env_prefix(task)
     layout = classify(project.services, _is_file(task_dir, prefix))
     # `svc.environment` includes `env_file` and overrides the image's own ENV.
@@ -111,7 +114,7 @@ def plan_task(
         # A Harbor task's agent always works in `main`, which `normalize` guarantees exists.
         agent_service=MAIN,
         units={
-            name: _unit(svc, meta[name], env[name], resources[name], layout, prefix)
+            name: _unit(images[name], svc, meta[name], env[name], resources[name], layout, prefix)
             for name, svc in project.services.items()
         },
         networks=_networks(project),
@@ -185,8 +188,9 @@ def synthesize_command(svc: Service, meta: ImageMeta) -> tuple[str, ...] | None:
     return (*entrypoint, *cmd) or None
 
 
-def _meta(service: str, svc: Service, configs: ImageConfigSource) -> ImageMeta:
-    """The image's own `Entrypoint` / `Cmd` / `WorkingDir`, plus the identity to run as.
+def _meta(service: str, svc: Service, configs: ImageConfigSource) -> tuple[str, ImageMeta]:
+    """The service's image pinned to a digest, plus that image's own `Entrypoint` / `Cmd` /
+    `WorkingDir` and the identity to run as.
 
     An explicit Compose `user` makes the image `USER` irrelevant. A named identity is refused
     rather than resolved: resolving it meant creating a container from the image and reading its
@@ -195,7 +199,7 @@ def _meta(service: str, svc: Service, configs: ImageConfigSource) -> ImageMeta:
     """
     if svc.image is None:
         raise PlanError(f"service {service} declares no image")
-    config = configs.image_config(svc.image)
+    image, config = configs.resolve(svc.image)
     image_user = str(config.get("User") or "")
     if image_user not in ROOT_USERS:
         raise PlanError(
@@ -213,7 +217,7 @@ def _meta(service: str, svc: Service, configs: ImageConfigSource) -> ImageMeta:
             "the image; declare a numeric uid[:gid] with Compose user"
         ) from None
     # The image USER is root (checked above), so it is parsed as 0:0 and the identity replaces it.
-    return replace(parse_config({**config, "User": "0:0"}), uid=uid, gid=gid)
+    return image, replace(parse_config({**config, "User": "0:0"}), uid=uid, gid=gid)
 
 
 def _overlay(env: Mapping[str, str], overlay: Mapping[str, str]) -> dict[str, str]:
@@ -224,6 +228,7 @@ def _overlay(env: Mapping[str, str], overlay: Mapping[str, str]) -> dict[str, st
 
 
 def _unit(
+    image: str,
     svc: Service,
     meta: ImageMeta,
     env: Mapping[str, str],
@@ -231,14 +236,13 @@ def _unit(
     layout: Layout,
     env_prefix: str,
 ) -> Unit:
-    assert svc.image is not None  # `_meta` refused a service without one
     check = None if svc.healthcheck_disabled else (svc.healthcheck or meta.healthcheck)
     tmpfs = tuple(
         m if m.size_bytes is not None else replace(m, size_bytes=unsized_tmpfs_bytes(resources.memory))
         for m in svc.tmpfs
     )
     return Unit(
-        image=svc.image,
+        image=image,
         resources=resources,
         context=ExecContext(env=dict(env), uid=meta.uid, gid=meta.gid, cwd=svc.working_dir or meta.workdir or "/"),
         command=synthesize_command(svc, meta),

@@ -1,4 +1,4 @@
-"""Read image configs straight from a registry, by digest, over HTTP.
+"""Read image configs straight from a registry, over HTTP.
 
 A sandbox is created from one image and an argv, and the platform does not read the image's
 config to find that argv: omitting it leaves the sandbox running with nothing to talk to. So
@@ -10,14 +10,16 @@ fetched, nothing is pulled, and no Docker daemon or CLI is involved -- `docker b
 inspect` used to do this and needed a working Docker installation to read a few kilobytes of
 JSON.
 
-Only digests are accepted. A digest names one config forever, which is what makes the cache
-below correct with no expiry: an entry can never go stale, so there is no version to track and
-no invalidation to get wrong. Resolving a tag would also mean two services naming the same tag
-could land on different images within one run.
+A reference names its image by digest or by tag. A tag is resolved the first time it is read
+and pinned: every service in one plan then lands on the same digest, and the run records the
+digest the task's tag named. What is cached is keyed by digest, which names one config
+forever, so an entry can never go stale, there is no version to track and no invalidation to
+get wrong.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -28,8 +30,11 @@ from typing import Any
 
 import httpx
 
-#: `repo@sha256:<64 hex>`, the only form accepted.
-PINNED = re.compile(r"(?P<name>[^\s@]+)@(?P<digest>sha256:[0-9a-f]{64})")
+#: `repo@sha256:<64 hex>`, a reference that already names one image.
+_PINNED = re.compile(r"(?P<name>[^\s@]+)@(?P<digest>sha256:[0-9a-f]{64})")
+
+#: A tag: the part after the last `:`, which a registry resolves to a digest.
+_TAG = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*")
 
 #: Manifest media types that are read. A list or index names per-platform manifests; `linux/amd64`
 #: is selected from it, since that is what the platform runs.
@@ -54,7 +59,7 @@ class RegistryError(ValueError):
 
 
 class ImageConfigs:
-    """Image configs by digest, cached in memory and optionally on disk.
+    """Image configs by digest, with tags pinned at first read; cached in memory and on disk.
 
     Safe to share between threads: concurrent tasks routinely name the same base image, and the
     first reader does the work while the rest wait on it rather than issuing the same request.
@@ -78,6 +83,9 @@ class ImageConfigs:
         self._memory: dict[str, Mapping[str, Any]] = {}
         #: One token per repository, since a registry scopes a token to the repository it was asked for.
         self._tokens: dict[tuple[str, str], str] = {}
+        #: A tag resolved once stands for the whole process: two services naming the same tag
+        #: within one run then land on the same image.
+        self._pins: dict[tuple[str, str], str] = {}
         self._lock = threading.Lock()
         self._loading: dict[str, threading.Event] = {}
 
@@ -92,14 +100,19 @@ class ImageConfigs:
             self._client.close()
             self._client = None
 
-    def image_config(self, pinned: str) -> Mapping[str, Any]:
-        """The `config` section of `pinned`'s image config (`Entrypoint`, `Cmd`, `User`, ...)."""
-        name, digest = _parse(pinned)
+    def resolve(self, image: str) -> tuple[str, Mapping[str, Any]]:
+        """`image`, pinned to a digest, and that image's `config` section (`Entrypoint`, `Cmd`, ...).
+
+        A tag is read once per process and pinned: the returned reference is what the plan and
+        the run record carry, so a tag moving later cannot change what a running trial uses.
+        """
+        name, reference = _parse(image)
+        digest = reference if reference.startswith("sha256:") else self._tag_digest(name, reference)
         while True:
             with self._lock:
                 cached = self._memory.get(digest)
                 if cached is not None:
-                    return cached
+                    return f"{name}@{digest}", cached
                 waiting = self._loading.get(digest)
                 if waiting is None:
                     done = threading.Event()
@@ -111,11 +124,26 @@ class ImageConfigs:
             config = self._load(name, digest)
             with self._lock:
                 self._memory[digest] = config
-            return config
+            return f"{name}@{digest}", config
         finally:
             with self._lock:
                 del self._loading[digest]
             done.set()
+
+    def _tag_digest(self, name: str, tag: str) -> str:
+        key = (name, tag)
+        with self._lock:
+            pinned = self._pins.get(key)
+        if pinned is not None:
+            return pinned
+        host, repository = _split(name)
+        response = self._get(host, repository, f"manifests/{tag}", accept=_ACCEPT)
+        digest = str(response.headers.get("docker-content-digest", ""))
+        if not digest.startswith("sha256:"):
+            digest = "sha256:" + hashlib.sha256(response.content).hexdigest()
+        with self._lock:
+            self._pins[key] = digest
+        return digest
 
     def _load(self, name: str, digest: str) -> Mapping[str, Any]:
         path = None if self._store is None else self._store / f"{digest.replace(':', '-')}.json"
@@ -237,14 +265,24 @@ def _store(path: Path, config: Mapping[str, Any]) -> None:
         raise RegistryError(f"cannot cache the image config at {path}: {exc}") from exc
 
 
-def _parse(pinned: str) -> tuple[str, str]:
-    match = PINNED.fullmatch(pinned.strip())
-    if match is None:
-        raise RegistryError(
-            f"image reference must be repository@sha256:<digest>, not {pinned!r}: "
-            "a tag can move between runs, so it cannot name the image a trial ran"
-        )
-    return match.group("name"), match.group("digest")
+def _parse(image: str) -> tuple[str, str]:
+    """`repo@sha256:<digest>`, `repo:tag` or bare `repo` (implicit `latest`) -> name, reference.
+
+    A host port and a tag are both a `:tail` on the name, but a tag can hold neither `/` nor
+    `:`, so the last `:` splits a tag off unless the tail is a path -- and a reference that
+    still holds a `:` after that, like `a:b:c` or a host port with no tag, names nothing
+    readable.
+    """
+    reference = image.strip()
+    pinned = _PINNED.fullmatch(reference)
+    if pinned is not None:
+        return pinned.group("name"), pinned.group("digest")
+    name, sep, tail = reference.rpartition(":")
+    if sep and "/" not in tail and _TAG.fullmatch(tail) is not None:
+        return name, tail
+    if "@" in reference or ":" in reference:
+        raise RegistryError(f"image reference must name an image by digest or tag, not {image!r}")
+    return reference, "latest"
 
 
 def _split(name: str) -> tuple[str, str]:

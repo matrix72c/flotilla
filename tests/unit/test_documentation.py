@@ -49,7 +49,8 @@ def documented_example(
     monkeypatch.setattr(Flotilla, "__init__", patched)
     # The examples plan through the deployment, which reads image configs with its own client.
     fake_config = {"Cmd": ["/bin/bash"], "WorkingDir": "/app", "User": "0:0"}
-    monkeypatch.setattr(ImageConfigs, "image_config", lambda self, pinned: fake_config)
+    pinned = "r.io/ns/app@sha256:" + "a" * 64
+    monkeypatch.setattr(ImageConfigs, "resolve", lambda self, image: (pinned, fake_config))
 
     original = platform.exec
 

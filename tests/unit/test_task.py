@@ -182,7 +182,9 @@ def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
         tmp_path / "platform.toml",
     )
     # Planning reads each image's config; this test is about the report, not the registry.
-    monkeypatch.setattr("flotilla.registry.ImageConfigs.image_config", lambda self, pinned: {})
+    monkeypatch.setattr(
+        "flotilla.registry.ImageConfigs.resolve", lambda self, image: ("r.io/ns/app@sha256:" + "a" * 64, {})
+    )
     assert main(["inspect", str(tasks), "--config", str(deployment), "--out", str(out)]) == 1
     document = json.loads(out.read_text())
     outcomes = {row["task"].rsplit("/", 1)[1]: row["planned"] for row in document["tasks"]}

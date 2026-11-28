@@ -31,9 +31,9 @@ class Configs:
         self.configs: dict[str, Mapping[str, Any]] = {APP: ROOT_CONFIG, PEER: ROOT_CONFIG, **overrides}
         self.reads: list[str] = []
 
-    def image_config(self, pinned: str) -> Mapping[str, Any]:
-        self.reads.append(pinned)
-        return self.configs[pinned]
+    def resolve(self, image: str) -> tuple[str, Mapping[str, Any]]:
+        self.reads.append(image)
+        return image, self.configs[image]
 
 
 POLICY = ResourceDefaults.model_validate({"default": {"cpu": "1", "memory": "2Gi"}})
@@ -349,6 +349,27 @@ def test_an_image_is_read_once_however_many_services_share_it(tmp_path: Path) ->
     plan(path, configs=configs)
     # Two services, one digest: the caller's cache collapses the second read.
     assert set(configs.reads) == {APP}
+
+
+def test_a_service_image_named_by_a_tag_is_pinned_in_the_plan(tmp_path: Path) -> None:
+    """The task names a tag; the plan's units name the digest that tag resolved to."""
+
+    class Tagged(Configs):
+        def resolve(self, image: str) -> tuple[str, Mapping[str, Any]]:
+            self.reads.append(image)
+            return APP, self.configs[APP]
+
+    path = task_dir(
+        tmp_path,
+        compose=(
+            "services:\n  main:\n    image: r.io/ns/app:v1\n"
+            '  peer:\n    image: r.io/ns/app:v1\n    command: ["/bin/true"]\n'
+        ),
+    )
+    # Without `docker_image`, the compose image is what the services run.
+    (path / "task.toml").write_text('[task]\nname = "task"\n')
+    result = plan(path, configs=Tagged())
+    assert {unit.image for unit in result.units.values()} == {APP}
 
 
 def test_a_rejected_task_does_not_become_a_plan(tmp_path: Path) -> None:
