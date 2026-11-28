@@ -87,6 +87,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - A confirmed timeout of the internal health probe is retried within the check budget.
 - execd command-stream `409 CONFLICT` is an explicit `CommandBusy` rejection.
 - A 429 refused the request before any effect, so create, command and upload retry it with the bounded backoff instead of failing on the first refusal; a persistent refusal surfaces as `rate_limited`, never as an unknown outcome, and does not release the environment.
+- `[opensandbox.extensions] runtimeClassName` names the runtime every non-privileged instance gets; the platform contract refuses `tmpfsMounts` under the kata and sysbox runtimes, so a deployment on one of them turns `native_tmpfs` off and Compose `tmpfs` is refused at admission instead of failing create on the platform.
 - Network policy replacement sends the sandbox's execd access token (upstream returned 401).
 - Command output from execd 1.1.1+ no longer doubles line terminators.
 

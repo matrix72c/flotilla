@@ -388,6 +388,19 @@ def test_the_filesystem_protocol_decides_the_filesystem_capabilities() -> None:
     assert internal.filesystem_limits.max_tmpfs_mounts == 8
 
 
+def test_the_default_runtime_class_decides_tmpfs() -> None:
+    """The platform contract refuses tmpfsMounts under kata and sysbox; `extensions` names the
+    runtime every non-privileged instance gets. Only tmpfs is gated: no evidence the other
+    filesystem options are refused under those runtimes."""
+    base = {**config_data()["opensandbox"], "filesystem_protocol": "sandbox-system-v1"}
+    kata = config(opensandbox={**base, "extensions": {"runtimeClassName": "kata"}}).platform_capabilities()
+    assert not kata.native_tmpfs and kata.readonly_rootfs and kata.shm_size
+    sysbox = config(opensandbox={**base, "extensions": {"runtimeClassName": "sysbox-runc"}}).platform_capabilities()
+    assert not sysbox.native_tmpfs
+    runc = config(opensandbox={**base, "extensions": {"runtimeClassName": "runc"}}).platform_capabilities()
+    assert runc.native_tmpfs
+
+
 def test_management_settings_roundtrip_without_touching_task_capabilities(tmp_path: Path) -> None:
     probe = {"image": "reg/probe@sha256:" + "1" * 64}
     cfg = config(
