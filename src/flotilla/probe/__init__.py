@@ -96,7 +96,7 @@ async def probe_deployment(config: PlatformConfig, *, image: str | None = None) 
 
 async def probe(platform: Platform, clock: Clock, anchor: Anchor, settings: ProbeSettings) -> IsolationEvidence:
     """Measure this deployment's isolation. Never import a historical or hand-written verdict."""
-    from flotilla.probe_checks import measure
+    from flotilla.probe.checks import measure
 
     run = _Run(platform, clock, anchor, settings, run_id=f"p{uuid.uuid4().hex[:10]}")
     evidence = IsolationEvidence()

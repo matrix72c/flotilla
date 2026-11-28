@@ -16,9 +16,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from flotilla._io import owned_io
-from flotilla.busybox import BUSYBOX_SHA256, BUSYBOX_URL
 from flotilla.core.anchor import Anchor
 from flotilla.platform.base import FlotillaError
+from flotilla.share.busybox import BUSYBOX_SHA256, BUSYBOX_URL
 
 SHARE = "share"
 RELEASES = f"{SHARE}/releases"
@@ -33,7 +33,7 @@ BUILTIN_COMPONENT = BUSYBOX_URL.rsplit("/", 1)[-1].removesuffix(".apk").removepr
 BUILTIN_RELEASE = f"busybox-{BUILTIN_COMPONENT}"
 #: sha256 of the built-in release's `RELEASE.json`; byte-identical to releases published by earlier tooling.
 BUILTIN_RELEASE_SHA256 = "9b571fcfe2ac28acf951f082785c2718b4d6bff3c2400728de7841dce4d5ad9b"
-#: Where the Anchor image ships the BusyBox binary (see `anchor_assets/Dockerfile`).
+#: Where the Anchor image ships the BusyBox binary (see `anchor_build/assets/Dockerfile`).
 ANCHOR_BUSYBOX = "/.flotilla/bin/busybox"
 
 

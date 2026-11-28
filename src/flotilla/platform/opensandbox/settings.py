@@ -1,0 +1,56 @@
+"""The `[opensandbox]` table: the built-in backend's settings."""
+
+from __future__ import annotations
+
+import ipaddress
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from flotilla.backends import BackendSettings
+from flotilla.platform.opensandbox.filesystem import FilesystemProtocol
+
+PositiveInt = Annotated[int, Field(gt=0)]
+
+
+class _Model(BaseModel):
+    # hide_input_in_errors: validation errors do not echo input, so a misplaced credential (e.g. unknown field
+    # credential = "ak:sk") never reaches terminals or logs. Errors still carry the field path and reason.
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False)
+
+
+class OpenSandboxNetwork(_Model):
+    link: Literal["cidr", "sandbox"] = "cidr"
+    ingress: Literal["deployment", "sandbox"] = "deployment"
+    sandbox_cidrs: tuple[str, ...] = ()
+    platform_cidrs: tuple[str, ...] = ()
+    max_rules: PositiveInt = 4096
+
+    @field_validator("sandbox_cidrs", "platform_cidrs")
+    @classmethod
+    def _cidrs(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for cidr in value:
+            ipaddress.ip_network(cidr, strict=False)
+        return value
+
+
+class OpenSandboxExecd(_Model):
+    protocol: Literal["current", "legacy"] = "current"
+
+
+class OpenSandbox(BackendSettings):
+    """`[opensandbox]`: the built-in backend's table."""
+
+    extensions: dict[str, Any] = Field(default_factory=dict)
+    privileged_extensions: dict[str, Any] = Field(default_factory=dict)
+    management_extensions: dict[str, Any] = Field(default_factory=dict)
+    network: OpenSandboxNetwork = OpenSandboxNetwork()
+    execd: OpenSandboxExecd = OpenSandboxExecd()
+    filesystem_protocol: FilesystemProtocol = "upstream"
+    create_fields: dict[str, Any] = Field(default_factory=dict)
+    group_extension: str | None = (
+        None  # `extensions` key for the placement group; unset if the deployment lacks group scheduling
+    )
+    # Connections per HTTP pool (control plane, internal commands, user commands). Requests beyond it wait in
+    # flotilla before their deadlines start.
+    max_connections: PositiveInt = 100

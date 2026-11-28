@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 
 from flotilla.compose.normalize import KEEPALIVE, normalize
+from flotilla.inspect import scan
 from flotilla.platform.base import Capabilities
-from flotilla.scan import scan
 
 
 def _project(services: dict[str, Any], **top: Any) -> Any:

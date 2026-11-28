@@ -200,7 +200,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     if getattr(args, "env", None) is not None:
-        from flotilla.environment import load_env_file
+        from flotilla.deployment import load_env_file
 
         try:
             load_env_file(args.env)

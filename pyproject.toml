@@ -133,13 +133,17 @@ addopts = "-q"
 # and similar warnings indicate bugs.
 filterwarnings = ["error"]
 
-# Import boundaries are enforced in CI.
+# Import boundaries are enforced in CI. Typing-only imports (under `if TYPE_CHECKING:`) are not
+# counted: the backend adapters under `flotilla.platform` reference `flotilla.config` in
+# annotations only -- at runtime config imports them, never the other way round.
 
 [tool.importlinter]
 root_package = "flotilla"
+exclude_type_checking_imports = true
 
 # The core list forbids every sibling package except platform.base, so it acts as an allowlist.
 # Add new top-level packages here.
+
 [[tool.importlinter.contracts]]
 name = "core depends only on platform.base"
 type = "forbidden"
@@ -148,9 +152,7 @@ forbidden_modules = [
   "flotilla.platform.opensandbox",
   "flotilla.backends",
   "flotilla.compose",
-  "flotilla.scan",
   "flotilla.share",
-  "flotilla.busybox",
   "flotilla.capabilities",
   "flotilla.config",
   "flotilla.probe",
@@ -179,9 +181,7 @@ forbidden_modules = [
   "flotilla.backends",
   "flotilla.core",
   "flotilla.compose",
-  "flotilla.scan",
   "flotilla.share",
-  "flotilla.busybox",
   "flotilla.capabilities",
   "flotilla.config",
   "flotilla.probe",
@@ -192,17 +192,15 @@ forbidden_modules = [
   "flotilla.testing",
   "flotilla.deployment",
   "flotilla.registry",
-  "flotilla.environment",
 ]
 
 # These may read capability report types from platform.base but never touch a backend; without a
 # backend they cannot construct a Platform instance.
 [[tool.importlinter.contracts]]
-name = "offline path (compose/scan) does not call the platform"
+name = "offline path (compose) does not call the platform"
 type = "forbidden"
 source_modules = [
   "flotilla.compose",
-  "flotilla.scan",
 ]
 forbidden_modules = [
   "flotilla.platform.opensandbox",
@@ -220,9 +218,7 @@ forbidden_modules = [
   "flotilla.core",
   "flotilla.runtime",
   "flotilla.backends",
-  "flotilla.scan",
   "flotilla.share",
-  "flotilla.busybox",
   "flotilla.capabilities",
   "flotilla.config",
   "flotilla.probe",
@@ -232,7 +228,6 @@ forbidden_modules = [
   "flotilla.testing",
   "flotilla.deployment",
   "flotilla.registry",
-  "flotilla.environment",
 ]
 
 # Internal packages below stay free of the consumer surface.
@@ -243,7 +238,6 @@ source_modules = [
   "flotilla.core",
   "flotilla.platform",
   "flotilla.compose",
-  "flotilla.scan",
   "flotilla.share",
   "flotilla.capabilities",
   "flotilla.config",
@@ -274,10 +268,10 @@ allow_indirect_imports = true
 
 # The runtime creates sandboxes; checking task directories against a deployment is a separate job.
 [[tool.importlinter.contracts]]
-name = "runtime does not inspect or scan"
+name = "runtime does not inspect"
 type = "forbidden"
 source_modules = ["flotilla.runtime"]
-forbidden_modules = ["flotilla.inspect", "flotilla.scan"]
+forbidden_modules = ["flotilla.inspect"]
 allow_indirect_imports = true
 
 [[tool.mypy.overrides]]

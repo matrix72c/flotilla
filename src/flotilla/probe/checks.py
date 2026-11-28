@@ -17,7 +17,7 @@ from flotilla.capabilities import PRIVILEGED_PROPERTIES, Evidence, IsolationEvid
 from flotilla.platform.base import FlotillaError, InstanceHandle, SharedVolume
 from flotilla.platform.opensandbox.platform import OpenSandboxPlatform
 from flotilla.probe import _mounted_subdir, _Run, _sh
-from flotilla.probe_opensandbox import authentication
+from flotilla.probe.opensandbox import authentication
 
 
 async def attempt[T](operation: Callable[[], Awaitable[T]]) -> T | Evidence:
@@ -110,7 +110,7 @@ async def _mountinfo(run: _Run, unit: InstanceHandle) -> str:
 
 async def no_auto_mount(run: _Run, mounted: InstanceHandle, privileged: bool) -> Evidence:
     """A sandbox that asked for no storage must not find the shared root mounted anyway."""
-    from flotilla.probe_opensandbox import unmounted_mountinfo
+    from flotilla.probe.opensandbox import unmounted_mountinfo
 
     p = run.platform
     before = await _mountinfo(run, mounted)
@@ -152,7 +152,7 @@ async def no_auto_mount(run: _Run, mounted: InstanceHandle, privileged: bool) ->
 
 async def privileged_isolation(run: _Run) -> dict[str, Evidence]:
     """The same restrictions, measured again inside the privileged runtime."""
-    from flotilla.probe_network import measure_isolation
+    from flotilla.probe.network import measure_isolation
 
     if not run.settings.privileged_image:
         return {}
@@ -198,7 +198,7 @@ async def privileged_isolation(run: _Run) -> dict[str, Evidence]:
 
 async def measure(run: _Run) -> IsolationEvidence:
     """Run every isolation check, ordinary phase first, and collect what held."""
-    from flotilla.probe_network import measure_isolation
+    from flotilla.probe.network import measure_isolation
 
     unit = await run._create(run._spec("isolation"))
     evidence = IsolationEvidence(exec_auth=await attempt(lambda: authentication(run.platform, unit, run_id=run.run_id)))

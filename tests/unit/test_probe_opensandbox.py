@@ -17,7 +17,7 @@ from flotilla.platform.opensandbox import StorageSettings, build
 from flotilla.platform.opensandbox.filesystem import FilesystemSettings
 from flotilla.platform.opensandbox.network import NetworkSettings
 from flotilla.platform.opensandbox.platform import OpenSandboxPlatform
-from flotilla.probe_opensandbox import authentication, policy
+from flotilla.probe.opensandbox import authentication, policy
 from flotilla.testing.config import config
 from flotilla.testing.platform import ManualClock
 

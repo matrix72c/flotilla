@@ -17,11 +17,10 @@ from typing import Any
 
 import pytest
 
-from flotilla import probe_network
 from flotilla.capabilities import Evidence, ExternalTarget
 from flotilla.core.anchor import Anchor, AnchorSettings
 from flotilla.platform.base import InstanceHandle, Platform
-from flotilla.probe import ProbeSettings, _Run
+from flotilla.probe import ProbeSettings, _Run, network
 from flotilla.testing.platform import FakePlatform, ManualClock
 
 SETTINGS = ProbeSettings(
@@ -57,9 +56,9 @@ async def test_inbound_isolation_needs_allow_deny_and_restore(
     async def policy(*args: object, **kwargs: object) -> None:
         pass
 
-    monkeypatch.setattr(probe_network, "exchange", exchange)
-    monkeypatch.setattr(probe_network, "policy", policy)
-    inbound = await clock.run(probe_network.inbound_isolation(run))
+    monkeypatch.setattr(network, "exchange", exchange)
+    monkeypatch.setattr(network, "policy", policy)
+    inbound = await clock.run(network.inbound_isolation(run))
     assert inbound.held is (fault == "none")
     if fault == "listener":
         assert "positive control" in inbound.observed
@@ -94,9 +93,9 @@ async def test_egress_requires_both_protocols_and_every_policy_transition(
     async def policy(_platform: Platform, target: InstanceHandle, **kwargs: Any) -> None:
         pass
 
-    monkeypatch.setattr(probe_network, "exchange", exchange)
-    monkeypatch.setattr(probe_network, "policy", policy)
-    none, _worked = await clock.run(probe_network.egress(run))
+    monkeypatch.setattr(network, "exchange", exchange)
+    monkeypatch.setattr(network, "policy", policy)
+    none, _worked = await clock.run(network.egress(run))
     assert none.held is (fault == "none")
     if fault in ("deny", "tcp-only-leak", "leak-restore"):
         assert "stayed reachable under a deny policy" in none.observed
@@ -133,16 +132,16 @@ async def test_acceptance_needs_both_egress_enforcement_and_measured_dns(
     async def resolvers_of(_run: _Run, _handle: InstanceHandle) -> tuple[Evidence, tuple[str, ...], tuple[str, ...]]:
         return Evidence(dns_held, "test"), ("192.0.2.53",), implicit
 
-    monkeypatch.setattr(probe_network, "inbound_isolation", inbound)
-    monkeypatch.setattr(probe_network, "egress", egress)
-    monkeypatch.setattr(probe_network, "resolvers_of", resolvers_of)
-    network = await clock.run(probe_network.measure_isolation(run, unit))
-    assert network.network_acceptance.held is (egress_held and dns_held)
+    monkeypatch.setattr(network, "inbound_isolation", inbound)
+    monkeypatch.setattr(network, "egress", egress)
+    monkeypatch.setattr(network, "resolvers_of", resolvers_of)
+    evidence = await clock.run(network.measure_isolation(run, unit))
+    assert evidence.network_acceptance.held is (egress_held and dns_held)
     # Cluster DNS answering under a deny policy is recorded, not treated as a leak.
-    assert network.implicit_egress == implicit
-    assert network.cluster_dns == ("192.0.2.53",)
-    if network.network_acceptance.held:
-        assert "not complete network disconnection" in network.network_acceptance.observed
+    assert evidence.implicit_egress == implicit
+    assert evidence.cluster_dns == ("192.0.2.53",)
+    if evidence.network_acceptance.held:
+        assert "not complete network disconnection" in evidence.network_acceptance.observed
     await clock.run(run.cleanup())
     await anchor.close()
 
@@ -167,12 +166,12 @@ async def test_a_leak_under_any_mode_cannot_be_hidden_by_the_allowlist_controls(
     async def resolvers_of(_run: _Run, _handle: InstanceHandle) -> tuple[Evidence, tuple[str, ...], tuple[str, ...]]:
         return Evidence(True, "test"), ("192.0.2.53",), ()
 
-    monkeypatch.setattr(probe_network, "inbound_isolation", inbound)
-    monkeypatch.setattr(probe_network, "egress", egress)
-    monkeypatch.setattr(probe_network, "resolvers_of", resolvers_of)
-    network = await clock.run(probe_network.measure_isolation(run, unit))
-    assert not network.external_none.held
-    assert not network.network_acceptance.held
+    monkeypatch.setattr(network, "inbound_isolation", inbound)
+    monkeypatch.setattr(network, "egress", egress)
+    monkeypatch.setattr(network, "resolvers_of", resolvers_of)
+    evidence = await clock.run(network.measure_isolation(run, unit))
+    assert not evidence.external_none.held
+    assert not evidence.network_acceptance.held
     await clock.run(run.cleanup())
     await anchor.close()
 
@@ -276,7 +275,7 @@ def _run_service_client(
     monkeypatch.setattr(
         os, "urandom", lambda n: b"\x12\x34\x56\x78" if n == 4 else pytest.fail("unexpected random size")
     )
-    exec(compile(probe_network._STANDARD_CLIENT, "probe-service-client", "exec"), {})
+    exec(compile(network._STANDARD_CLIENT, "probe-service-client", "exec"), {})
     assert verified_context.check_hostname and verified_context.verify_mode == ssl.CERT_REQUIRED
     assert peer == [("192.0.2.1", 443 if service == "https" else 123)]
     return capsys.readouterr().out.strip(), sent[0] if sent else b""

@@ -16,7 +16,7 @@ from typing import Any
 from flotilla.capabilities import Evidence, ExternalForm, ExternalTarget
 from flotilla.platform.base import ExternalPolicy, InstanceHandle, ProcessSpec, Topology
 from flotilla.probe import _Run
-from flotilla.probe_opensandbox import policy
+from flotilla.probe.opensandbox import policy
 
 # Executed only in a probe sandbox. No remote package installation or protocol fallback.
 _SERVER = """import socket,threading,time
@@ -366,7 +366,7 @@ class NetworkIsolation:
 
 async def measure_isolation(run: _Run, handle: InstanceHandle) -> NetworkIsolation:
     """Egress enforcement, resolver behavior and inbound isolation, in that order."""
-    from flotilla.probe_checks import attempt
+    from flotilla.probe.checks import attempt
 
     inbound = await attempt(lambda: inbound_isolation(run))
     # Release the group before the egress checks create their own instances.

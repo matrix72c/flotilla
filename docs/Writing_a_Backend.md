@@ -1,6 +1,6 @@
 # Writing a backend
 
-A backend connects Flotilla to one sandbox platform. Everything above it is platform-independent: Compose parsing, task resolution, the anchor, file publication, network-policy planning, health gates, renewal, cleanup, and GC all go through the `Platform` protocol in [`flotilla/platform/base.py`](../src/flotilla/platform/base.py). The built-in backend is OpenSandbox ([`flotilla/platform/opensandbox/`](../src/flotilla/platform/opensandbox/)), registered in the `BACKENDS` table in `flotilla/config.py`; adding a key to that table is the whole registration mechanism.
+A backend connects Flotilla to one sandbox platform. Everything above it is platform-independent: Compose parsing, task resolution, the anchor, file publication, network-policy planning, health gates, renewal, cleanup, and GC all go through the `Platform` protocol in [`flotilla/platform/base.py`](../src/flotilla/platform/base.py). The built-in backend is OpenSandbox ([`flotilla/platform/opensandbox/`](../src/flotilla/platform/opensandbox/)), registered in the `BACKENDS` table in the `flotilla/config` package; adding a key to that table is the whole registration mechanism.
 
 Read [Architecture](Architecture.md) first for the terminology (anchor, share release, trial, launch).
 
@@ -28,7 +28,7 @@ src/flotilla/platform/mycloud/
   ...             # Platform implementation
 ```
 
-Register the class in the in-tree table in `flotilla/config.py`. The key is the value users put in `backend = "..."` and must match `[a-z][a-z0-9_-]*`:
+Register the class in the in-tree table in the `flotilla/config` package. The key is the value users put in `backend = "..."` and must match `[a-z][a-z0-9_-]*`:
 
 ```python
 BACKENDS: dict[str, Backend[Any]] = {

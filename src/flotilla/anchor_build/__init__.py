@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from flotilla.busybox import BUSYBOX_CONTROL, BUSYBOX_SHA256, BUSYBOX_URL
+from flotilla.share.busybox import BUSYBOX_CONTROL, BUSYBOX_SHA256, BUSYBOX_URL
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 
@@ -94,7 +94,7 @@ def _validate(options: AnchorBuildOptions) -> None:
 
 def _stage_rootfs(context: Path, scripts: Path, downloads: Path, options: AnchorBuildOptions) -> None:
     """Lay out the scratch-image rootfs: busybox, PATH links, passwd/group, license, self-check."""
-    assets = Path(__file__).parent / "anchor_assets"
+    assets = Path(__file__).parent / "assets"
     rootfs = context / "rootfs"
     for directory in (
         rootfs / ".flotilla/bin",
@@ -165,7 +165,7 @@ def build_anchor(options: AnchorBuildOptions) -> AnchorBuildResult:
     ):
         context, scripts, downloads = Path(context_dir), Path(scripts_dir), Path(download_dir)
         (scripts / "extract_busybox.py").write_bytes(
-            (Path(__file__).parent / "anchor_assets" / "extract_busybox.py").read_bytes()
+            (Path(__file__).parent / "assets" / "extract_busybox.py").read_bytes()
         )
         _stage_rootfs(context, scripts, downloads, options)
         _run(
