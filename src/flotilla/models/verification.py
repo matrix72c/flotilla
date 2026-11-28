@@ -32,7 +32,6 @@ class Artifact(Model):
     role: str = "main"
     service: str | None = None
     target: str
-    verifier_target: str | None = None
 
     _target = field_validator("target")(absolute_path)
 
@@ -43,11 +42,6 @@ class Artifact(Model):
         if "/" in value:
             raise ValueError("artifact name must be one segment")
         return value
-
-    @field_validator("verifier_target")
-    @classmethod
-    def verifier_path(cls, value: str | None) -> str | None:
-        return absolute_path(value) if value else value
 
 
 class Verification(Model):

@@ -72,7 +72,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - A plan resolved beforehand keeps its run's `OpenOptions` (`resources`, `external_mounts`, `workspace_mounts`).
-- A verifier reads the agent's handoff at a declared target (`/handoff/agent`).
+- A verifier role receives the agent's artifacts through harbor's trial loop, never a declared handoff mount; the never-wired `/handoff/agent` is gone.
 - A declared named volume no service mounts is dropped, as Compose does.
 - An undefined Compose variable without a default is refused instead of substituted with a blank string.
 - `flotilla inspect` reads a task exactly as a run does.
