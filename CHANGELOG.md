@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- `Unit.uploads` and the trial `upload` stage: the client packs each unit's declared task directories locally, lands one archive through the platform's file channel, and extracts it with the pinned busybox as the unit's own identity, before its services start. A `None` source creates an empty directory where a single-service named volume would sit. `timeouts.upload` (default 300 s) bounds the stage, and `[transfer].scratch_dir` (default `/tmp`) names the in-sandbox scratch directory for every unit-side transfer in both directions; a read-only-root unit ignores it and keeps its scratch on the runtime mount.
+- `Unit.uploads` and the trial `upload` stage: the client packs each unit's declared task files and directories locally, lands one archive through the platform's file channel, and extracts it with the pinned busybox as the unit's own identity, before its services start — a single-file source lands at its target itself. A `None` source creates an empty directory where a single-service named volume would sit. `timeouts.upload` (default 300 s) bounds the stage, and `[transfer].scratch_dir` (default `/tmp`) names the in-sandbox scratch directory for every unit-side transfer in both directions; a read-only-root unit ignores it and keeps its scratch on the runtime mount.
 - A multi-service shared volume's source is seeded through the anchor: the client packs the directory, `Anchor.upload` lands one staging archive, the anchor's busybox extracts it into the volume, and the staging file is removed. Only references that share live storage — a bind group with a writer and several referencing services, or any reference on a read-only-root service — become platform storage; everything else is uploaded per sandbox.
 
 - `flotilla.integrations.harbor:FlotillaTaskEnvironment`: `harbor run --env flotilla.integrations.harbor:FlotillaTaskEnvironment --ek config=<path>` runs one harbor trial, each instance opening the one environment its role needs (the agent instance main, a separate verifier instance the verifier) and releasing it on `stop`, with one fleet per process (`shutdown()` closes it). Grading in another process just opens its own verifier environment.
@@ -70,6 +70,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Breaking:** image inspection of tmpfs and read-only mount targets during preparation.
 - **Breaking:** the CLI is `inspect`, `probe` and `gc`; the other subcommands are gone.
 - **Breaking:** `[datasets]` and dataset admission: a run names task directories itself, so the table, `TaskSource`, `Dataset`, the `flotilla.dataset` module and `Deployment.datasets()` are gone; `flotilla inspect` and the `sources_of` helper take task directories or roots as explicit arguments.
+- **Breaking:** the `volume_file` capability: a single-file bind is uploaded by the client, so no platform file mount is involved and no deployment needs to declare one.
 - Unreachable symbols: the `Backend.profile` / `FlotillaConfig.filesystem_profile` chain, `compile_host_volumes`, `compile_pvc_volumes`, `derive_dockerfile`, `share.release.release_json`.
 
 ### Fixed

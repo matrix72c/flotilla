@@ -259,8 +259,10 @@ async def test_agent_instance_plans_the_first_environment(
     agent = environment(target, source, tmp_path / "trial", "tb7__env")
     await agent.start()
     (agent_iid,) = units(harness.platform)
-    # Main runs the task's own Compose project: its read-only input is uploaded into the sandbox.
+    # Main runs the task's own Compose project: its read-only input is uploaded into the sandbox,
+    # the single-file bind alongside the directory.
     assert harness.files[(agent_iid, "/input/data.txt")] == b"static input"
+    assert harness.files[(agent_iid, "/entry.sh")] == b"#!/bin/sh\nexec /input/test.sh\n"
     await agent.stop()
     await shutdown()
 

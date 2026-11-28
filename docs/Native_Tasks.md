@@ -54,11 +54,13 @@ training configuration.
 
 ## How task files reach a sandbox
 
-Bind sources under `environment/` are uploaded by the client into each sandbox that references
-them, before that sandbox's services start:
+Bind sources under `environment/` — directories or single files — are uploaded by the client into
+each sandbox that references them, before that sandbox's services start:
 
 - A bind group every reference reads, or exactly one service references, is uploaded per sandbox —
-  the same bytes everywhere, owned by that sandbox's application identity.
+  the same bytes everywhere, owned by that sandbox's application identity. A source that is a
+  single file always takes this shape, however many references it has. A target nested inside a
+  writable volume mount uploads into the live mount, as Docker mounts a bind over a volume.
 - A bind group with a writer referenced by two or more services keeps live sharing: it becomes
   trial-owned shared storage, seeded by the client through the Anchor, and mounted into each
   referencing sandbox.

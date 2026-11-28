@@ -1,9 +1,10 @@
-"""Directory transfer between the client and a sandbox, as one tar archive."""
+"""File and directory transfer between the client and a sandbox, as one tar archive."""
 
 from __future__ import annotations
 
 import io
 import os
+import posixpath
 import stat
 import tarfile
 import uuid
@@ -51,6 +52,19 @@ def _neutral_owner(info: tarfile.TarInfo) -> tarfile.TarInfo:
     return info
 
 
+def pack_file(path: Path, name: str) -> bytes:
+    """One regular file as a single-member archive, which extracts to `name` in a target parent."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("file transfer requires a real file")
+    info = path.stat()
+    if info.st_size > MAX_TRANSFER_BYTES:
+        raise ValueError("file exceeds transfer limit")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        archive.add(path, arcname=name, recursive=False, filter=_neutral_owner)
+    return buf.getvalue()
+
+
 async def upload_to_unit(
     platform: Platform,
     handle: InstanceHandle,
@@ -61,24 +75,32 @@ async def upload_to_unit(
     readonly_rootfs: bool,
     scratch_dir: str,
 ) -> None:
-    """Copy one directory into a sandbox, as the identity that will use it.
+    """Copy one file or directory into a sandbox, as the identity that will use it.
 
-    `source=None` only creates an empty directory. The scratch archive lands where the unit can
-    read it and is removed afterwards; removal must not mask the transfer error.
+    `source=None` only creates an empty directory. A directory source is extracted into
+    `target`; a file source lands at `target` itself. The scratch archive lands where the unit
+    can read it and is removed afterwards; removal must not mask the transfer error.
     """
     directory = RUNTIME_MOUNT if readonly_rootfs else scratch_dir
     scratch = f"{directory}/flotilla-{uuid.uuid4().hex}.tar"
+    # A file lands at `target` itself, so its archive extracts under the target's parent.
+    is_file = source is not None and source.is_file()
+    root = posixpath.dirname(target) if is_file else target
 
     def spec(argv: tuple[str, ...]) -> ProcessSpec:
         return ProcessSpec(argv=argv, uid=context.uid, gid=context.gid, cwd="/", env=_ENV, timeout_s=120.0)
 
     try:
         if source is not None:
-            data = await owned_io(pack_dir, source)
+            data = (
+                await owned_io(pack_file, source, posixpath.basename(target))
+                if is_file
+                else await owned_io(pack_dir, source)
+            )
             await platform.write_file(handle, scratch, data, mode=0o600, uid=context.uid, gid=context.gid)
-        _success(await platform.exec(handle, spec((BUSYBOX, "mkdir", "-p", target))))
+        _success(await platform.exec(handle, spec((BUSYBOX, "mkdir", "-p", root))))
         if source is not None:
-            _success(await platform.exec(handle, spec((BUSYBOX, "tar", "-xf", scratch, "-C", target))))
+            _success(await platform.exec(handle, spec((BUSYBOX, "tar", "-xf", scratch, "-C", root))))
     finally:
         with suppress(Exception):
             await platform.exec(handle, spec((BUSYBOX, "rm", "-f", scratch)))

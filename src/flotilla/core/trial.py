@@ -213,7 +213,7 @@ class Trial:
             await self._anchor.remove(staging, stage="prepare")
 
     async def _upload(self) -> None:
-        """Copy each unit's upload directories into its sandbox, as that unit's own identity.
+        """Copy each unit's uploads into its sandbox, as that unit's own identity.
 
         Within a unit the plan's order holds: an outer target is uploaded before a nested one.
         """

@@ -10,16 +10,16 @@ The only input flotilla cannot compute is the image config (`Entrypoint`, `Cmd`,
 `User`), which the platform does not read on its own. That comes from `ImageConfigs`, keyed by
 digest and so cacheable forever.
 
-Task files are never published: each sandbox that needs a directory gets it uploaded by the
-client before it starts, and only references that share live storage become a shared volume the
-trial owns.
+Task files are never published: each sandbox that needs a file or directory gets it uploaded by
+the client before it starts, and only references that share live storage become a shared volume
+the trial owns.
 """
 
 from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -94,8 +94,8 @@ def plan_task(
         raise PlanError(f"{task.name}: no resources resolved for {missing}")
 
     meta = {name: _meta(name, svc, configs) for name, svc in project.services.items()}
-    layout = classify(project.services)
     prefix = _env_prefix(task)
+    layout = classify(project.services, _is_file(task_dir, prefix))
     # `svc.environment` includes `env_file` and overrides the image's own ENV.
     env = {name: {**meta[name].env, **svc.environment} for name, svc in project.services.items()}
     targets = overlay.services if overlay.services is not None else frozenset({MAIN})
@@ -136,20 +136,38 @@ def plan_task(
 
 
 def _check_sources(task: HarborTask, plan: TrialPlan) -> None:
-    """Every upload and volume source must be a real directory the client can read."""
+    """Every upload and volume source must be a real file or directory the client can read."""
     for name, unit in plan.units.items():
         for upload in unit.uploads:
             if upload.source is None:
                 continue
-            _require_dir(task, plan.task_dir / upload.source, f"upload of {name} at {upload.target}")
+            source = plan.task_dir / upload.source
+            what = f"upload of {name} at {upload.target}"
+            _require_readable(task, source, what)
+            if unit.readonly_rootfs and source.is_file():
+                raise PlanError(
+                    f"{task.name}: {what} is a file on a service with a read-only root, which can "
+                    "neither receive the upload nor mount one file as shared storage; bind its "
+                    "parent directory instead"
+                )
     for volume in plan.volumes:
         if volume.copy_from is not None:
-            _require_dir(task, plan.task_dir / volume.copy_from, f"volume {volume.key} source")
+            _require_readable(task, plan.task_dir / volume.copy_from, f"volume {volume.key} source")
 
 
-def _require_dir(task: HarborTask, path: Path, what: str) -> None:
-    if path.is_symlink() or not path.is_dir():
-        raise PlanError(f"{task.name}: {what} is not a directory the client can read: {path}")
+def _require_readable(task: HarborTask, path: Path, what: str) -> None:
+    if path.is_symlink() or not (path.is_dir() or path.is_file()):
+        raise PlanError(f"{task.name}: {what} is not a file or directory the client can read: {path}")
+
+
+def _is_file(task_dir: Path, env_prefix: str) -> Callable[[str], bool]:
+    """Which bind sources name a single file: a property of the task directory, not the Compose
+    project, so classification asks the caller that holds one."""
+
+    def test(source: str) -> bool:
+        return (task_dir / env_prefix / source.removeprefix("./")).is_file()
+
+    return test
 
 
 def synthesize_command(svc: Service, meta: ImageMeta) -> tuple[str, ...] | None:

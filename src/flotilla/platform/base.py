@@ -141,7 +141,6 @@ class Capabilities:
     implicit_egress: tuple[str, ...]
     # Shared storage
     shared_volume: bool
-    volume_file: bool
     # Optional runtimes
     privileged_runtime: bool
     devices: frozenset[str]  # subset of `Device`

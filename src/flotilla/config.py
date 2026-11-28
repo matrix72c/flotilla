@@ -708,7 +708,6 @@ class PlatformConfig(_Model):
             external_forms=frozenset({"none", "any", "allowlist"}),
             implicit_egress=facts.implicit_egress,
             shared_volume=True,
-            volume_file=True,
             privileged_runtime=True,
             devices=frozenset(DEVICES),
             cluster_dns=facts.cluster_dns,
@@ -732,7 +731,6 @@ class PlatformConfig(_Model):
             external_forms=frozenset(),
             implicit_egress=(),
             shared_volume=False,
-            volume_file=False,
             privileged_runtime=False,
             devices=frozenset(),
         )

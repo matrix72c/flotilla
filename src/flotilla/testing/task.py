@@ -33,7 +33,8 @@ REWARD_PATH = "/logs/verifier/reward.txt"
 
 
 def write_task(base: Path, *, image: str = APP, verifier: bool = True, shared_verifier: bool = False) -> Path:
-    """Write one task directory: a read-only bind input, an instruction, hidden tests.
+    """Write one task directory: a read-only bind input (a directory and a single file), an
+    instruction, hidden tests.
 
     `verifier` gives the task a separate verifier environment, so grading runs in a second
     environment; `shared_verifier` ships the tests without one, so grading runs in main.
@@ -44,6 +45,7 @@ def write_task(base: Path, *, image: str = APP, verifier: bool = True, shared_ve
     files = task / "environment" / "input"
     (files / "nested").mkdir(parents=True)
     (files / "data.txt").write_text("static input")
+    (task / "environment/entry.sh").write_text("#!/bin/sh\nexec /input/test.sh\n")
     (task / "instruction.md").write_text("Solve the task.\n")
     config = f'[environment]\ndocker_image = "{image}"\ncpus = 1\nmemory_mb = 128\n'
     if verifier or shared_verifier:
@@ -55,7 +57,7 @@ def write_task(base: Path, *, image: str = APP, verifier: bool = True, shared_ve
         (task / "tests/docker-compose.yaml").write_text(f"services:\n  main:\n    image: {image}\n")
     (task / "task.toml").write_text(config)
     (task / "environment/docker-compose.yaml").write_text(
-        "services:\n  main:\n    volumes:\n      - ./input:/input:ro\n"
+        "services:\n  main:\n    volumes:\n      - ./input:/input:ro\n      - ./entry.sh:/entry.sh:ro\n"
     )
     return base
 

@@ -253,6 +253,46 @@ def test_upload_target_rejects_overlap_with_mounts_and_uploads() -> None:
         plan.validate()
 
 
+def test_an_upload_may_nest_inside_a_writable_mount() -> None:
+    """A Docker bind over a writable volume: the upload lands in the live mount."""
+    plan = replace(
+        _web_app_db(),
+        volumes=(TrialVolume("v"),),
+        units={
+            **_web_app_db().units,
+            "x": _unit(mounts=(Mount("v", "/data", False),), uploads=(Upload(Path("a"), "/data/pwn"),)),
+        },
+    )
+    plan.validate()
+
+
+def test_an_upload_inside_a_read_only_mount_is_rejected() -> None:
+    plan = replace(
+        _web_app_db(),
+        volumes=(TrialVolume("v"),),
+        units={
+            **_web_app_db().units,
+            "x": _unit(mounts=(Mount("v", "/data", True),), uploads=(Upload(Path("a"), "/data/pwn"),)),
+        },
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        plan.validate()
+
+
+def test_a_mount_below_an_upload_target_is_rejected() -> None:
+    """The mount would shadow the uploaded content under it, so the shapes cannot combine."""
+    plan = replace(
+        _web_app_db(),
+        volumes=(TrialVolume("v"),),
+        units={
+            **_web_app_db().units,
+            "x": _unit(mounts=(Mount("v", "/data/pwn", False),), uploads=(Upload(Path("a"), "/data"),)),
+        },
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        plan.validate()
+
+
 @pytest.mark.parametrize(
     "copy_from",
     ["", "/abs", "..", "a/../b"],

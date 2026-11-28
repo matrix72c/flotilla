@@ -60,11 +60,12 @@ class Mount:
 
 @dataclass(frozen=True)
 class Upload:
-    """A directory the client writes into the sandbox itself before the unit starts.
+    """A file or directory the client writes into the sandbox itself before the unit starts.
 
-    `source` is the directory to copy, relative to the task directory on the client; `None`
-    means an empty directory. One reference to a bind source -- read-only or this unit's own
-    writable copy -- needs no shared storage, so nothing is mounted for it.
+    `source` is what to copy, relative to the task directory on the client: a file lands at
+    `target` itself, a directory is extracted into it, and `None` means an empty directory. One
+    reference to a bind source -- read-only or this unit's own writable copy -- needs no shared
+    storage, so nothing is mounted for it.
     """
 
     source: Path | None
@@ -205,7 +206,9 @@ class TrialPlan:
         if len(keys) != len(set(keys)):
             raise ValueError("duplicate trial volume key")
         for name, unit in self.units.items():
-            occupied = [m.target for m in unit.mounts] + [m.mount_path for m in unit.tmpfs_mounts]
+            mounted = [(m.target, m.read_only) for m in unit.mounts]
+            mounted += [(m.mount_path, False) for m in unit.tmpfs_mounts]
+            occupied = [other for other, _ in mounted]
             for upload in unit.uploads:
                 if upload.source is not None:
                     _require_relative(upload.source, f"upload source of {name}")
@@ -216,11 +219,18 @@ class TrialPlan:
                     or posixpath.normpath(path) != path
                     or any(ord(c) < 32 for c in path)
                 ):
-                    raise ValueError(f"{name}: upload target must be a canonical absolute directory")
+                    raise ValueError(f"{name}: upload target must be a canonical absolute path")
                 if any(overlaps(path, reserved) for reserved in RESERVED_MOUNTS):
                     raise ValueError(f"{name}: upload target {path} conflicts with a reserved mount")
-                if any(overlaps(path, other) for other in occupied):
-                    raise ValueError(f"{name}: upload target {path} conflicts with another mount")
+                for other, read_only in mounted:
+                    if not overlaps(path, other):
+                        continue
+                    nested = path != other and path.startswith(other.rstrip("/") + "/")
+                    if nested and not read_only:
+                        # A Docker bind over a writable volume: the upload lands in the live
+                        # mount, which is up by then, so the nested target is not a conflict.
+                        continue
+                    raise ValueError(f"{name}: upload target {path} conflicts with the mount at {other}")
                 occupied.append(path)
             if unit.shm_size_bytes is not None:
                 occupied.append("/dev/shm")

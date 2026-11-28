@@ -234,10 +234,93 @@ def test_a_named_volume_on_a_read_only_root_service_is_trial_storage(tmp_path: P
     assert result.units["main"].uploads == ()
 
 
+def test_a_read_only_file_bind_is_an_upload(tmp_path: Path) -> None:
+    """A trial volume is a directory and cannot back one file, so a file never needs storage."""
+    path = task_dir(
+        tmp_path,
+        compose="services:\n  main:\n    volumes:\n      - ./entry.sh:/entry.sh:ro\n",
+        files={"environment/entry.sh": "#!/bin/sh\nexit 0\n"},
+    )
+    result = plan(path)
+    assert result.volumes == ()
+    assert result.units["main"].mounts == ()
+    assert result.units["main"].uploads == (Upload(Path("environment/entry.sh"), "/entry.sh"),)
+
+
+def test_a_writable_file_bind_one_reference_is_an_upload(tmp_path: Path) -> None:
+    path = task_dir(
+        tmp_path,
+        compose="services:\n  main:\n    volumes:\n      - ./entry.sh:/entry.sh\n",
+        files={"environment/entry.sh": "#!/bin/sh\nexit 0\n"},
+    )
+    result = plan(path)
+    assert result.volumes == ()
+    assert result.units["main"].uploads == (Upload(Path("environment/entry.sh"), "/entry.sh"),)
+
+
+def test_two_read_only_references_to_one_file_upload_to_each(tmp_path: Path) -> None:
+    """Same bytes per sandbox: two read-only references to a file need no live sharing either."""
+    path = task_dir(
+        tmp_path,
+        compose=f"""services:
+  main:
+    volumes:
+      - ./entry.sh:/entry.sh:ro
+  peer:
+    image: {PEER}
+    command: ["/bin/true"]
+    volumes:
+      - ./entry.sh:/peer/entry.sh:ro
+""",
+        files={"environment/entry.sh": "#!/bin/sh\nexit 0\n"},
+    )
+    result = plan(path)
+    assert result.volumes == ()
+    assert result.units["main"].uploads == (Upload(Path("environment/entry.sh"), "/entry.sh"),)
+    assert result.units["peer"].uploads == (Upload(Path("environment/entry.sh"), "/peer/entry.sh"),)
+
+
+def test_a_file_bind_on_a_read_only_root_service_is_refused(tmp_path: Path) -> None:
+    """A read-only root can receive no upload, and a file cannot be shared storage instead."""
+    path = task_dir(
+        tmp_path,
+        compose="services:\n  main:\n    read_only: true\n    volumes:\n      - ./entry.sh:/entry.sh:ro\n",
+        files={"environment/entry.sh": "#!/bin/sh\nexit 0\n"},
+    )
+    with pytest.raises(PlanError, match="read-only root"):
+        plan(path)
+
+
+def test_a_file_bind_nested_in_a_shared_volume_uploads_into_the_mount(tmp_path: Path) -> None:
+    """The vulhub shape: a writable shared volume at /tmp and a read-only file bind at /tmp/pwn.
+
+    Docker would mount the bind over the volume; the client uploads the file into the live
+    mount instead, which the create phase has up before the upload stage runs.
+    """
+    compose = f"""services:
+  main:
+    volumes:
+      - "secrets:/tmp"
+      - ./rce/pwn.sh:/tmp/pwn:ro
+  peer:
+    image: {PEER}
+    command: ["/bin/true"]
+    volumes:
+      - "secrets:/secrets"
+volumes:
+  secrets: {{}}
+"""
+    path = task_dir(tmp_path, compose=compose, files={"environment/rce/pwn.sh": "#!/bin/sh\n"})
+    result = plan(path)
+    assert [(v.key, v.copy_from) for v in result.volumes] == [("secrets", None)]
+    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("secrets", "/tmp", False)]
+    assert result.units["main"].uploads == (Upload(Path("environment/rce/pwn.sh"), "/tmp/pwn"),)
+
+
 def test_a_missing_upload_source_is_refused(tmp_path: Path) -> None:
     """The client reads the source directory itself, so it must exist where the plan is made."""
     path = task_dir(tmp_path, compose="services:\n  main:\n    volumes:\n      - ./conf:/etc/app:ro\n")
-    with pytest.raises(PlanError, match="is not a directory the client can read"):
+    with pytest.raises(PlanError, match="is not a file or directory the client can read"):
         plan(path)
 
 
@@ -253,7 +336,7 @@ def test_a_missing_volume_source_is_refused(tmp_path: Path) -> None:
       - ./conf:/peer/conf
 """
     path = task_dir(tmp_path, compose=compose)
-    with pytest.raises(PlanError, match="is not a directory the client can read"):
+    with pytest.raises(PlanError, match="is not a file or directory the client can read"):
         plan(path)
 
 
