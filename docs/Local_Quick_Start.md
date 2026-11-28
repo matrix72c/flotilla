@@ -171,7 +171,7 @@ protocol = "udp"
 service = "ntp"
 ```
 
-A task's images must be published where the sandboxes can pull from, and named by digest.
+A task's images must be published where the sandboxes can pull from, by digest or by tag.
 
 Nothing here declares what the platform can do: every capability is assumed until a request is refused, and only isolation is measured. An absent control is reported as not shown, never as isolation. Configure TCP/UDP service controls and a DNS query name as described in the [deployment guide](Deployment.md#isolation-measurement). HTTPS and NTP avoid the need to operate raw echo servers; `service="echo"` remains the default. A standard service uses one pinned IP across allow, deny and allow again, and HTTPS requires valid CA trust and hostname verification. The resolvers named in `platform.cluster_dns` may remain reachable. A waiver records that you run without a property; it does not provide it.
 

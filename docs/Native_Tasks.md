@@ -19,9 +19,9 @@ storage are in the [deployment guide](Deployment.md).
   tests/                          # hidden tests, staged only for verification
 ```
 
-Every `image:` must be `repo@sha256:...`. A tag is refused: it can move between two reads, so a run
-pinned to one would not be reproducible, and its provenance would not be in the task. Resolve tags
-to digests when the task directory is written.
+An `image:` may be `repo@sha256:...` or `repo:tag`. A tag is resolved when the task is planned
+and pinned to that digest: every service in the plan then runs the image the tag named at that
+moment, and the run record carries the digest. The plan, not the task, is what is reproducible.
 
 A task declaring `build:`, or a single-service task with only a `Dockerfile` and no
 `[environment].docker_image`, is refused. Publish the image first and name it; producing images is a
@@ -106,7 +106,8 @@ for task_dir in sorted(p.parent for p in tasks.rglob("task.toml")):
 
 Both `deployment.plan` and `flotilla inspect` read image configs through a digest cache, so checking
 a dataset also warms it: a digest names one config forever, and a second task naming the same image
-costs a dict lookup.
+costs a dict lookup. A tag is resolved once per process, so a task naming the same tag twice reads
+one manifest.
 
 `flotilla inspect` is the same check as a command, for a shell script or a submit hook that has no
 client yet:

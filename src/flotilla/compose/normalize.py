@@ -40,7 +40,7 @@ _EQUIVALENT = {
     "logging": "recorded only; output is collected through the exec API",
     "stop_signal": "recorded only; sandboxes are deleted, not stopped",
     "stop_grace_period": "recorded only; sandboxes are deleted, not stopped",
-    "pull_policy": "recorded only; images are pinned by digest at preparation",
+    "pull_policy": "recorded only; planning pins each image to a digest",
 }
 # Why a rejected field is rejected, which is also what to do about it. The documented table
 # carries the same category for every key, and a test keeps the two from drifting.
@@ -90,7 +90,7 @@ _REJECT: dict[str, tuple[Category, str]] = {
     "dns": ("docker-internal", "cluster DNS is fixed and always reachable; a task resolver would fight the policy"),
     "dns_search": ("docker-internal", "the sandbox API exposes no resolver configuration"),
     "dns_opt": ("docker-internal", "the sandbox API exposes no resolver configuration"),
-    "platform": ("docker-internal", "preparation pins every image by digest, which fixes its platform"),
+    "platform": ("docker-internal", "planning pins every image to a digest, which fixes its platform"),
     "memswap_limit": ("docker-internal", "the sandbox takes cpu and memory only; swap is not separately accountable"),
     "cgroup": ("no-model", "the sandbox owns its own cgroup placement"),
     "tty": ("unimplemented", "requires a pty; not supported yet"),

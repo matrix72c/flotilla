@@ -52,7 +52,7 @@ def test_a_registry_failure_is_reported_against_the_task(tmp_path: Path) -> None
     root = _tasks(tmp_path / "tasks")
 
     class Refusing(FakeConfigs):
-        def image_config(self, pinned: str) -> dict[str, object]:
+        def resolve(self, image: str) -> tuple[str, dict[str, object]]:
             raise OSError("registry unreachable")
 
     report = inspect_source(config(), root / "solo", Refusing())

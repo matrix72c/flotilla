@@ -20,7 +20,7 @@ from flotilla.platform.base import ExecResult, FlotillaError, ProcessSpec
 from flotilla.runtime.environment import Environment
 from flotilla.runtime.types import OpenOptions
 from flotilla.testing.config import config_data, toml_file
-from flotilla.testing.planning import planned_task
+from flotilla.testing.planning import pin, planned_task
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as runtime_deployment
 
@@ -51,7 +51,9 @@ def test_scan_checks_verifier_context_and_continues_after_invalid_harbor_input(
 
     cfg = PlatformConfig.from_mapping(config_data())
     deployment = toml_file(cfg, tmp_path / "platform.toml")
-    monkeypatch.setattr("flotilla.registry.ImageConfigs.image_config", lambda self, pinned: {})
+    monkeypatch.setattr(
+        "flotilla.registry.ImageConfigs.resolve", lambda self, image: ("r.io/ns/app@sha256:" + "a" * 64, {})
+    )
     assert main(["inspect", str(tasks / "valid"), "--config", str(deployment), "--out", str(output)]) == 0
     # `inspect` plans every environment the task declares, so a rejected verifier fails the task.
     from flotilla.inspect import inspect_source
@@ -128,10 +130,10 @@ async def test_harbor_views_each_role_from_its_own_plan(
     source(tmp_path, '[environment]\ndocker_image="r.io/main:1"\n[verifier]\nenvironment_mode="separate"\n')
     (tmp_path / "dataset/task/tests/docker-compose.yaml").write_text("services:\n  main:\n    image: r.io/verifier:1\n")
     async with Flotilla(config=cfg) as fleet:
-        # The image reference reaches the sandbox as the task wrote it; nothing resolves it here.
+        # Planning pins each role's tag to a digest, so the sandbox runs what the plan resolved.
         for directory, image in (("environment", "r.io/main:1"), ("tests", "r.io/verifier:1")):
             env, handle = await view(tmp_path, cfg, fleet, environment=directory)
-            assert (await handle.info()).services[0].image == image
+            assert (await handle.info()).services[0].image == pin(image)
             await env.stop()
             await handle.release()
 

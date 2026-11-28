@@ -116,12 +116,13 @@ plan = deployment.plan(source)
 ```
 
 Planning reads the task's own files and each image's config from the registry, and nothing else. An
-image config is cached by digest, so a repeated image costs no network. Task files are read when the
+image config is cached by digest, so a repeated image costs no network, and a tag is resolved once
+per process and pinned. Task files are read when the
 plan is made and again when each sandbox is seeded, so a task directory must not change while jobs
 are running it.
 
 See [Running tasks](Native_Tasks.md) for path binding. Snapshot the task directories and the image
-digests the task declares.
+digests the task's tags resolve to.
 
 ## Budgeting concurrent work
 

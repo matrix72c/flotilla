@@ -6,6 +6,7 @@ fakes supply it, so a test can plan a real task tree with no network and no Dock
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -20,24 +21,43 @@ from flotilla.platform.base import Capabilities
 
 DIGEST = "sha256:" + "ab" * 32
 DIGEST2 = "sha256:" + "cd" * 32
-#: Digest-pinned images for fixtures; the dialect refuses a tag.
+#: Digest-pinned images for fixtures, the form a plan always carries.
 APP = f"r.io/ns/app@{DIGEST}"
 PEER = f"r.io/ns/peer@{DIGEST2}"
 
 
+def pin(image: str) -> str:
+    """The pinned form `FakeConfigs` maps an image to: a digest hashed from the reference.
+
+    Distinct tags stay distinct the way they would on a real registry, while one reference
+    always maps to one digest.
+    """
+    if "@" in image:
+        return image
+    name, _, tag = image.rpartition(":")
+    if "/" in tag:  # no tag given; the registry reads the implicit `latest`
+        name, tag = image, "latest"
+    return f"{name}@sha256:{hashlib.sha256(f'{name}:{tag}'.encode()).hexdigest()}"
+
+
 class FakeConfigs:
-    """Image configs by digest, read-only like the real registry client, counting its reads."""
+    """Image configs by digest, read-only like the real registry client, counting its reads.
+
+    A reference that already names a digest passes through; anything else is pinned by
+    `pin`, so a fixture can name a tag the way a task does and still get a plan pinned to a
+    digest.
+    """
 
     def __init__(self, *, user: str = "0:0", overrides: Mapping[str, Mapping[str, Any]] = {}) -> None:
         self.user = user
         self.overrides = dict(overrides)
         self.reads: list[str] = []
 
-    def image_config(self, pinned: str) -> Mapping[str, Any]:
-        self.reads.append(pinned)
-        if pinned in self.overrides:
-            return self.overrides[pinned]
-        return {"Cmd": ["/bin/bash"], "WorkingDir": "/app", "User": self.user}
+    def resolve(self, image: str) -> tuple[str, Mapping[str, Any]]:
+        self.reads.append(image)
+        if image in self.overrides:
+            return image, self.overrides[image]
+        return pin(image), {"Cmd": ["/bin/bash"], "WorkingDir": "/app", "User": self.user}
 
 
 def _caps() -> Capabilities:

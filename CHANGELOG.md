@@ -15,7 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `[platform]`: `list_visibility_s`, `max_ttl_s`, `max_label_value_len`, `link_max_members`, `implicit_egress` and `cluster_dns`, declared per deployment. `reaper.grace + platform.list_visibility_s < reaper.gc_window` and `reaper.anchor_ttl <= platform.max_ttl_s` are checked at load.
 - `flotilla.compose.plan_task.plan_task` and `PlatformConfig.plan_for(task, task_dir, configs)`, the single way a task directory becomes a `TrialPlan`; `Deployment.plan(task_dir)` and `Deployment.plan_environment(task, task_dir, options)` for consumers. The plan carries the task directory, where uploads and volume sources are read.
 - `Flotilla.with_options` / `with_resources` apply one run's overrides to a plan resolved without them.
-- `flotilla.registry.ImageConfigs` reads image configs from a registry over HTTP, by digest only, with in-memory and optional on-disk caching. The token realm comes from the registry's `WWW-Authenticate` challenge.
+- `flotilla.registry.ImageConfigs` reads image configs from a registry over HTTP, by digest, with in-memory and optional on-disk caching. The token realm comes from the registry's `WWW-Authenticate` challenge.
 - `flotilla.inspect` (`inspect_source`, `sources_of`) and `flotilla inspect`: check task directories without creating anything; nonzero exit if any task would not open.
 - `Deployment.management_anchor()`: a temporary Anchor for shared-storage work outside a run.
 - `flotilla.compose.verification.verification_of` / `artifacts_of`, and `ResourceDefaults.for_services`.
@@ -32,6 +32,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- A service `image:` may name a tag; `ImageConfigs.resolve` (formerly `image_config`) pins it to the digest the registry returns and reads that digest's config, once per tag per process. The plan's units and the run record carry the digest, so a tag moving later cannot change what a running trial uses, and a task directory no longer needs its tags rewritten to digests before a run.
 - User commands (`exec` with an `ExecAttempt`) never reuse an HTTP connection: the workload pool keeps no idle connections, so a connection pinned to a proxy backend that stopped answering cannot wedge later commands in the same process. The execd end log gains `phases=` offsets (`connect`, `connected`, `sent`, `status_wait`, `status`), which locate where a request that ended without a status line stopped.
 - `Deployment.setup_budget()` is the per-phase timeouts' sum capped by `runtime.startup_timeout_s`, the bound one open really has.
 - The import contracts pin the current layer graph: `models` at the bottom, `compose` offline, the runtime free of `compose` and of every consumer layer.
