@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from flotilla import Flotilla
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import ExecResult, ProcessSpec, Resources
@@ -21,7 +21,7 @@ from flotilla.testing.platform import FakePlatform, SharedTree
 
 
 @pytest.fixture
-def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[FlotillaConfig, FakePlatform, SharedTree]:
+def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[PlatformConfig, FakePlatform, SharedTree]:
     data = config_data(
         network={"external": []},
         limits={"create_rate": 10000, "exec_rate": 10000},
@@ -42,13 +42,13 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Flotill
         }
     ).encode()
     data["share"] = {"release": "test", "release_sha256": hashlib.sha256(blob).hexdigest()}
-    cfg = FlotillaConfig.from_mapping(data)
+    cfg = PlatformConfig.from_mapping(data)
     clock = SystemClock()
     platform = FakePlatform(cfg.platform_capabilities(), clock=clock)
     platform.initial_files["/etc/hosts"] = b"127.0.0.1 localhost\n"
     tree = SharedTree(platform)
     tree.dirs.update({"", "share", "share/releases", "share/releases/test", "share/releases/test/bin"})
-    # Each declared read-only input root must exist before the client starts; a dataset lives on one.
+    # Each declared read-only input root must exist before the client starts.
     tree.dirs.update(SharedTree.input_key(name) for name in cfg.inputs)
     for path, content in [("share/releases/test/RELEASE.json", blob), ("share/releases/test/bin/busybox", busybox)]:
         tree.files.add(path)
@@ -63,7 +63,7 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Flotill
 
     platform.set_exec_handler(execute)
 
-    def manager(config: FlotillaConfig) -> Manager:
+    def manager(config: PlatformConfig) -> Manager:
         return Manager(config, platform=platform, clock=clock)
 
     monkeypatch.setattr("flotilla.runtime.client.Manager", manager)
@@ -73,7 +73,7 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Flotill
 def task() -> TrialPlan:
     return TrialPlan(
         task="test",
-        task_files=None,
+        task_dir=Path("/task"),
         agent_service="main",
         units={
             "main": Unit(

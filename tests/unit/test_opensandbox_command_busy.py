@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from flotilla import Flotilla
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core.process import wait_healthy
 from flotilla.models.plan import ExecContext, Healthcheck, Unit
 from flotilla.platform.base import (
@@ -26,7 +26,7 @@ from flotilla.platform.base import (
 )
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.opensandbox.execd import Execd, ExecdSettings
-from flotilla.platform.opensandbox.http import Http
+from flotilla.platform.opensandbox.http import Http, RetryPolicy
 from flotilla.testing.environments import FixtureRequest, open_fixture
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 from flotilla.testing.runtime import deployment as deployment
@@ -69,8 +69,33 @@ async def test_busy_is_not_replayed_or_wrapped(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("background", [False, True])
+async def test_rate_limited_command_is_retried_and_not_wrapped(clock: ManualClock, background: bool) -> None:
+    # A 429 refused the command before it ran: the request retries, and when it keeps being
+    # refused the error surfaces as itself, never as an unknown execution outcome.
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(429, json={"code": "RATE_LIMITED"}, headers={"x-request-id": "req-1"})
+
+    async with httpx.AsyncClient(base_url="http://execd.test", transport=httpx.MockTransport(handler)) as client:
+        execd = Execd(Http(client, clock, prefix=PREFIX), ExecdSettings())
+        attempt = ExecAttempt()
+        call = execd.start_process if background else execd.exec
+        with pytest.raises(FlotillaError) as error:
+            await clock.run(call(PROC, attempt=attempt))
+    assert calls == 5  # the transport retry policy's attempts, all refused
+    assert error.value.category is ErrorCategory.RATE_LIMITED and error.value.retryable
+    assert not isinstance(error.value, ExecOutcomeUnknown)
+    assert attempt.sent and attempt.command_id is None
+    assert error.value.stage == ("start" if background else "run")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("background", [False, True])
 async def test_public_busy_preserves_environment(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
     background: bool,
 ) -> None:
@@ -83,7 +108,7 @@ async def test_public_busy_preserves_environment(
 
     async with (
         httpx.AsyncClient(base_url="http://execd.test", transport=httpx.MockTransport(handler)) as client,
-        Flotilla(deployment=cfg) as fleet,
+        Flotilla(config=cfg) as fleet,
     ):
         env = await open_fixture(fleet, FixtureRequest(task(), "busy"))
         execd = Execd(Http(client, SystemClock(), prefix=PREFIX), ExecdSettings())
@@ -103,6 +128,50 @@ async def test_public_busy_preserves_environment(
             with pytest.raises(CommandBusy):
                 await call(["true"])
         assert len(requests) == 1
+        await env.check()
+        assert (await env.agent.exec(["true"])).exit_code == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("background", [False, True])
+async def test_rate_limited_public_command_preserves_environment(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+    monkeypatch: pytest.MonkeyPatch,
+    background: bool,
+) -> None:
+    # The refusal is not an unknown outcome, so the environment is neither released nor
+    # cancelled: the caller can retry the command once the rate limit clears.
+    cfg, platform, _ = deployment
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(429, json={"code": "RATE_LIMITED"})
+
+    async with (
+        httpx.AsyncClient(base_url="http://execd.test", transport=httpx.MockTransport(handler)) as client,
+        Flotilla(config=cfg) as fleet,
+    ):
+        env = await open_fixture(fleet, FixtureRequest(task(), "limited"))
+        http = Http(client, SystemClock(), prefix=PREFIX, retry=RetryPolicy(attempts=1))
+        execd = Execd(http, ExecdSettings())
+
+        async def execute(
+            handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
+        ) -> ExecResult:
+            return await execd.exec(proc, attempt=attempt)
+
+        async def start(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> str:
+            return await execd.start_process(proc, attempt=attempt)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(platform, "exec", execute)
+            patch.setattr(platform, "start_process", start)
+            call = env.agent.start_process if background else env.agent.exec
+            with pytest.raises(FlotillaError) as error:
+                await call(["true"])
+        assert len(requests) == 1
+        assert error.value.category is ErrorCategory.RATE_LIMITED
         await env.check()
         assert (await env.agent.exec(["true"])).exit_code == 0
 

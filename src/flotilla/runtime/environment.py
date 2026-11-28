@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import io
-import os
 import stat
-import tarfile
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -15,9 +12,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from flotilla._io import owned_io
+from flotilla.core.transfer import MAX_TRANSFER_BYTES, pack_dir, unpack_dir
 from flotilla.platform.base import (
     RUNTIME_MOUNT,
-    CommandBusy,
     ErrorCategory,
     ExecAttempt,
     ExecOutcomeUnknown,
@@ -25,14 +22,13 @@ from flotilla.platform.base import (
     FlotillaError,
     ProcessSpec,
     ProcessStatus,
+    refused_before_effect,
 )
 from flotilla.runtime.manager import Manager, Run
 from flotilla.runtime.types import CleanupReport, EnvironmentInfo, require_timeout
 
 if TYPE_CHECKING:
     from flotilla.runtime.client import Flotilla
-
-MAX_TRANSFER_BYTES = 512 * 1024 * 1024
 
 
 class Environment:
@@ -129,7 +125,7 @@ class Service:
                         ) from None
                     return ExecResult(-1, b"", b"", timed_out=True)
                 except FlotillaError as exc:
-                    if not isinstance(exc, CommandBusy) and (attempt.sent or isinstance(exc, ExecOutcomeUnknown)):
+                    if not refused_before_effect(exc) and (attempt.sent or isinstance(exc, ExecOutcomeUnknown)):
                         await manager.release(self._env.id)
                     raise
 
@@ -196,7 +192,7 @@ class Service:
                     await manager.cancel_execution(self._env.id, handle, attempt)
                     raise
                 except Exception as exc:
-                    if attempt.sent and not isinstance(exc, CommandBusy):
+                    if attempt.sent and not (isinstance(exc, FlotillaError) and refused_before_effect(exc)):
                         await manager.cancel_execution(self._env.id, handle, attempt)
                     raise
 
@@ -257,7 +253,7 @@ class Service:
         await owned_io(path.write_bytes, data)
 
     async def upload_dir(self, source: str | Path, target: str) -> None:
-        data = await owned_io(_pack, Path(source))
+        data = await owned_io(pack_dir, Path(source))
         temporary = await self._temporary_path()
         try:
             await self.write_file(temporary, data, mode=0o600)
@@ -271,14 +267,14 @@ class Service:
         try:
             _success(await self.exec(["/.flotilla/bin/busybox", "tar", "-cf", temporary, "-C", source, "."]))
             data = await self.read_file(temporary)
-            await owned_io(_unpack, data, Path(target))
+            await owned_io(unpack_dir, data, Path(target))
         finally:
             await self._remove_temporary(temporary)
 
     async def _temporary_path(self) -> str:
         async def call(manager: Manager) -> str:
             unit = manager.get(self._env.id).plan.units[self.name]
-            return RUNTIME_MOUNT if unit.readonly_rootfs else "/tmp"
+            return RUNTIME_MOUNT if unit.readonly_rootfs else manager.cfg.transfer.scratch_dir
 
         directory = await self._env._client._call(call)
         return f"{directory}/flotilla-{uuid.uuid4().hex}.tar"
@@ -360,51 +356,3 @@ def _args(argv: Sequence[str], timeout: float, env: Mapping[str, str] | None) ->
 def _success(result: ExecResult) -> None:
     if result.exit_code != 0 or result.timed_out:
         raise RuntimeError(f"file transfer command failed: {result.stderr[:1024]!r}")
-
-
-def _pack(root: Path) -> bytes:
-    if root.is_symlink() or not root.is_dir():
-        raise ValueError("directory transfer requires a real directory")
-    buf = io.BytesIO()
-    size = 0
-    with tarfile.open(fileobj=buf, mode="w") as archive:
-        for current, dirs, files in os.walk(root, followlinks=False):
-            for name in sorted([*dirs, *files]):
-                path = Path(current) / name
-                info = path.lstat()
-                if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
-                    raise ValueError("directory transfers reject links and special files")
-                size += info.st_size if stat.S_ISREG(info.st_mode) else 0
-                if size > MAX_TRANSFER_BYTES:
-                    raise ValueError("directory exceeds transfer limit")
-                archive.add(path, arcname=str(path.relative_to(root)), recursive=False)
-    data = buf.getvalue()
-    if len(data) > MAX_TRANSFER_BYTES:
-        raise ValueError("archive exceeds transfer limit")
-    return data
-
-
-def _unpack(data: bytes, root: Path) -> None:
-    if root.is_symlink():
-        raise ValueError("directory destination is a symlink")
-    root.mkdir(parents=True, exist_ok=True)
-    root = root.resolve()
-    total = 0
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-        for member in archive:
-            total += member.size
-            target = root / member.name
-            if total > MAX_TRANSFER_BYTES or not target.resolve().is_relative_to(root):
-                raise ValueError("unsafe archive path or oversized directory")
-            if member.isdir():
-                target.mkdir(parents=True, exist_ok=True)
-            elif member.isfile():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.is_symlink():
-                    raise ValueError("archive destination is a symlink")
-                stream = archive.extractfile(member)
-                assert stream is not None
-                target.write_bytes(stream.read())
-                target.chmod(member.mode & 0o777)
-            else:
-                raise ValueError("directory transfers reject links and special files")

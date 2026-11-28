@@ -6,38 +6,40 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- `flotilla.integrations.harbor:FlotillaTaskEnvironment`: `harbor run --env flotilla.integrations.harbor:FlotillaTaskEnvironment --ek deployment=<module:attribute>` runs one harbor trial on a `NativeAttempt`, with both grading modes and one fleet per process (`shutdown()` closes it). Tasks outside every declared dataset, regrades, and cross-process grading are rejected with the reason.
-- `flotilla.testing.attempt`: `AttemptHarness`, `prepared_source`, `write_task` and `VERIFY_COMMAND` drive a real `NativeAttempt` through both grading phases on the fake platform.
-- `docs/SDK.md`: the import surface of `flotilla`, `flotilla.native`, `flotilla.integrations.harbor` and `flotilla.testing`, stability commitments, and the error classification; a unit test checks each table against `__all__`. `CommandBusy` is exported at the top level.
-- `NativeAttempt.end_agent_phase()`, `stage_verification()` and `open_verification_role()`: the three steps of `verify`, public, with the same order and run-once gates.
+- `Unit.uploads` and the trial `upload` stage: the client packs each unit's declared task files and directories locally, lands one archive through the platform's file channel, and extracts it with the pinned busybox as the unit's own identity, before its services start — a single-file source lands at its target itself. A `None` source creates an empty directory where a single-service named volume would sit. `timeouts.upload` (default 300 s) bounds the stage, and `[transfer].scratch_dir` (default `/tmp`) names the in-sandbox scratch directory for every unit-side transfer in both directions; a read-only-root unit ignores it and keeps its scratch on the runtime mount.
+- A multi-service shared volume's source is seeded through the anchor: the client packs the directory, `Anchor.upload` lands one staging archive, the anchor's busybox extracts it into the volume, and the staging file is removed. Only references that share live storage — a bind group with a writer and several referencing services, or any reference on a read-only-root service — become platform storage; everything else is uploaded per sandbox.
+
+- `flotilla.integrations.harbor:FlotillaTaskEnvironment`: `harbor run --env flotilla.integrations.harbor:FlotillaTaskEnvironment --ek config=<path>` runs one harbor trial, each instance opening the one environment its role needs (the agent instance main, a separate verifier instance the verifier) and releasing it on `stop`, with one fleet per process (`shutdown()` closes it). Grading in another process just opens its own verifier environment.
+- `flotilla.testing.task`: `TaskHarness`, `prepared_source`, `write_task` and `VERIFY_COMMAND` drive a real task environment through open, transfer and grading on the fake platform.
+- `docs/SDK.md`: the import surface of `flotilla`, `flotilla.integrations.harbor` and `flotilla.testing`, stability commitments, and the error classification; a unit test checks each table against `__all__`. `CommandBusy` is exported at the top level.
 - `[platform]`: `list_visibility_s`, `max_ttl_s`, `max_label_value_len`, `link_max_members`, `implicit_egress` and `cluster_dns`, declared per deployment. `reaper.grace + platform.list_visibility_s < reaper.gc_window` and `reaper.anchor_ttl <= platform.max_ttl_s` are checked at load.
-- `flotilla.compose.plan_task.plan_task` and `FlotillaConfig.plan_for(task, source, configs)`, the single way a task directory becomes a `TrialPlan`; `Deployment.plan(source)` and `Deployment.plan_environment(task, source, options)` for consumers. `TaskSource` names a task's files on the client and the platform.
-- `flotilla.native.Dataset` (`tasks()`, `source(key)`), `[datasets.<name>]` and `resolve_datasets()`. `launches/` and `share/` are refused as dataset roots.
+- `flotilla.compose.plan_task.plan_task` and `PlatformConfig.plan_for(task, task_dir, configs)`, the single way a task directory becomes a `TrialPlan`; `Deployment.plan(task_dir)` and `Deployment.plan_environment(task, task_dir, options)` for consumers. The plan carries the task directory, where uploads and volume sources are read.
 - `Flotilla.with_options` / `with_resources` apply one run's overrides to a plan resolved without them.
 - `flotilla.registry.ImageConfigs` reads image configs from a registry over HTTP, by digest only, with in-memory and optional on-disk caching. The token realm comes from the registry's `WWW-Authenticate` challenge.
-- `flotilla.inspect` (`inspect_source`, `sources_of`) and `flotilla inspect`: check a dataset without creating anything; nonzero exit if any task would not open.
+- `flotilla.inspect` (`inspect_source`, `sources_of`) and `flotilla inspect`: check task directories without creating anything; nonzero exit if any task would not open.
 - `Deployment.management_anchor()`: a temporary Anchor for shared-storage work outside a run.
 - `flotilla.compose.verification.verification_of` / `artifacts_of`, and `ResourceDefaults.for_services`.
 - Compose `extra_hosts` (literal addresses; `host-gateway` rejected), `links`, `volumes_from`, top-level `x-*` fields, and `devices: /dev/fuse`. **Breaking** for deployments setting `fuse` in a static extensions table: that key is now written per instance and rejected there.
-- `flotilla.Deployment`: one consumer entry point for planning, datasets, clients, credentials binding (`bind_credentials` reads only `credential_env`), validation, capacity and runtime layers.
+- `flotilla.Deployment`: one consumer entry point for planning, clients, credentials binding (`bind_credentials` reads only `credential_env`), validation, capacity and runtime layers.
 - Caller-owned external read-only mounts (`OpenOptions.external_mounts`), excluded from trial volume lifecycle management.
-- Backends are selected with `backend = "<name>"` and configured in `[backends.<name>]`; another backend is registered in the in-tree `BACKENDS` table.
+- Backends are selected with `backend = "<name>"` and configured in `[backends.<name>]`; another backend is registered in the in-tree `BACKENDS` table. A backend also decides where compose reads each image's config (`image_configs`); the built-in returns `flotilla.registry.ImageConfigs` configured by `[registry]`.
 - Opt-in read-only root filesystems, native tmpfs and `shm_size` on the `sandbox-system-v1` filesystem dialect, verified per instance against the effective configuration.
 - Compose `privileged: true` (warning) and `devices` `/dev/kvm` / `/dev/net/tun` (with `cap_add: [NET_ADMIN]` for TUN), run on the privileged runtime with per-instance device extensions.
 - Task-level `network_mode = "no-network"` / `allow_internet = false`, explicit cluster DNS declarations, and opt-in sandbox ingress enforcement; Compose `network_mode: none` checks outbound exceptions and inbound isolation.
 - Correlated execd request timing logs, without command contents or credentials.
+- A single-service trial skips the internal-address lookup and the `/etc/hosts` write (no peer exists), so a backend with no internal address per sandbox runs it; declared `extra_hosts` are still written.
 - Compose `${VAR:+alt}` / `${VAR+alt}`, nested references in defaults, and Harbor's `CONTEXT_DIR`.
 
 ### Changed
 
 - User commands (`exec` with an `ExecAttempt`) never reuse an HTTP connection: the workload pool keeps no idle connections, so a connection pinned to a proxy backend that stopped answering cannot wedge later commands in the same process. The execd end log gains `phases=` offsets (`connect`, `connected`, `sent`, `status_wait`, `status`), which locate where a request that ended without a status line stopped.
 - `Deployment.setup_budget()` is the per-phase timeouts' sum capped by `runtime.startup_timeout_s`, the bound one open really has.
-- The import contracts pin the current layer graph: `models` at the bottom, `compose` offline, the runtime free of `compose` and `native`, `native` above both.
+- The import contracts pin the current layer graph: `models` at the bottom, `compose` offline, the runtime free of `compose` and of every consumer layer.
 - **Breaking:** the shared vocabulary lives in `flotilla.models`. `flotilla.core.plan` → `flotilla.models.plan`; `flotilla.native.models` → `flotilla.models.verification` and `flotilla.models.paths`; `flotilla.platform.filesystem` → `flotilla.models.filesystem`; the value objects and errors of `flotilla.platform.base` → `flotilla.models.platform` (still re-exported from `platform.base`). The top-level `flotilla` surface is unchanged.
 - **Breaking:** `flotilla.integrations.harbor_source.task_environments` is `flotilla.compose.harbor_source.task_environments`.
 - **Breaking:** `harbor` is a required dependency (`harbor>=0.26.0,<0.27`, from PyPI); the `harbor` extra is gone.
-- **Breaking:** a deployment is a `FlotillaConfig` the caller constructs; `deployment.toml` is gone. Commands, `Deployment.load` and `Flotilla(deployment=...)` take `package.module:attribute`. `deployments/examples/opensandbox.toml` is `opensandbox.py`; `flotilla.testing.config.importable(spec)` publishes a spec for tests.
-- **Breaking:** client-side paths in a spec (`datasets.<name>.local_root`, `agent_runtime.layers.<name>.local_root`) must be absolute.
+- **Breaking:** the spec is a `PlatformConfig` loaded from a TOML file: `PlatformConfig.from_toml(path)` / `Deployment.from_toml(path, credentials=...)`, `Flotilla(config=...)`, and every CLI command's `--config`. `FlotillaConfig.load` and the `--deployment` flag are renamed; a backend is chosen with top-level `backend` and its `[backends.<name>]` table, so the file's shape no longer assumes OpenSandbox.
+- **Breaking:** client-side paths in a spec (`agent_runtime.layers.<name>.local_root`) must be absolute.
 - **Breaking:** `flotilla probe` measures only isolation and writes no report. `probe()` returns an `IsolationEvidence` of seven properties and their privileged counterparts; `--out` is gone.
 - **Breaking:** the isolation gate is the probe's exit status. `FlotillaConfig.check_isolation` runs in the probe; clients no longer re-check a report. `EnvironmentInfo.security_gaps` is replaced by `accepted_security_gaps`.
 - **Breaking:** flotilla reads Compose itself (`flotilla.compose.parse.load_project`) and no longer runs `docker compose config`. `tests/contract/compose_differential.py` compares the two readers; a bare `$VAR` and a `$` in an env file value are rejected.
@@ -58,8 +60,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Breaking:** native `harbor run` (`flotilla.integrations.harbor_native`), superseded by `FlotillaTaskEnvironment`.
 - **Breaking:** `FlotillaConfig.base_dir` and `to_mapping()`.
 - **Breaking:** the capability report (`capabilities.json`, `CapabilityReport`, its sections and states) and the functional probe checks.
-- **Breaking:** the release, the manifest and the prepare stage (`flotilla.manifest`, `flotilla.prepare`); a task directory becomes a trial in the process that runs it.
-- **Breaking:** task files are mounted read-only where they are published instead of being copied under a launch tree.
+- **Breaking:** the release and the manifest (`flotilla.manifest`, `flotilla.prepare`); a task directory becomes a trial in the process that runs it.
+- **Breaking:** task files are not staged or mounted from platform storage: each sandbox's declared directories are uploaded by the client before its services start, and only references that share live storage become a trial-owned volume.
 - **Breaking:** the Compose adapter (`compose/adapter.py`, `ComposeConfigAdapter`) and the `compose_adapter` arguments.
 - **Breaking:** named volumes start empty instead of emulating Docker's copy-up.
 - **Breaking:** flotilla no longer builds, adapts or publishes images. Compose `build:` is rejected (`out-of-scope`), and a non-root image `USER` is rejected instead of adapted.
@@ -67,12 +69,14 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Breaking:** deferred interpolation (`runtime/values.py`, `RuntimeExpression`) and `OpenOptions.runtime_params`; references are resolved when the task is read.
 - **Breaking:** image inspection of tmpfs and read-only mount targets during preparation.
 - **Breaking:** the CLI is `inspect`, `probe` and `gc`; the other subcommands are gone.
+- **Breaking:** `[datasets]` and dataset admission: a run names task directories itself, so the table, `TaskSource`, `Dataset`, the `flotilla.dataset` module and `Deployment.datasets()` are gone; `flotilla inspect` and the `sources_of` helper take task directories or roots as explicit arguments.
+- **Breaking:** the `volume_file` capability: a single-file bind is uploaded by the client, so no platform file mount is involved and no deployment needs to declare one.
 - Unreachable symbols: the `Backend.profile` / `FlotillaConfig.filesystem_profile` chain, `compile_host_volumes`, `compile_pvc_volumes`, `derive_dockerfile`, `share.release.release_json`.
 
 ### Fixed
 
 - A plan resolved beforehand keeps its run's `OpenOptions` (`resources`, `external_mounts`, `workspace_mounts`).
-- A verifier reads the agent's handoff at a declared target (`/handoff/agent`).
+- A verifier role receives the agent's artifacts through harbor's trial loop, never a declared handoff mount; the never-wired `/handoff/agent` is gone.
 - A declared named volume no service mounts is dropped, as Compose does.
 - An undefined Compose variable without a default is refused instead of substituted with a blank string.
 - `flotilla inspect` reads a task exactly as a run does.
@@ -86,6 +90,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - A lost create response is recovered after `timeouts.create_request` (new, default 60 s) by label lookup.
 - A confirmed timeout of the internal health probe is retried within the check budget.
 - execd command-stream `409 CONFLICT` is an explicit `CommandBusy` rejection.
+- A 429 refused the request before any effect, so create, command and upload retry it with the bounded backoff instead of failing on the first refusal; a persistent refusal surfaces as `rate_limited`, never as an unknown outcome, and does not release the environment.
+- `[opensandbox.extensions] runtimeClassName` names the runtime every non-privileged instance gets; the platform contract refuses `tmpfsMounts` under the kata and sysbox runtimes, so a deployment on one of them turns `native_tmpfs` off and Compose `tmpfs` is refused at admission instead of failing create on the platform.
 - Network policy replacement sends the sandbox's execd access token (upstream returned 401).
 - Command output from execd 1.1.1+ no longer doubles line terminators.
 

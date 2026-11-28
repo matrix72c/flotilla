@@ -298,6 +298,21 @@ async def test_non_idempotent_request_is_not_retried(clock: ManualClock) -> None
 
 
 @pytest.mark.asyncio
+async def test_rate_limit_retries_a_non_idempotent_request(clock: ManualClock) -> None:
+    # A 429 refused the request before any effect, so even create retries instead of failing the trial.
+    calls: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(clock.monotonic())
+        if len(calls) < 3:
+            return httpx.Response(429, json={"code": "TOO_MANY_REQUESTS"})
+        return httpx.Response(200, json={"id": "sb-1"})
+
+    result = await clock.run(_http(handler, clock).request("POST", "/sandboxes", stage="create", idempotent=False))
+    assert result == {"id": "sb-1"} and calls == [0.0, 1.0, 3.0]
+
+
+@pytest.mark.asyncio
 async def test_definite_error_is_not_retried(clock: ManualClock) -> None:
     calls = 0
 

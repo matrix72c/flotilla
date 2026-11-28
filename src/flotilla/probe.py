@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from flotilla.config import FlotillaConfig
+    from flotilla.config import PlatformConfig
 
 from flotilla.capabilities import Evidence, IsolationEvidence, ProbeSettings
 from flotilla.core import labels
@@ -50,16 +50,15 @@ _NONE = ExternalPolicy(mode="none")
 _PATH = "/usr/local/bin:/usr/bin:/bin"
 
 
-async def probe_deployment(deployment: str | FlotillaConfig, *, image: str | None = None) -> IsolationEvidence:
+async def probe_deployment(config: PlatformConfig, *, image: str | None = None) -> IsolationEvidence:
     """Measure isolation and enforce what this deployment accepts missing.
 
     Cleanup is part of the verdict, not best-effort work afterwards: a deployment that cannot be
     cleaned up leaks every run.
     """
-    from flotilla.config import FlotillaConfig
     from flotilla.platform.clock import SystemClock
 
-    cfg = deployment if isinstance(deployment, FlotillaConfig) else FlotillaConfig.load(deployment)
+    cfg = config
     settings = cfg.probe_settings()
     if image is not None:
         settings = replace(settings, image=image)

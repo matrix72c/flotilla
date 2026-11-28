@@ -6,14 +6,15 @@
 
 **Run a multi-service Compose task as isolated attempts on a sandbox platform.**
 
-Flotilla reads a published task directory, resolves it into one sandbox per service, connects them
-under an explicit network policy, and cleans up its private state afterwards. Resolving a task is a
-local computation: it reads the task's own files plus each image's config from the registry, and
-writes nothing it later reads back. There is no build step and no intermediate artifact to publish.
+Flotilla reads a task directory, resolves it into one sandbox per service, uploads the task's files
+into them, connects them under an explicit network policy, and cleans up its private state
+afterwards. Resolving a task is a local computation: it reads the task's own files plus each
+image's config from the registry, and writes nothing it later reads back. There is no build step,
+no intermediate artifact to publish, and no dataset staging area.
 
 ```mermaid
 flowchart LR
-    subgraph task["dataset/<task>/environment/docker-compose.yaml"]
+    subgraph task["<task>/environment/docker-compose.yaml"]
         m[main]
         c[cache]
     end
@@ -55,73 +56,70 @@ services:
       retries: 15
 ```
 
-Publish that directory tree to shared storage with your existing tools, and declare where it is on
-both sides. Nothing is generated in between, so the directory the platform mounts is the one you
-published.
+The run names that directory, wherever it is: Flotilla reads it on the client and uploads what each
+service needs. Nothing is generated in between, so what runs is the tree you have.
 
-A deployment is a `FlotillaConfig` your code constructs. Whoever runs your sandbox platform gives you
-its values; put them in a module of your own, next to the rest of your configuration:
+A deployment is a platform's TOML file. Whoever runs your sandbox platform gives you its values; put
+the file next to the rest of your configuration, and the schema tells you what is missing:
 
-```python
-# myproject/deployment.py
-from flotilla.config import DatasetBinding, FlotillaConfig, OpenSandbox, OpenSandboxNetwork, Storage
+```toml
+# platform.toml
+backend = "opensandbox"
 
-PLATFORM = FlotillaConfig(
-    opensandbox=OpenSandbox(
-        endpoint="https://sandbox.example.com",
-        credential_env="SANDBOX_CREDENTIAL",
-        network=OpenSandboxNetwork(sandbox_cidrs=["10.42.0.0/16"]),
-    ),
-    storage=Storage(host_path="/shared"),
-    datasets={"example": DatasetBinding(local_root="/srv/tasks", platform_root="/shared/datasets/example")},
-    reaper={"anchor_image": "registry.example.com/team/anchor@sha256:..."},
-)
+[opensandbox]
+endpoint = "https://sandbox.example.com"
+credential_env = "SANDBOX_CREDENTIAL"
+
+[opensandbox.network]
+sandbox_cidrs = ["10.42.0.0/16"]
+
+[storage]
+host_path = "/shared"
+
+[reaper]
+anchor_image = "registry.example.com/team/anchor@sha256:..."
 ```
 
 Measure the deployment's isolation once, before running anything on it. Commands outside your process
-name the spec by where to import it from:
+load the same file:
 
 ```sh
-flotilla probe --deployment myproject.deployment:PLATFORM --env sandbox.env
+flotilla probe --config platform.toml --env sandbox.env
 ```
 
-See [Running published tasks](docs/Native_Tasks.md) for path binding and [Deployment](docs/Deployment.md) for credentials and the anchor.
+See [Running tasks](docs/Native_Tasks.md) for path binding and [Deployment](docs/Deployment.md) for credentials and the anchor.
 
 ```python
 import asyncio
+from pathlib import Path
 
-from flotilla import Flotilla, OpenOptions
-from flotilla.native import NativeAttempt
-
-from myproject.deployment import PLATFORM
+from flotilla import Deployment, OpenOptions
 
 
 async def main():
-    dataset = PLATFORM.resolve_datasets()["example"]
-    async with Flotilla(deployment=PLATFORM) as fleet:
-        attempt = await NativeAttempt.create(fleet, dataset.source("demo/redis"))
-        try:
-            env = await attempt.open("main", OpenOptions(startup_timeout=600, lifetime=300))
+    deployment = Deployment.from_toml("platform.toml")
+    plan = deployment.plan(Path("tasks/demo/redis"), OpenOptions(startup_timeout=600, lifetime=300))
+    async with deployment.client() as fleet:
+        async with fleet.environment(plan) as env:
             pong = await env.service("cache").exec(["redis-cli", "ping"], timeout=30)
             print(pong.stdout.decode().strip())
-        finally:
-            await attempt.close()
     assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
 
 
 asyncio.run(main())
 ```
 
-`NativeAttempt` resolves the task directory into one plan per role, creates attempt-private writable
-state and opens those roles. The task's own files are mounted read-only, straight from where they are
-published; only a writable volume is materialized per attempt. Hidden tests are staged only for
-verification.
+`Deployment.plan` resolves the task directory into the trial `open` runs, as a local computation,
+so a caller can check a whole set of tasks before spending a sandbox on any of it. `fleet.environment`
+opens the plan and releases it on exit. The task's own files are uploaded into each sandbox before
+its services start. Grading is the caller's loop: hidden tests are uploaded and run by the
+verifier, and harbor's own trial machinery drives that order.
 
 Harbor drives the same lifecycle itself, in place of this loop:
 
 ```sh
 harbor run --env flotilla.integrations.harbor:FlotillaTaskEnvironment \
-  --ek deployment=myproject.deployment:PLATFORM \
+  --ek config=platform.toml \
   --path /srv/tasks/example/ds/demo
 ```
 
@@ -158,7 +156,7 @@ Then pick a path:
 |---|---|
 | One Linux machine with Docker, and want to try it | [Local quick start](docs/Local_Quick_Start.md): run OpenSandbox and Flotilla on one machine |
 | Deployment values from whoever runs your sandbox platform | [Quick start](docs/Quick_Start.md): write a task and run it from Python |
-| Harbor tasks such as Terminal-Bench | [Running published tasks](docs/Native_Tasks.md): run a published Harbor-format dataset with `NativeAttempt`, or drive it with `harbor run` itself |
+| Harbor tasks such as Terminal-Bench | [Running tasks](docs/Native_Tasks.md): run Harbor-format tasks from Python, or drive them with `harbor run` itself |
 | A sandbox platform to set up for your team | [Deployment guide](docs/Deployment.md) |
 
 ## Documentation
@@ -166,19 +164,19 @@ Then pick a path:
 **Using Flotilla**
 
 - [Quick start](docs/Quick_Start.md): write a multi-service task and run it.
-- [Running published tasks](docs/Native_Tasks.md): task layout, datasets, the two grading phases, and `flotilla inspect`.
+- [Running tasks](docs/Native_Tasks.md): task layout, task files, grading, and `flotilla inspect`.
 - [Runtime API](docs/Runtime_API.md): execution, files, background processes, timeouts, cancellation, and errors.
 - [Compose support](docs/Compose_Support.md): which Compose keys are supported, approximated, or rejected.
 
 **Operating a deployment**
 
-- [Deployment guide](docs/Deployment.md): one-time setup of the anchor and share release, dataset binding, the isolation probe, and feature enablement.
+- [Deployment guide](docs/Deployment.md): one-time setup of the anchor and share release, the isolation probe, and feature enablement.
 - [Configuration reference](docs/Configuration.md): every field of a deployment spec.
 - [OpenSandbox backend](docs/backends/opensandbox.md): execd protocols, storage/network mapping, and read-only rootfs, tmpfs and shared memory.
 
 **Extending Flotilla**
 
-- [SDK surface](docs/SDK.md): what may be imported from `flotilla`, `flotilla.native`, `flotilla.integrations.harbor`, and `flotilla.testing`, and the stability commitments.
+- [SDK surface](docs/SDK.md): what may be imported from `flotilla`, `flotilla.integrations.harbor`, and `flotilla.testing`, and the stability commitments.
 - [Integration guide](docs/Integration_Guide.md): use Flotilla from an evaluation runner or RL framework, or run harbor trials directly.
 - [Writing a backend](docs/Writing_a_Backend.md): support another sandbox platform.
 - [Architecture](docs/Architecture.md): internals and terminology.

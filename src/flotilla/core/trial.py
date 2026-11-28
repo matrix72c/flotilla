@@ -7,10 +7,12 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 
-from flotilla.core import hosts, labels, network, process, volumes
+from flotilla._io import owned_io
+from flotilla.core import hosts, labels, network, process, transfer, volumes
 from flotilla.core.anchor import Anchor
 from flotilla.core.errors import at_stage
 from flotilla.core.reaper import Reaper
+from flotilla.core.transfer import pack_dir
 from flotilla.core.waiting import Expired, run_all, wait_running, within
 from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import (
@@ -44,6 +46,8 @@ class TrialSettings:
     address_timeout_s: float = 30.0
     wire_timeout_s: float = 60.0
     hosts_timeout_s: float = 30.0
+    upload_timeout_s: float = 300.0
+    scratch_dir: str = "/tmp"  # in-sandbox transfer scratch; a read-only root uses the runtime mount
     prepare_timeout_s: float = 600.0
     start_slack_s: float = 120.0
     start_max_s: float = 1800.0
@@ -109,12 +113,19 @@ class Trial:
         if self._plan.volumes or any(u.readonly_rootfs for u in self._plan.units.values()):
             await self._stage("prepare", s.prepare_timeout_s, self._prepare)
         await self._stage("create", s.create_timeout_s, self._create_all)
-        addresses = await self._stage("address", s.address_timeout_s, self._addresses)
+        # A single-unit trial has no peer to look up: skip the address round-trip and the hosts
+        # write, so a backend with no internal address per sandbox runs it (RL's whole shape).
+        # `extra_hosts` are literal addresses, written without any platform lookup.
+        interconnect = len(self._plan.units) > 1
+        addresses = await self._stage("address", s.address_timeout_s, self._addresses) if interconnect else {}
         topo = network.topology(self._plan)
         if topo is not None:
             members = {u: self._handles[u] for u in network.link_members(self._plan)}
             await self._stage("wire", s.wire_timeout_s, lambda: self._platform.link(members, topo))
-        await self._stage("hosts", s.hosts_timeout_s, lambda: self._write_hosts(addresses))
+        if interconnect or any(u.extra_hosts for u in self._plan.units.values()):
+            await self._stage("hosts", s.hosts_timeout_s, lambda: self._write_hosts(addresses))
+        if any(u.uploads for u in self._plan.units.values()):
+            await self._stage("upload", s.upload_timeout_s, self._upload)
         start_timeout = process.start_timeout(self._plan, slack_s=s.start_slack_s, cap_s=s.start_max_s)
         started = await self._stage(
             "start",
@@ -162,13 +173,7 @@ class Trial:
         for vol in self._plan.volumes:
             key = f"{base}/{vol.key}"
             if vol.copy_from is not None:
-                assert self._plan.task_files is not None
-                await self._anchor.copy_tree(
-                    f"{self._plan.task_files}/{vol.copy_from}",
-                    key,
-                    stage="prepare",
-                    src_root=self._plan.task_files_root,
-                )
+                await self._seed_volume(key, vol.copy_from)
                 continue
             await self._anchor.mkdir(key, stage="prepare")
             if vol.owner is not None:
@@ -179,10 +184,56 @@ class Trial:
             for u in self._plan.units.values()
             if u.privileged_runtime
             for m in u.mounts
-            if m.scope == "trial" and not m.read_only
+            if not m.read_only
         }
         for key in sorted(writable):
             await self._anchor.open_permissions(key, stage="prepare")
+
+    async def _seed_volume(self, key: str, source: str) -> None:
+        """Populate a shared volume from the task directory: pack locally, land one archive
+        through the anchor, extract with the anchor's busybox, remove the archive."""
+        data = await owned_io(pack_dir, self._plan.task_dir / source)
+        await self._anchor.mkdir(key, stage="prepare")
+        staging = f"{key}/_source.tar"
+        await self._anchor.upload(staging, data, mode=0o644, uid=0, gid=0, stage="prepare")
+        try:
+            result = await self._anchor.execute(
+                (process.BUSYBOX, "tar", "-xf", self._anchor.path(staging), "-C", self._anchor.path(key)),
+                timeout_s=self._settings.prepare_timeout_s,
+                stage="prepare",
+            )
+            if result.exit_code != 0 or result.timed_out:
+                raise FlotillaError(
+                    f"volume source extraction exited {result.exit_code}: {result.stderr[-500:]!r}",
+                    stage="prepare",
+                    category=ErrorCategory.INVALID,
+                    retryable=False,
+                )
+        finally:
+            await self._anchor.remove(staging, stage="prepare")
+
+    async def _upload(self) -> None:
+        """Copy each unit's uploads into its sandbox, as that unit's own identity.
+
+        Within a unit the plan's order holds: an outer target is uploaded before a nested one.
+        """
+        s = self._settings
+        for unit in sorted(self._plan.units):
+            spec = self._plan.units[unit]
+            if not spec.uploads:
+                continue
+            handle = self._handles[unit]
+            for upload in spec.uploads:
+                source = None if upload.source is None else self._plan.task_dir / upload.source
+                await transfer.upload_to_unit(
+                    self._platform,
+                    handle,
+                    source,
+                    upload.target,
+                    context=spec.context,
+                    readonly_rootfs=spec.readonly_rootfs,
+                    scratch_dir=s.scratch_dir,
+                )
 
     async def _create_all(self) -> None:
         await run_all(self._create_unit(u) for u in sorted(self._plan.units))

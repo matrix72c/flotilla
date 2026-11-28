@@ -13,17 +13,17 @@ from unittest.mock import AsyncMock
 import pytest
 
 from flotilla.cli import main
-from flotilla.config import FlotillaConfig
-from flotilla.testing.config import importable
+from flotilla.config import PlatformConfig
+from flotilla.testing.config import toml_file
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 SHA = "0" * 64
 
 
-def _deployment(**extra: Any) -> str:
-    """A minimal working spec, named the way `flotilla gc` takes one."""
-    return importable(
-        FlotillaConfig.from_mapping(
+def _deployment(tmp_path: Path, **extra: Any) -> Path:
+    """A minimal working platform file, named the way `flotilla gc` takes one."""
+    return toml_file(
+        PlatformConfig.from_mapping(
             {
                 "opensandbox": {
                     "endpoint": "http://os.test",
@@ -35,7 +35,8 @@ def _deployment(**extra: Any) -> str:
                 "reaper": {"anchor_image": "reg/flotilla@sha256:" + "a" * 64},
                 **extra,
             }
-        )
+        ),
+        tmp_path / "platform.toml",
     )
 
 
@@ -68,19 +69,19 @@ def test_only_three_commands_exist() -> None:
 # ───────────────────────────── gc dispatch ─────────────────────────────
 
 
-def test_gc_of_an_unimportable_deployment_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
-    """A name that imports nothing is a config error (exit code 2), not a traceback."""
-    assert main(["gc", "--deployment", "flotilla.no_such_deployment:SPEC", "--launch", "L9"]) == 2
-    assert "cannot import" in capsys.readouterr().err
+def test_gc_of_an_unreadable_config_exits_2(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """A file that does not exist is a config error (exit code 2), not a traceback."""
+    assert main(["gc", "--config", str(tmp_path / "absent.toml"), "--launch", "L9"]) == 2
+    assert "cannot read" in capsys.readouterr().err
 
 
 def test_parser_exposes_gc_flags() -> None:
     from flotilla.cli import _build_parser
 
     parser = _build_parser()
-    gc = parser.parse_args(["gc", "--deployment", "pkg:SPEC", "--launch", "L1"])
+    gc = parser.parse_args(["gc", "--config", "platform.toml", "--launch", "L1"])
     assert gc.launch == "L1" and gc.command == "gc"
-    assert parser.parse_args(["gc", "--deployment", "pkg:SPEC"]).staging_age == 24 * 3600
+    assert parser.parse_args(["gc", "--config", "platform.toml"]).staging_age == 24 * 3600
 
 
 @pytest.mark.asyncio
@@ -112,9 +113,9 @@ async def test_gc_without_anchor_deletes_sandboxes_and_leaves_directories(
         "create", FlotillaError("image pull failed", stage="create", category=ErrorCategory.IMAGE, retryable=False)
     )
     monkeypatch.setattr(cli, "SystemClock", lambda: clock)
-    monkeypatch.setattr(FlotillaConfig, "build_platform", lambda *_, **__: platform)
+    monkeypatch.setattr(PlatformConfig, "build_platform", lambda *_, **__: platform)
     monkeypatch.setattr(platform, "aclose", AsyncMock(), raising=False)
-    args = cli._build_parser().parse_args(["gc", "--deployment", _deployment(), "--launch", "L0"])
+    args = cli._build_parser().parse_args(["gc", "--config", str(_deployment(tmp_path)), "--launch", "L0"])
     assert await clock.run(cli._gc(args)) == 1  # directories could not be collected
     captured = capsys.readouterr()
     assert "anchor unavailable" in captured.err and "directory left" in captured.out

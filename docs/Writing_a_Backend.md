@@ -80,25 +80,35 @@ A backend satisfies the `Backend` protocol in [`flotilla/backends.py`](../src/fl
 
 ```python
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.platform.base import Capabilities, Clock, Platform
+from flotilla.registry import ImageConfigs
 
 from flotilla.platform.mycloud.platform import MyCloudPlatform
+
+if TYPE_CHECKING:
+    from flotilla.compose.plan_task import ImageConfigSource
 
 
 class MyCloudBackend:
     settings_model = MyCloudSettings
 
-    def check(self, settings: MyCloudSettings, cfg: FlotillaConfig) -> list[str]:
+    def check(self, settings: MyCloudSettings, cfg: PlatformConfig) -> list[str]:
         if cfg.network.external == "any":
             return ["mycloud cannot express network.external = any; use an allowlist"]
         return []
 
+    def image_configs(self, settings: MyCloudSettings, cfg: PlatformConfig) -> ImageConfigSource:
+        # MyCloud images live in a registry, so the built-in reader serves; a backend with its
+        # own image store returns its own reader instead.
+        return ImageConfigs(credentials=cfg.registry.credentials(), store=cfg.registry.config_cache)
+
     def build(
         self,
         settings: MyCloudSettings,
-        cfg: FlotillaConfig,
+        cfg: PlatformConfig,
         *,
         clock: Clock,
         credential: str,
@@ -122,6 +132,7 @@ class MyCloudBackend:
 | `build` | Return a new `Platform`. The caller owns it and calls `aclose()`. Await `command_gate` (when given) before each user command request; it is the client's `limits.exec_rate` limiter |
 | `check` | Cross-field checks between your table and the rest of the config, run at load time. Return messages; Flotilla raises them together |
 | `capabilities` | Adjust the report's capabilities for what this configuration enforces or cannot provide; return them unchanged when nothing applies. OpenSandbox uses it to turn off read-only rootfs and tmpfs unless an extension protocol is selected |
+| `image_configs` | Return where compose reads each image's `Entrypoint`, `Cmd`, `WorkingDir` and `User` from: the built-in backend returns `flotilla.registry.ImageConfigs`, configured by `[registry]`; a backend with its own image store returns its own reader. Called once per planning client, runtime client and CLI command |
 
 `build` is called once per runtime client and once per CLI command (`probe`, `gc`, `share`). The same factory serves all of them, so a setting cannot apply to the runtime and silently not apply to the probe.
 
@@ -163,7 +174,7 @@ Never include raw response bodies, credentials, environment values, or command o
 **Network.**
 
 - `spec.external` is the instance's egress policy toward everything outside its environment: `none`, `allowlist` (hosts and CIDRs), or `any`. Apply it at creation.
-- `internal_address(handle)` returns an address other instances of the same environment can reach. Flotilla writes it into each service's `/etc/hosts` under the Compose service names.
+- `internal_address(handle)` returns an address other instances of the same environment can reach. Flotilla writes it into each service's `/etc/hosts` under the Compose service names. Only multi-service environments ask for addresses: a single-service trial has no peer to look up, so a backend with no internal address per sandbox still runs those.
 - `link(members, topology)` lets the named members reach each other according to `topology.networks` (network name to member names). It must be in effect when it returns and must be idempotent. Instances on no shared network must stay unreachable from each other.
 
 **Other.** `caps` is the `Capabilities` passed to `build`. `forget_creates` drops local bookkeeping for unresolved creates and has no remote effect. `aclose` closes your HTTP clients; the runtime and each CLI command call it when they are done with the platform.

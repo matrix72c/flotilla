@@ -41,7 +41,7 @@ class ErrorCategory(StrEnum):
 
 
 # Trial stage labels.
-Stage = Literal["prepare", "create", "address", "wire", "hosts", "start", "run"]
+Stage = Literal["prepare", "create", "address", "wire", "hosts", "upload", "start", "run"]
 
 
 class InstanceStatus(StrEnum):
@@ -87,6 +87,15 @@ class CommandBusy(FlotillaError):
 
     def __init__(self, message: str, *, stage: Stage):
         super().__init__(message, stage=stage, category=ErrorCategory.TRANSIENT, retryable=True)
+
+
+def refused_before_effect(exc: FlotillaError) -> bool:
+    """The channel rejected the request before it took effect: nothing ran, the outcome is known.
+
+    Covers the busy rejection and the quota/rate refusals. A request that failed any other way
+    after being sent may have taken effect.
+    """
+    return isinstance(exc, CommandBusy) or exc.category in (ErrorCategory.RATE_LIMITED, ErrorCategory.CAPACITY)
 
 
 class ExecOutcomeUnknown(FlotillaError):

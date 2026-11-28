@@ -11,63 +11,63 @@ training.
 
 Two consequences follow:
 
-- One `NativeAttempt` owns its private workspace and roles. Your framework stops the agent before `attempt.verify()`, which stages hidden tests and declared artifact handoffs, then closes the attempt.
+- Each opened environment has exactly one owner: whoever opened it. Your framework stops the agent before grading; grading then runs in the environment the task's own declaration picks -- the agent environment, or a separate verifier environment opened the same way.
 - A score never makes a cleanup failure acceptable. Check `CleanupReport.clean` separately and treat an unclean report as an infrastructure problem.
 
 ## Running harbor trials
 
-`FlotillaTaskEnvironment` is a harbor environment that runs one trial on a `NativeAttempt`. Nothing is
-written between the two sides: harbor drives the trial, the attempt owns the workspace, and both
-grading modes of a harbor task map onto the attempt's phases.
+`FlotillaTaskEnvironment` is a harbor environment: each instance a harbor trial creates resolves the
+task itself and opens the one environment its role needs -- the agent instance opens main, a separate
+verifier instance opens the verifier. Nothing crosses between the instances, so whichever one stops
+releases exactly what it opened, and harbor's trial loop owns every other part of the handoff.
 
 ```sh
 harbor run \
   --env flotilla.integrations.harbor:FlotillaTaskEnvironment \
-  --ek deployment=myproject.deployment:PLATFORM \
+  --ek config=/srv/platform.toml \
   --path /srv/tasks/example/ds/demo
 ```
 
-`deployment` names the deployment the way every flotilla command does, as `module:attribute`;
-credentials stay in that spec and never pass through `--ek`. `--path` must land inside a directory the
-deployment declares as a dataset -- published tasks are mounted in place, so a task harbor copied into
-its own workspace (hub and git tasks) is rejected at startup, with that reason named. Preflight loads
-the deployment and resolves its datasets before the trial is queued, so a mistyped option or a bad
-import fails fast.
+`config` is the platform's TOML file, the same file every other flotilla command loads it from;
+credentials live in that file's environment variables and never pass through `--ek`. `--path` names
+the task directory harbor hands each instance; the client reads it and uploads what the task's
+services need. Preflight loads the config before the trial is queued, so a mistyped option or an
+unusable file fails fast.
 
 What the environment does with one trial:
 
-- The agent environment resolves the task, creates the attempt, and opens the main role. CPU and
-  memory overrides fold into the trial; there is no storage, GPU, or TPU knob to fold, and those flags
-  are rejected with the reason. A baseline network policy of NO_NETWORK disables internet; phase
-  policies broader than the baseline are refused by harbor itself before the trial starts.
+- Each instance resolves the task from the directory harbor handed it and opens its role's
+  environment. CPU and memory overrides fold into the open; there is no storage, GPU, or TPU knob to
+  fold, and those flags are rejected with the reason. A baseline network policy of NO_NETWORK
+  disables internet; phase policies broader than the baseline are refused by harbor itself before
+  the trial starts.
 - Grading follows the task's own declaration. Tests with their own Compose, or
-  `[verifier].environment.docker_image`, grade in a separate verifier environment; anything else
-  grades inside the agent environment. Harbor's tests upload is the handoff into grading -- staging
-  supersedes the copy, so harbor's `file_filter` on the tests is not replayed -- and published test
-  scripts must carry their own execute bits, since chmod on the read-only mount is best-effort.
-- Whichever environment ends the trial closes the attempt. If harbor never grades (verifier disabled,
-  an agent failure), the agent environment's stop closes it; in separate mode the workspace outlives
-  the agent environment for the verifier that follows, and is released at process exit if none does.
+  `[verifier].environment.docker_image`, grade in a separate verifier environment the verifier
+  instance opens; anything else grades inside the agent environment. Harbor uploads the tests
+  itself and reads the verifier's outputs back, and published test scripts must carry their own
+  execute bits, since chmod on the read-only mount is best-effort.
+- `stop` releases exactly the environment this instance opened. If harbor never grades (verifier
+  disabled, an agent failure), the agent instance's stop releases the agent environment; in separate
+  mode the verifier instance follows in harbor's loop and releases its own.
 
-One process runs one fleet per deployment, closed at interpreter exit; a process embedding harbor
-should call `flotilla.integrations.harbor.shutdown()` instead of relying on exit. Regrades and grading
-in another process are rejected with the reason named: verification runs on a trial the same process
-opened, because the attempt's state lives in that process.
+One process runs one fleet per platform, closed at interpreter exit; a process embedding harbor
+should call `flotilla.integrations.harbor.shutdown()` instead of relying on exit. Grading in another
+process just opens its own verifier environment against the same task directory: no attempt state
+lives in the process.
 
 ## Loading a deployment
 
-Wrap the deployment spec once per process in a `Deployment` and ask it for everything platform-side. Do not read backend tables, timeout names or storage settings from the spec yourself.
+Load the platform's TOML file once per process into a `Deployment` and ask it for everything platform-side. Do not read backend tables, timeout names or storage settings from the file yourself.
 
 ```python
+from pathlib import Path
+
 from flotilla import Deployment
 
-from myproject.deployment import PLATFORM
-
-deployment = Deployment(PLATFORM)
-deployment.bind_credentials("private.env")  # binds only credential_env, nothing else in the file
+deployment = Deployment.from_toml("/srv/platform.toml", credentials="private.env")
 fleet = deployment.client(on_event=on_event)
-datasets = deployment.datasets()            # declared [datasets.<name>] by name
-sources = [datasets["demo"].source(key) for key in datasets["demo"].tasks()]
+tasks = Path("/srv/datasets/demo")
+sources = sorted(p.parent for p in tasks.rglob("task.toml"))
 plan = deployment.plan(sources[0])          # resolve one task locally; creates nothing
 budget = deployment.setup_budget()          # worst case from create to started services, seconds:
                                             # the per-phase timeouts' sum, capped by runtime.startup_timeout_s
@@ -77,21 +77,22 @@ options = deployment.runtime_options(plan, layers, {"node": "/opt/runtime/node"}
 report = await deployment.validate(sources, sandboxes=True, options=lambda role, plan: ...)
 ```
 
+`credentials` binds only the credential environment variables, nothing else in the file.
 `runtime_options` mounts each layer read-only into the plan's agent service and rejects a layer set whose storage root has moved. `validate` records each task's failure instead of raising, never opens a separate verifier role and closes its client cleanly.
 
 ## One client per process
 
-Create one `Flotilla` per process and keep it for the process lifetime. It owns an anchor sandbox, a background event loop thread for renewal and cleanup, and the spec's concurrency limits. Do not share one across processes, and do not create one per episode.
+Create one `Flotilla` per process and keep it for the process lifetime. It owns an anchor sandbox, a background event loop thread for renewal and cleanup, and the config's concurrency limits. Do not share one across processes, and do not create one per episode.
 
 ```python
-from flotilla import Flotilla, RuntimeEvent
+from flotilla import RuntimeEvent
 
 
 def on_event(event: RuntimeEvent) -> None:
     metrics.increment(f"flotilla.{event.kind}")  # called on a separate thread
 
 
-fleet = Flotilla(deployment=PLATFORM, on_event=on_event)
+fleet = deployment.client(on_event=on_event)
 await fleet.start()
 try:
     ...  # run episodes
@@ -105,29 +106,22 @@ finally:
 
 ## Selecting tasks
 
-Name a declared dataset and the task keys inside it. Do not reduce identities to basenames or attach a
-different dataset root implicitly when combining selections.
+Name task directories, or a dataset root holding them. Do not reduce identities to basenames when
+combining selections.
 
 ```python
-from flotilla.native import NativeAttempt
-
-from myproject.deployment import PLATFORM
-
-dataset = PLATFORM.resolve_datasets()["demo"]
-source = dataset.source("vulhub/cve-2017-7529")
-# Resolving is local and synchronous: check a whole dataset before spending a sandbox on any of it.
-plan = NativeAttempt.resolve(fleet, source).plans["main"]
-attempt = await NativeAttempt.create(fleet, source)
+source = Path("/srv/datasets/demo/vulhub/cve-2017-7529")
+# Planning is local and synchronous: check a whole dataset before spending a sandbox on any of it.
+plan = deployment.plan(source)
 ```
 
-Resolving reads the task's own files and each image's config from the registry, and nothing else. An
-image config is cached by digest, so a repeated image costs no network. Keep published datasets
-immutable: an attempt mounts the task directory read-only, in place, so changing it mid-run changes
-what running attempts see.
+Planning reads the task's own files and each image's config from the registry, and nothing else. An
+image config is cached by digest, so a repeated image costs no network. Task files are read when the
+plan is made and again when each sandbox is seeded, so a task directory must not change while jobs
+are running it.
 
-See [Running published tasks](Native_Tasks.md) for path binding. Volume initialization and
-artifact handoffs are attempt-private. Snapshot the dataset name, the task keys and the image digests
-the task declares.
+See [Running tasks](Native_Tasks.md) for path binding. Snapshot the task directories and the image
+digests the task declares.
 
 ## Budgeting concurrent work
 
@@ -154,16 +148,15 @@ options = OpenOptions(
     disable_internet=True,
 )
 try:
-    env = await attempt.open("main", options)
+    env = await fleet.open(plan, options)
     for action in agent.actions():
         result = await env.agent.shell(action, timeout=120)
         if result.timed_out:
             agent.observe_timeout()  # the remote process was confirmed stopped
         else:
             agent.observe(result.exit_code, result.stdout, result.stderr)
-    await agent.stop()  # stop writes before handing artifacts to the verifier
-    verification = await attempt.verify()
-    reward = score(verification)  # consumer-specific interpretation of declared outputs
+    await agent.stop()  # stop writes before grading reads them
+    reward = await grade(env)  # your grading step; see below
 except ExecOutcomeUnknown:
     discard(episode_id, reason="command outcome unknown")
 except FlotillaError as exc:
@@ -174,8 +167,15 @@ except FlotillaError as exc:
     else:
         fail(episode_id, exc)
 finally:
-    await attempt.close()
+    await env.release()
 ```
+
+Grading is not a flotilla call. A task that ships `tests/` grades by running `bash /tests/test.sh`
+in the environment the task's own declaration picks -- the verifier environment when it declares
+one, the agent environment otherwise -- and reading the reward from `/logs/verifier/reward.txt`
+(or `.json`), falling back to the command's exit code. The [harbor
+adapter](../src/flotilla/integrations/harbor.py) implements that loop completely; drive it through
+harbor, or copy it into your own runner.
 
 Each outcome's meaning and retry policy is in the [SDK error table](SDK.md#errors-whose-fault-and-what-to-do). In short: `timed_out=True` is a normal observation (the remote process was confirmed stopped); `ExecOutcomeUnknown` discards the episode and is never replayed; `SERVICE` is a task fault; `LOST` and other `retryable` errors are infrastructure and may be retried in a new environment; `CleanupError` is recorded and left for `flotilla gc`.
 
@@ -193,11 +193,11 @@ A wait deadline or cancellation only stops waiting; the process stays owned by i
 
 ## Owned and borrowed handles
 
-An adapter that opens an environment owns it and must release it. An adapter that receives an existing `Environment` from elsewhere borrows it and must not release it. For native tasks, `NativeAttempt` owns roles and workspace; a consumer adapter wrapping an already-open environment only borrows that handle. Keep this distinction explicit in your own adapter, and make sure exactly one owner calls `release()`.
+An adapter that opens an environment owns it and must release it. An adapter that receives an existing `Environment` from elsewhere borrows it and must not release it. The harbor task environment opens and owns its environment; `FlotillaEnvironment.view` over a live handle only borrows it. Keep this distinction explicit in your own adapter, and make sure exactly one owner calls `release()`.
 
 ## After a crash
 
-A process that dies without closing its client leaves its sandboxes and directories behind until their TTL expires. Run `flotilla gc --deployment myproject.deployment:PLATFORM` from any machine that can import the spec to collect them. GC finds launches both from `launches/` on shared storage and from sandbox labels, so a client that died before creating its directory is still found. It waits for two observations `gc_window` seconds apart before collecting a launch, so it never collects a live client. Use `--launch ID` only after confirming that client has exited. If GC cannot start its own anchor (for example, the anchor image cannot be pulled), it still deletes sandboxes by label, leaves directories in place, and exits 1.
+A process that dies without closing its client leaves its sandboxes and directories behind until their TTL expires. Run `flotilla gc --config /srv/platform.toml` from any machine that can read the platform TOML to collect them. GC finds launches both from `launches/` on shared storage and from sandbox labels, so a client that died before creating its directory is still found. It waits for two observations `gc_window` seconds apart before collecting a launch, so it never collects a live client. Use `--launch ID` only after confirming that client has exited. If GC cannot start its own anchor (for example, the anchor image cannot be pulled), it still deletes sandboxes by label, leaves directories in place, and exits 1.
 
 ## Testing your integration
 
@@ -207,7 +207,7 @@ Install the `testing` extra and use the public helpers in `flotilla.testing`. Th
 import pytest
 
 from flotilla import Flotilla
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.testing.planning import APP, planned_environment
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as deployment  # pytest fixture
@@ -215,13 +215,13 @@ from flotilla.testing.runtime import deployment as deployment  # pytest fixture
 
 @pytest.mark.asyncio
 async def test_episode_releases_its_environment(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree], tmp_path
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], tmp_path
 ) -> None:
     cfg, platform, _ = deployment
     task = tmp_path / "task"
     (task / "environment").mkdir(parents=True)
     (task / "task.toml").write_text(f'[environment]\ndocker_image = "{APP}"\n')
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         async with fleet.environment(planned_environment(task, cfg)) as env:
             assert (await env.agent.exec(["true"], timeout=10)).exit_code == 0
     assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
@@ -233,4 +233,4 @@ unit contracts, not a production task input or a platform-acceptance result.
 
 `FakePlatform` lets tests inject faults (`inject_fault`, `inject_create_then_fail`), add latency, replace the command handler (`set_exec_handler`), and lose background processes, so you can test your handling of the outcomes above. It is a test double, not a production backend or an isolation boundary, and it deliberately fails on operations it does not model.
 
-`flotilla.testing.attempt` drives a real `NativeAttempt` on the fake platform: `prepared_source` writes a task with hidden tests and publishes it on the fake shared storage, and `AttemptHarness` emulates the anchor's staging commands and the grading command. An integration's episode loop — including `verify`, or the three phase primitives called by hand — runs end to end with no platform, registry, or network. What a [checked](SDK.md) surface import is and which parts may move between versions is the SDK surface doc's business; this guide's snippets use it.
+`flotilla.testing.task` drives a real task environment on the fake platform: `write_task` and `prepared_source` write a task with hidden tests and return its directory, and `TaskHarness` installs the in-sandbox file tree and the grading command. An integration's episode loop -- open, transfer, grade -- runs end to end with no platform, registry, or network. What a [checked](SDK.md) surface import is and which parts may move between versions is the SDK surface doc's business; this guide's snippets use it.

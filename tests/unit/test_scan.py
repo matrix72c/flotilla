@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -65,9 +64,13 @@ def test_bind_sources(caps: Capabilities, tmp_path: Path) -> None:
     assert any("missing.jar" in x and "empty directory" in x for x in _rejects(r))
     plain = {"a": {"image": "a", "volumes": [bind("missing.jar")]}}
     assert _rejects(scan(_project(plain), caps, env_dir=str(tmp_path)))
-    # Deployment lacks file mounts: a read-only single-file bind that does exist is still rejected.
-    nofile = {"a": {"image": "a", "volumes": [bind("conf.yml")]}}
-    assert _rejects(scan(_project(nofile), replace(caps, volume_file=False), env_dir=str(tmp_path)))
+
+
+def test_a_single_file_bind_source_scans_clean(caps: Capabilities, tmp_path: Path) -> None:
+    """A single-file bind is uploaded by the client, so admission needs no platform capability."""
+    (tmp_path / "conf.yml").write_text("x")
+    services = {"a": {"image": "a", "volumes": [{"type": "bind", "source": "conf.yml", "target": "/conf.yml"}]}}
+    assert not _rejects(scan(_project(services), caps, env_dir=str(tmp_path)))
 
 
 def test_compose_rejections_carry_through(caps: Capabilities) -> None:

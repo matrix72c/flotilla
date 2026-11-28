@@ -5,7 +5,7 @@ from dataclasses import fields, replace
 import pytest
 
 from flotilla.compose.normalize import normalize
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core.anchor import Anchor
 from flotilla.models.plan import Unit
 from flotilla.platform.base import Capabilities, ExternalPolicy, Resources, SharedVolume
@@ -14,7 +14,7 @@ from flotilla.testing.config import config, config_data
 from flotilla.testing.platform import FakePlatform, ManualClock
 
 
-def configured() -> FlotillaConfig:
+def configured() -> PlatformConfig:
     return config(
         opensandbox={
             **config_data()["opensandbox"],

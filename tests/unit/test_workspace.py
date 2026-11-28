@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -109,7 +110,7 @@ def test_workspace_mounts_do_not_relax_external_mount_guarantees() -> None:
     root = "launches/L/attempts/A"
     mount = SharedVolume(key=root + "/scratch", mount_path="/handoff", read_only=False)
     plan = TrialPlan(
-        task="t", task_files=None, units={"main": unit}, workspace_root=root, workspace_mounts={"main": (mount,)}
+        task="t", task_dir=Path("/task"), units={"main": unit}, workspace_root=root, workspace_mounts={"main": (mount,)}
     )
     plan.validate()
     with pytest.raises(ValueError, match="read-only"):

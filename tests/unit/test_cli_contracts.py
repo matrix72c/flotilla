@@ -8,9 +8,8 @@ import pytest
 from flotilla.anchor_build import AnchorBuildOptions, AnchorBuildResult
 from flotilla.capabilities import ISOLATION_PROPERTIES, UNMEASURED, IsolationEvidence
 from flotilla.cli import _build_parser, main
-from flotilla.config import ConfigError, FlotillaConfig
+from flotilla.config import ConfigError, PlatformConfig
 from flotilla.environment import load_env_file
-from flotilla.native.dataset import DatasetError
 from flotilla.testing.config import config
 from flotilla.testing.reports import evidence, no, ok
 
@@ -21,18 +20,17 @@ def test_probe_cleanup_is_required() -> None:
         config().check_isolation(evidence(cleanup=no()))
 
 
-def test_a_spec_opens_no_dataset(tmp_path: Path) -> None:
-    """Building a spec touches no dataset: one naming a missing directory still validates."""
+def test_a_spec_touches_no_local_directory(tmp_path: Path) -> None:
+    """Building a spec never reads a task directory: a layer root that does not exist still loads."""
     absent = tmp_path / "not-created"
     data = config().model_dump(mode="json")
-    data["datasets"] = {"future": {"local_root": str(absent), "platform_root": "datasets/future"}}
-    data["agent_runtime"] = {"layers": {"lagent": {"local_root": str(absent), "platform_root": "runtimes/l1"}}}
-    cfg = FlotillaConfig.from_mapping(data)
-    assert cfg.datasets["future"].local_root == absent
+    data["inputs"] = {"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}}
+    data["agent_runtime"] = {
+        "input": "runtimes",
+        "layers": {"lagent": {"local_root": str(absent), "platform_root": "runtimes/l1"}},
+    }
+    cfg = PlatformConfig.from_mapping(data)
     assert cfg.agent_runtime is not None and cfg.agent_runtime.layers["lagent"].local_root == absent
-    # Resolving it is what fails, and only then.
-    with pytest.raises(DatasetError, match="not a directory"):
-        cfg.resolve_datasets()
 
 
 def test_env_is_literal_and_errors_never_echo_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -51,7 +49,7 @@ def test_env_is_literal_and_errors_never_echo_values(tmp_path: Path, monkeypatch
 
 def test_legacy_prepare_is_not_silently_warmup() -> None:
     with pytest.raises(SystemExit):
-        _build_parser().parse_args(["prepare", "task-key", "--deployment", "d.toml"])
+        _build_parser().parse_args(["prepare", "task-key", "--config", "d.toml"])
 
 
 def test_building_an_anchor_does_not_publish_unless_asked() -> None:
@@ -102,7 +100,7 @@ async def test_probe_anchor_cleanup_failure_is_persisted_not_admitted(
 
     monkeypatch.setattr(module, "Anchor", FakeAnchor)
     monkeypatch.setattr(module, "probe", measured)
-    monkeypatch.setattr(FlotillaConfig, "build_platform", lambda *a, **k: SimpleNamespace(aclose=close_platform))
+    monkeypatch.setattr(PlatformConfig, "build_platform", lambda *a, **k: SimpleNamespace(aclose=close_platform))
     with pytest.raises(ConfigError) as failure:
         await module.probe_deployment(cfg)
     assert "cleanup" in str(failure.value)
@@ -134,9 +132,9 @@ def test_probe_reports_each_property_and_never_claims_a_waived_one_held(
     async def probed(*args: object, **kwargs: object) -> IsolationEvidence:
         return measured
 
-    monkeypatch.setattr(FlotillaConfig, "load", classmethod(lambda cls, p: cfg))
+    monkeypatch.setattr(PlatformConfig, "from_toml", classmethod(lambda cls, p: cfg))
     monkeypatch.setattr(cli, "probe_deployment", probed)
-    assert main(["probe", "--deployment", str(path)]) == 0
+    assert main(["probe", "--config", str(path)]) == 0
     out = capsys.readouterr().out
     for name in (*ISOLATION_PROPERTIES, "cleanup", "privileged_network"):
         assert name in out
@@ -157,7 +155,7 @@ async def test_probe_requires_a_pinned_image_before_reaching_the_platform(
 
     cfg = config().model_copy(update={"base_dir": tmp_path})
     monkeypatch.setattr(
-        FlotillaConfig, "build_platform", lambda *a, **k: pytest.fail("created platform before validation")
+        PlatformConfig, "build_platform", lambda *a, **k: pytest.fail("created platform before validation")
     )
     with pytest.raises(ConfigError, match=r"probe\.image"):
         await probe_deployment(cfg)

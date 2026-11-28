@@ -25,16 +25,16 @@ def scan(
     env_dir: str | None = None,
     extra: Iterable[Finding] = (),
 ) -> tuple[Finding, ...]:
-    """Findings about the task's files. With `env_dir`, check bind sources exist and are not files."""
+    """Findings about the task's files. With `env_dir`, check bind sources exist."""
     findings = [*extra, *project.findings]
     if env_dir is not None:
         findings.extend(_input_paths(project, Path(env_dir)))
-        findings.extend(_bind_sources(project, env_dir, caps))
+        findings.extend(_bind_sources(project, env_dir))
     findings.extend(_share_conflicts(project))
     return tuple(findings)
 
 
-def _bind_sources(project: Project, env_dir: str, caps: Capabilities) -> list[Finding]:
+def _bind_sources(project: Project, env_dir: str) -> list[Finding]:
     layout = classify(project.services)
     out: list[Finding] = []
     for g in layout.binds:
@@ -51,10 +51,6 @@ def _bind_sources(project: Project, env_dir: str, caps: Capabilities) -> list[Fi
                         "reject",
                         f"bind source {source} does not exist: it would mount as an empty directory",
                     )
-                )
-            elif os.path.isfile(full) and not caps.volume_file:
-                out.append(
-                    Finding(path, "reject", f"bind source {source} is a single file; this deployment lacks file mounts")
                 )
     return out
 

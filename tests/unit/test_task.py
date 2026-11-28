@@ -10,9 +10,9 @@ import pytest
 
 from flotilla.cli import main
 from flotilla.compose.task import TaskError, find_tasks, load_task
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.scan import scan
-from flotilla.testing.config import importable
+from flotilla.testing.config import toml_file
 from flotilla.testing.planning import _caps
 
 COMPOSE = """
@@ -167,8 +167,8 @@ def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
     _task(tasks, "unknown-network", compose="services:\n  main:\n    networks: [missing]\n")
     (_task(tasks, "broken") / "task.toml").write_text("[task\n")
     out = tmp_path / "report.json"
-    deployment = importable(
-        FlotillaConfig.from_mapping(
+    deployment = toml_file(
+        PlatformConfig.from_mapping(
             {
                 "opensandbox": {
                     "endpoint": "http://os.test",
@@ -178,11 +178,12 @@ def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
                 "storage": {"host_path": "/mnt/shared"},
                 "share": {"release": "test", "release_sha256": "a" * 64},
             }
-        )
+        ),
+        tmp_path / "platform.toml",
     )
     # Planning reads each image's config; this test is about the report, not the registry.
     monkeypatch.setattr("flotilla.registry.ImageConfigs.image_config", lambda self, pinned: {})
-    assert main(["inspect", str(tasks), "--deployment", deployment, "--out", str(out)]) == 1
+    assert main(["inspect", str(tasks), "--config", str(deployment), "--out", str(out)]) == 1
     document = json.loads(out.read_text())
     outcomes = {row["task"].rsplit("/", 1)[1]: row["planned"] for row in document["tasks"]}
     assert outcomes == {

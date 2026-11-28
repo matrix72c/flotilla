@@ -1,4 +1,4 @@
-"""`FlotillaConfig`: load validation, isolation evidence checks, core/backend translation."""
+"""`PlatformConfig`: load validation, isolation evidence checks, core/backend translation."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any, Literal
 import pytest
 from pydantic import ValidationError
 
-from flotilla.config import ConfigError, FlotillaConfig
+from flotilla.config import ConfigError, PlatformConfig
 from flotilla.platform.base import ExternalPolicy
 from flotilla.testing.config import SHA, config, config_data
 from flotilla.testing.reports import evidence, no
@@ -18,7 +18,7 @@ from flotilla.testing.reports import evidence, no
 
 def test_a_spec_is_constructed_not_parsed() -> None:
     """Backend settings reach the backend from the object a caller built, with no file in between."""
-    cfg = FlotillaConfig.from_mapping(
+    cfg = PlatformConfig.from_mapping(
         {
             "opensandbox": {
                 "endpoint": "http://os.test",
@@ -35,41 +35,46 @@ def test_a_spec_is_constructed_not_parsed() -> None:
     assert cfg.network.policy() == ExternalPolicy(mode="none")  # no external given: only none
 
 
-def test_a_deployment_is_named_by_where_to_import_it_from() -> None:
-    """`flotilla gc` has only a name to go on, so a name has to reach the same spec the client used."""
-    from flotilla.testing.config import importable
+def test_a_platform_is_loaded_from_the_file_the_site_ships(tmp_path: Path) -> None:
+    """`flotilla gc` has only a file to go on, so the file has to reach the same spec the client used."""
+    from flotilla.testing.config import toml_file
 
     cfg = config()
-    assert FlotillaConfig.load(importable(cfg)) == cfg
-    for target in ("flotilla.testing.config", ":DEPLOYMENT", "flotilla.testing.config:"):
-        with pytest.raises(ConfigError, match=r"package\.module:attribute"):
-            FlotillaConfig.load(target)
-    with pytest.raises(ConfigError, match="cannot import"):
-        FlotillaConfig.load("flotilla.no_such_module:DEPLOYMENT")
-    with pytest.raises(ConfigError, match="defines no ABSENT"):
-        FlotillaConfig.load("flotilla.testing.config:ABSENT")
-    with pytest.raises(ConfigError, match="not a FlotillaConfig"):
-        FlotillaConfig.load("flotilla.testing.config:SHA")
+    assert PlatformConfig.from_toml(toml_file(cfg, tmp_path / "platform.toml")) == cfg
+    with pytest.raises(ConfigError, match="cannot read"):
+        PlatformConfig.from_toml(tmp_path / "absent.toml")
+    broken = tmp_path / "broken.toml"
+    broken.write_text("backend = \n")
+    with pytest.raises(ConfigError, match="not valid TOML"):
+        PlatformConfig.from_toml(broken)
 
 
-def test_a_deployment_may_be_named_as_a_factory() -> None:
-    """A recipe that builds its spec from arguments exposes the function, not a module global."""
-    from flotilla.testing.config import importable
-
-    cfg = config()
-    target = importable(cfg)
-    module_name, _, _ = target.partition(":")
-    import sys
-
-    sys.modules[module_name].build = lambda: cfg  # type: ignore[attr-defined]
-    assert FlotillaConfig.load(f"{module_name}:build") == cfg
+def test_a_platform_file_selects_its_backend(tmp_path: Path) -> None:
+    """`backend` selects the table the settings come from; the built-in default needs [opensandbox]."""
+    path = tmp_path / "platform.toml"
+    path.write_text(
+        'backend = "opensandbox"\n'
+        "[opensandbox]\n"
+        'endpoint = "http://os.test"\n'
+        'credential_env = "FLOTILLA_CRED"\n'
+        "\n[opensandbox.network]\n"
+        'sandbox_cidrs = ["10.0.0.0/16"]\n'
+        "\n[storage]\n"
+        'host_path = "/srv/flotilla"\n'
+    )
+    cfg = PlatformConfig.from_toml(path)
+    assert cfg.backend == "opensandbox" and cfg.opensandbox_settings().credential_env == "FLOTILLA_CRED"
+    with pytest.raises(ValidationError, match=r"\[opensandbox\] is required"):
+        PlatformConfig.from_mapping({**config_data(), "opensandbox": None})
+    with pytest.raises(ValidationError, match=r"unknown backend"):
+        PlatformConfig.from_mapping({**config_data(), "backend": "other"})
 
 
 def test_group_extension_is_optional() -> None:
     assert config().opensandbox_settings().group_extension is None
     data = config_data()
     data["opensandbox"] = {**data["opensandbox"], "group_extension": "sandboxGroup"}
-    assert FlotillaConfig.from_mapping(data).opensandbox_settings().group_extension == "sandboxGroup"
+    assert PlatformConfig.from_mapping(data).opensandbox_settings().group_extension == "sandboxGroup"
 
 
 def test_pvc_storage_translates_to_settings() -> None:
@@ -299,7 +304,7 @@ def test_pending_limit_is_below_the_create_stage() -> None:
 def test_pending_timeout_full_snapshot_roundtrip(timeouts: dict[str, float | None], expected: float | None) -> None:
     cfg = config(timeouts=timeouts)
     snapshot = cfg.model_dump(mode="json")
-    restored = FlotillaConfig.model_validate(snapshot)
+    restored = PlatformConfig.model_validate(snapshot)
     assert restored.timeouts.pending == expected
     assert restored.trial_settings().pending_timeout_s == cfg.trial_settings().pending_timeout_s == expected
     assert restored.model_dump(mode="json") == snapshot
@@ -344,14 +349,14 @@ def test_unknown_link_mode_is_rejected() -> None:
     data = config_data()
     data["opensandbox"]["network"]["link"] = "automatic"
     with pytest.raises(ValueError, match="cidr"):
-        FlotillaConfig.from_mapping(data)
+        PlatformConfig.from_mapping(data)
 
 
 def test_platform_specific_target_is_not_an_external_hostname() -> None:
     data = config_data()
     data["network"]["external"] = ["sandbox:some-instance"]
     with pytest.raises(ValueError, match="IP / CIDR"):
-        FlotillaConfig.from_mapping(data)
+        PlatformConfig.from_mapping(data)
 
 
 def test_legacy_resource_role_defaults_are_rejected() -> None:
@@ -364,12 +369,21 @@ def test_ingress_extension_is_explicit_and_requires_sandbox_id_linking() -> None
     data = config_data()
     data["opensandbox"]["network"]["ingress"] = "sandbox"
     with pytest.raises(ValueError, match="requires link = sandbox"):
-        FlotillaConfig.from_mapping(data)
+        PlatformConfig.from_mapping(data)
     data["opensandbox"]["network"]["link"] = "sandbox"
-    cfg = FlotillaConfig.from_mapping(data)
+    cfg = PlatformConfig.from_mapping(data)
     assert cfg.network_settings().ingress == "sandbox"
     assert cfg.platform_capabilities().sandbox_ingress
-    assert not FlotillaConfig.from_mapping(config_data()).platform_capabilities().sandbox_ingress
+    assert not PlatformConfig.from_mapping(config_data()).platform_capabilities().sandbox_ingress
+
+
+def test_transfer_scratch_is_a_writable_directory_outside_the_reserved_mounts() -> None:
+    assert config().transfer.scratch_dir == "/tmp"
+    assert config(transfer={"scratch_dir": "/var/tmp"}).transfer.scratch_dir == "/var/tmp"
+    with pytest.raises(ValueError, match="canonical absolute path"):
+        config(transfer={"scratch_dir": "tmp"})
+    with pytest.raises(ValueError, match="overlap"):
+        config(transfer={"scratch_dir": "/.flotilla"})
 
 
 def test_the_filesystem_protocol_decides_the_filesystem_capabilities() -> None:
@@ -383,6 +397,19 @@ def test_the_filesystem_protocol_decides_the_filesystem_capabilities() -> None:
     assert internal.filesystem_limits.max_tmpfs_mounts == 8
 
 
+def test_the_default_runtime_class_decides_tmpfs() -> None:
+    """The platform contract refuses tmpfsMounts under kata and sysbox; `extensions` names the
+    runtime every non-privileged instance gets. Only tmpfs is gated: no evidence the other
+    filesystem options are refused under those runtimes."""
+    base = {**config_data()["opensandbox"], "filesystem_protocol": "sandbox-system-v1"}
+    kata = config(opensandbox={**base, "extensions": {"runtimeClassName": "kata"}}).platform_capabilities()
+    assert not kata.native_tmpfs and kata.readonly_rootfs and kata.shm_size
+    sysbox = config(opensandbox={**base, "extensions": {"runtimeClassName": "sysbox-runc"}}).platform_capabilities()
+    assert not sysbox.native_tmpfs
+    runc = config(opensandbox={**base, "extensions": {"runtimeClassName": "runc"}}).platform_capabilities()
+    assert runc.native_tmpfs
+
+
 def test_management_settings_roundtrip_without_touching_task_capabilities(tmp_path: Path) -> None:
     probe = {"image": "reg/probe@sha256:" + "1" * 64}
     cfg = config(
@@ -392,7 +419,7 @@ def test_management_settings_roundtrip_without_touching_task_capabilities(tmp_pa
     )
     assert cfg.probe_settings() == config(probe=probe).probe_settings()
     assert cfg.platform_capabilities() == config().platform_capabilities()
-    restored = FlotillaConfig.from_mapping(cfg.model_dump(mode="json"))
+    restored = PlatformConfig.from_mapping(cfg.model_dump(mode="json"))
     assert restored.prepare == cfg.prepare
     assert restored.opensandbox_settings().management_extensions == {"runtimeClassName": "kata"}
     assert restored.anchor_settings(workspace=True) == cfg.anchor_settings(workspace=True)
@@ -440,7 +467,7 @@ def test_probe_service_config_roundtrip(
 
     target = {"host": "control.example.com", "port": port, "protocol": protocol, "service": service}
     cfg = config(probe={"image": "reg/probe@sha256:" + "1" * 64, "external_targets": [target]})
-    restored = FlotillaConfig.from_mapping(cfg.model_dump(mode="json"))
+    restored = PlatformConfig.from_mapping(cfg.model_dump(mode="json"))
     assert restored.probe == cfg.probe
     assert restored.probe_settings().targets == (ExternalTarget("control.example.com", port, protocol, service),)
 
@@ -464,31 +491,22 @@ def test_legacy_probe_target_defaults_to_echo() -> None:
     assert cfg.probe_settings().targets[0].service == "echo"
 
 
-def test_datasets_default_to_the_work_root(tmp_path: Path) -> None:
-    cfg = config(inputs={}, datasets={"tb": {"local_root": str(tmp_path), "platform_root": "datasets/tb"}})
-    assert cfg.inputs == {} and cfg.datasets["tb"].input is None
-    assert cfg.storage_settings_for("work") == cfg.storage_settings()
-    assert cfg.anchor_settings().inputs == ()
+def test_datasets_are_declared_by_runs_not_specs() -> None:
+    with pytest.raises(ValidationError, match=r"\[datasets\] was removed"):
+        config(datasets={"tb": {"local_root": "/r", "platform_root": "datasets/tb"}})
 
 
-def test_named_inputs_bind_datasets_and_the_anchor(tmp_path: Path) -> None:
+def test_named_inputs_bind_the_anchor(tmp_path: Path) -> None:
     cfg = config(
         storage={"host_path": "@user", "root_subpath": "work"},
         inputs={
             "datasets": {"host_path": "@user:owner", "root_subpath": "datasets"},
             "runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"},
         },
-        datasets={
-            "tb": {"local_root": str(tmp_path), "platform_root": "tb/r1", "input": "datasets"},
-            "local": {"local_root": str(tmp_path), "platform_root": "sets/r2"},
-        },
     )
     assert cfg.storage_settings().root == "host:@user/work"
     assert cfg.storage_settings_for("datasets").root == "host:@user:owner/datasets"
     assert set(cfg.input_settings()) == {"datasets", "runtimes"}
-    # Each dataset resolves against the storage root it was declared on, the work root by default.
-    resolved = cfg.resolve_datasets()
-    assert {name: ds.root for name, ds in resolved.items()} == {"tb": "datasets", "local": "work"}
     assert cfg.anchor_settings().inputs == ("datasets", "runtimes")
     assert cfg.anchor_settings(workspace=True).inputs == ("datasets", "runtimes")
 
@@ -498,7 +516,6 @@ def test_named_inputs_bind_datasets_and_the_anchor(tmp_path: Path) -> None:
     [
         ({"inputs": {"work": {"host_path": "@user"}}}, "work"),
         ({"inputs": {"Bad": {"host_path": "@user"}}}, "name"),
-        ({"datasets": {"tb": {"local_root": "/r", "platform_root": "tb/r1", "input": "missing"}}}, "missing"),
         (
             {
                 "agent_runtime": {
@@ -533,18 +550,16 @@ def test_agent_runtime_is_typed_and_layer_agnostic(tmp_path: Path) -> None:
             },
         },
     ).model_dump(mode="json")
-    cfg = FlotillaConfig.from_mapping(data)
+    cfg = PlatformConfig.from_mapping(data)
     assert cfg.agent_runtime is not None
     # Flotilla validates shape and roots; layer names stay consumer vocabulary.
     assert set(cfg.agent_runtime.layers) == {"lagent", "anything"}
     assert cfg.agent_runtime.layers["lagent"].local_root == tmp_path / "layers/lagent"
-    assert FlotillaConfig.from_mapping(cfg.model_dump(mode="json")) == cfg
+    assert PlatformConfig.from_mapping(cfg.model_dump(mode="json")) == cfg
 
 
 def test_a_client_side_path_must_be_absolute() -> None:
     """A spec outlives the directory it was written in, so a relative path has no anchor left."""
-    with pytest.raises(ValidationError, match=r"datasets\.tb"):
-        config(datasets={"tb": {"local_root": "data/tb", "platform_root": "datasets/tb"}})
     with pytest.raises(ValidationError, match=r"agent_runtime\.layers\.node"):
         config(
             inputs={"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}},
@@ -555,7 +570,7 @@ def test_a_client_side_path_must_be_absolute() -> None:
 def test_share_defaults_to_the_builtin_release() -> None:
     data = config_data()
     del data["share"]
-    assert FlotillaConfig.from_mapping(data).share.builtin
+    assert PlatformConfig.from_mapping(data).share.builtin
     assert not config().share.builtin  # an explicit custom pin stays custom
 
 
@@ -565,4 +580,4 @@ def test_runtime_layer_local_root_is_optional() -> None:
         agent_runtime={"input": "runtimes", "layers": {"node": {"platform_root": "node/node22"}}},
     )
     assert cfg.agent_runtime is not None and cfg.agent_runtime.layers["node"].local_root is None
-    assert FlotillaConfig.from_mapping(cfg.model_dump(mode="json")).agent_runtime == cfg.agent_runtime
+    assert PlatformConfig.from_mapping(cfg.model_dump(mode="json")).agent_runtime == cfg.agent_runtime

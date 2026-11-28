@@ -14,10 +14,9 @@ from contextlib import asynccontextmanager, suppress
 from types import TracebackType
 from typing import Any
 
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import Resources
-from flotilla.registry import ImageConfigs
 from flotilla.resources import cpu, memory
 from flotilla.runtime.environment import Environment
 from flotilla.runtime.events import EventDispatcher
@@ -88,14 +87,8 @@ def with_resources(plan: TrialPlan, overrides: Mapping[str, Mapping[str, str]]) 
 
 
 class Flotilla:
-    def __init__(
-        self, *, deployment: str | FlotillaConfig, on_event: Callable[[RuntimeEvent], None] | None = None
-    ) -> None:
-        self._deployment = (
-            deployment.model_copy(deep=True)
-            if isinstance(deployment, FlotillaConfig)
-            else FlotillaConfig.load(deployment)
-        )
+    def __init__(self, *, config: PlatformConfig, on_event: Callable[[RuntimeEvent], None] | None = None) -> None:
+        self._deployment = config.model_copy(deep=True)
         self._on_event = on_event
         self._events: EventDispatcher | None = None
         self._worker: Worker | None = None
@@ -109,13 +102,10 @@ class Flotilla:
         self.cleanup_report: CleanupReport | None = None
         #: Image configs, by digest, for as long as this client lives. A digest names one config
         #: forever, so the only cost of a second task naming the same image is a dict lookup.
-        self.image_configs = ImageConfigs(
-            credentials=self._deployment.registry.credentials(),
-            store=self._deployment.registry.config_cache,
-        )
+        self.image_configs = self._deployment.image_configs()
 
     @property
-    def config(self) -> FlotillaConfig:
+    def config(self) -> PlatformConfig:
         """An independent configuration snapshot; callers cannot mutate the active policy."""
         return self._deployment.model_copy(deep=True)
 

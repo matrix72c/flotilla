@@ -10,17 +10,18 @@ The only input flotilla cannot compute is the image config (`Entrypoint`, `Cmd`,
 `User`), which the platform does not read on its own. That comes from `ImageConfigs`, keyed by
 digest and so cacheable forever.
 
-`task_files` points straight at the dataset directory. There is no copy: `scope="task"` mounts
-have always been read-only and shared by every trial, so the staging step that used to duplicate
-them was moving bytes to produce the same bytes under a different name. Only a named volume with
-`copy_from` is materialized per trial, and that is the trial's own work.
+Task files are never published: each sandbox that needs a file or directory gets it uploaded by
+the client before it starts, and only references that share live storage become a shared volume
+the trial owns.
 """
 
 from __future__ import annotations
 
+import posixpath
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Protocol
 
 from flotilla.compose.image_meta import _identity, parse_config
@@ -34,10 +35,10 @@ from flotilla.models.plan import (
     Healthcheck,
     Mount,
     Network,
-    TaskSource,
     TrialPlan,
     TrialVolume,
     Unit,
+    Upload,
 )
 from flotilla.models.platform import Resources
 
@@ -76,13 +77,14 @@ NO_OVERLAY = AgentOverlay()
 
 def plan_task(
     task: HarborTask,
-    source: TaskSource,
+    task_dir: Path,
     *,
     configs: ImageConfigSource,
     resources: Mapping[str, Resources],
     overlay: AgentOverlay = NO_OVERLAY,
 ) -> TrialPlan:
-    """Resolve `task` into a validated `TrialPlan`. Pure apart from `configs`, which reads a registry."""
+    """Resolve `task` from `task_dir` into a validated `TrialPlan`. Pure apart from `configs`,
+    which reads a registry."""
     project = task.project
     rejected = [f for f in (*task.findings, *project.findings) if f.kind == "reject"]
     if rejected:
@@ -92,8 +94,8 @@ def plan_task(
         raise PlanError(f"{task.name}: no resources resolved for {missing}")
 
     meta = {name: _meta(name, svc, configs) for name, svc in project.services.items()}
-    layout = classify(project.services)
     prefix = _env_prefix(task)
+    layout = classify(project.services, _is_file(task_dir, prefix))
     # `svc.environment` includes `env_file` and overrides the image's own ENV.
     env = {name: {**meta[name].env, **svc.environment} for name, svc in project.services.items()}
     targets = overlay.services if overlay.services is not None else frozenset({MAIN})
@@ -105,8 +107,7 @@ def plan_task(
 
     plan = TrialPlan(
         task=task.name,
-        task_files=source.key,
-        task_files_root=source.root,
+        task_dir=task_dir,
         # A Harbor task's agent always works in `main`, which `normalize` guarantees exists.
         agent_service=MAIN,
         units={
@@ -126,11 +127,47 @@ def plan_task(
             if any(not project.networks[net].internal for net in svc.networks)
         ),
     )
+    _check_sources(task, plan)
     try:
         plan.validate()
     except ValueError as exc:
         raise PlanError(f"{task.name} does not resolve to a consistent trial: {exc}") from exc
     return plan
+
+
+def _check_sources(task: HarborTask, plan: TrialPlan) -> None:
+    """Every upload and volume source must be a real file or directory the client can read."""
+    for name, unit in plan.units.items():
+        for upload in unit.uploads:
+            if upload.source is None:
+                continue
+            source = plan.task_dir / upload.source
+            what = f"upload of {name} at {upload.target}"
+            _require_readable(task, source, what)
+            if unit.readonly_rootfs and source.is_file():
+                raise PlanError(
+                    f"{task.name}: {what} is a file on a service with a read-only root, which can "
+                    "neither receive the upload nor mount one file as shared storage; bind its "
+                    "parent directory instead"
+                )
+    for volume in plan.volumes:
+        if volume.copy_from is not None:
+            _require_readable(task, plan.task_dir / volume.copy_from, f"volume {volume.key} source")
+
+
+def _require_readable(task: HarborTask, path: Path, what: str) -> None:
+    if path.is_symlink() or not (path.is_dir() or path.is_file()):
+        raise PlanError(f"{task.name}: {what} is not a file or directory the client can read: {path}")
+
+
+def _is_file(task_dir: Path, env_prefix: str) -> Callable[[str], bool]:
+    """Which bind sources name a single file: a property of the task directory, not the Compose
+    project, so classification asks the caller that holds one."""
+
+    def test(source: str) -> bool:
+        return (task_dir / env_prefix / source.removeprefix("./")).is_file()
+
+    return test
 
 
 def synthesize_command(svc: Service, meta: ImageMeta) -> tuple[str, ...] | None:
@@ -218,14 +255,18 @@ def _unit(
         restart=svc.restart,
         mounts=tuple(
             Mount(
-                scope=m.scope,
-                # A task mount names a path inside the published task directory, and a bind source
-                # is relative to the environment directory, so the two have to be joined.
-                key=f"{env_prefix}{m.key}" if m.scope == "task" else m.key,
+                key=m.key,
                 target=m.target,
                 read_only=m.read_only,
             )
             for m in layout.mounts.get(svc.name, ())
+        ),
+        uploads=tuple(
+            Upload(
+                source=None if u.source is None else Path(posixpath.normpath(f"{env_prefix}{u.source}")),
+                target=u.target,
+            )
+            for u in layout.uploads.get(svc.name, ())
         ),
         privileged=svc.privileged,
         readonly_rootfs=svc.readonly_rootfs,
@@ -256,11 +297,10 @@ def _networks(project: Project) -> dict[str, Network]:
 
 
 def _env_prefix(task: HarborTask) -> str:
-    """The environment directory as a path under the task directory, which is what `source.key` names.
+    """The environment directory as a path under the task directory.
 
-    A bind source is relative to the environment directory, while the trial copies from the task
-    files root, so the two have to be joined. Preparation used to sidestep this by staging the
-    bind data into a flat `files/binds/<n>`; nothing is staged now, so the real path is used.
+    A bind source is relative to the environment directory, while the client reads uploads and
+    volume sources from the task directory, so the two have to be joined.
     """
     try:
         relative = task.env_dir.resolve().relative_to(task.path.resolve())
@@ -270,11 +310,12 @@ def _env_prefix(task: HarborTask) -> str:
 
 
 def _volumes(layout: Layout, env_prefix: str) -> tuple[TrialVolume, ...]:
-    """Directories this trial owns: a named volume starts empty, a bind group is copied from the task files."""
+    """Directories this trial owns: a named volume starts empty, a shared bind group is populated
+    from the task directory."""
     named = tuple(TrialVolume(key=v.name) for v in layout.volumes)
     binds = tuple(
-        TrialVolume(key=f"binds/{g.index}", copy_from=f"{env_prefix}{g.root.removeprefix('./')}")
+        TrialVolume(key=f"binds/{g.index}", copy_from=posixpath.normpath(f"{env_prefix}{g.root.removeprefix('./')}"))
         for g in layout.binds
-        if g.mode == "trial"
+        if g.shared
     )
     return (*named, *binds)

@@ -2,7 +2,7 @@
 
 This page is for whoever operates the sandbox platform: what a deployment must provide, how to build the images and measure isolation, and how each optional feature is enabled and verified. Field details are in [Configuration](Configuration.md).
 
-A deployment provides a sandbox endpoint, an image registry, shared storage and the native Anchor/shared tools. Users receive the deployment values and credentials through a separate channel and construct a `FlotillaConfig` from them. Isolation is measured by running `flotilla probe` against the deployment, which writes nothing.
+A deployment provides a sandbox endpoint, an image registry, shared storage and the native Anchor/shared tools. Users receive the platform's TOML file and its credentials through a separate channel. Isolation is measured by running `flotilla probe` against the deployment, which writes nothing.
 
 ## What the deployment has to provide
 
@@ -40,7 +40,7 @@ BusyBox is downloaded from a fixed source and verified against pinned hashes, an
 
 ## 2. Provision shared tools and storage
 
-Copy the [deployment template](../deployments/examples/opensandbox.py) into your project, replacing endpoint, image, network and storage values; keep credentials outside Git. The variable named by `opensandbox.credential_env` supplies runtime API credentials.
+Copy the [platform template](../deployments/examples/opensandbox.toml) into your project, replacing endpoint, image, network and storage values; keep credentials outside Git. The variable named by `opensandbox.credential_env` supplies runtime API credentials.
 
 Use one shared root visible consistently to all workers and the Anchor. Without `[share]`, the deployment uses the built-in release `busybox-1.36.1-r31`: probe and runtime start publish it into the work root from the Anchor image's own pinned BusyBox when missing, with no network access. A custom release is optional; assemble a directory with the controlled `bin/busybox`, retain its license/source information, and publish it:
 
@@ -50,12 +50,12 @@ from pathlib import Path
 from flotilla.deployment import Deployment
 from flotilla.share.release import publish_release
 
-async with Deployment(PLATFORM).management_anchor() as anchor:
+async with Deployment.from_toml("myproject/platform.toml").management_anchor() as anchor:
     result = await publish_release(anchor, "initial", Path("share-root"), components={"busybox": "1.36.1"})
 print(result.release, result.release_sha256)
 ```
 
-Put the release name and the returned `release_sha256` in `[share]`. Shared-tools releases are immutable and are separate from datasets and any agent runtime.
+Put the release name and the returned `release_sha256` in `[share]`. Shared-tools releases are immutable and are separate from any agent runtime.
 
 ## 3. Declare `[platform]` and measure isolation
 
@@ -64,39 +64,28 @@ Most platform behavior is discovered by request: a platform that cannot host a d
 Isolation is the exception — a deployment that ignores an egress policy, mounts storage a sandbox never asked for, or serves the exec channel without checking the token returns success anyway — so `flotilla probe` measures isolation, and only isolation. Configure an ordinary probe image with the required shell, Python and socket tools, pinned by digest, plus the controlled TCP/UDP targets and DNS inputs (see [Isolation measurement](#isolation-measurement)). A privileged image is optional and explicitly configured, never inferred from a runtime name.
 
 ```sh
-flotilla probe --deployment myproject.deployment:PLATFORM --env sandbox.env
+flotilla probe --config myproject/platform.toml --env sandbox.env
 ```
 
 The probe writes nothing. It prints each isolation property with what it observed and exits nonzero when one did not hold and `security.accept_insecure` does not name it, or when cleanup was not confirmed. The observations exist only for the length of the run: a client in another process cannot re-derive them, and no later startup re-checks them, so the exit status is the gate. Measure again after the platform itself changes. A waiver records that you run without a property; it neither implements nor claims it.
 
-## 4. Publish and bind datasets
+## 4. Task directories and input roots
 
-Every service image must already be published where the platform can pull from, and named by digest. Users publish task directories with existing storage tools (see [Running tasks](Native_Tasks.md)). Bind each dataset's local and platform locations explicitly:
+Every service image must already be published where the platform can pull from, and named by digest. Task directories are not deployed at all: a run names them directly, and the client reads and uploads them (see [Running tasks](Native_Tasks.md)); a dataset must only stay unchanged while jobs are reading it.
 
-```python
-datasets={"example": DatasetBinding(local_root="/srv/datasets/example", platform_root="/shared/datasets/example")}
-```
-
-For host storage, the platform root is confined under the dataset's root (the `inputs[<input>]` entry the binding names, otherwise `storage`). PVC deployments require an explicit `pvc:<claim>/<configured-root-subpath>/<key>` binding; bare relative roots are rejected. `local_root` must be absolute: a spec outlives the directory it was written in. A dataset must stay immutable while any running job reads it.
-
-To consume datasets published in another owner's storage, keep `storage` on storage this deployment owns and declare the owner's read-only shares as named input roots:
+What a deployment does declare is the storage roots. Keep `storage` on storage this deployment owns, and declare other owners' read-only shares as named input roots:
 
 ```python
 storage=Storage(host_path="@user", root_subpath="flotilla-work"),  # this team's writable root
 inputs={
-    "datasets": Storage(host_path="@user:owner", root_subpath="datasets"),
     "runtimes": Storage(host_path="@user:owner", root_subpath="runtimes"),
-},
-datasets={
-    "example": DatasetBinding(input="datasets", local_root="/data/datasets/example", platform_root="example/v1"),
 },
 ```
 
-Read-only enforcement for other consumers is the platform's sharing permission; Flotilla only ever mounts input roots read-only. Once a dataset is bound, check it before anything is created:
+Read-only enforcement for other consumers is the platform's sharing permission; Flotilla only ever mounts input roots read-only. Before anything is created, check the tasks a run will use:
 
 ```sh
-flotilla inspect --deployment myproject.deployment:PLATFORM          # every declared dataset
-flotilla inspect example --deployment myproject.deployment:PLATFORM  # one of them
+flotilla inspect --config myproject/platform.toml /srv/datasets/example
 ```
 
 Each task is planned exactly as `open` would plan it, so a task that passes here is one that opens there. A nonzero exit means at least one task would not open. Making that a submit gate is the submitter's policy — Flotilla provides the check and the exit code. Configure instance budgets, concurrency, creation/exec rates and timeouts from measured quotas; admission includes replacement capacity and Anchor overhead.
@@ -156,7 +145,7 @@ Use real native tasks covering multi-service networking, separate verifier roles
 `release()` and `close()` wait for confirmation; inspect `CleanupError.report`, since TTL is only a fallback. Independently confirm acceptance runs leave no owned instances or launch directories.
 
 ```sh
-flotilla gc --deployment myproject.deployment:PLATFORM
+flotilla gc --config myproject/platform.toml
 ```
 
 GC is explicit, not a background schedule. Use `gc --launch ID` only after confirming that owner has exited. Releases under `share/releases/` that no deployment pins can be removed through `Deployment.management_anchor()` like any other shared-storage work. Native releases and historical runs are not automatically migrated or deleted; old jobs retain their original code, images and evidence. See [RELEASING.md](../RELEASING.md) for the release gates.

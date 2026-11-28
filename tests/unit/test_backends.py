@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from flotilla.backends import BackendSettings
-from flotilla.config import BACKENDS, ConfigError, FlotillaConfig, OpenSandboxBackend
+from flotilla.config import BACKENDS, ConfigError, OpenSandboxBackend, PlatformConfig
 from flotilla.platform.base import Capabilities, Clock, Platform
 from flotilla.platform.clock import SystemClock
 from flotilla.testing.config import config_data
@@ -30,16 +30,16 @@ class FakeBackend:
     def __init__(self) -> None:
         self.built: list[dict[str, Any]] = []
 
-    def check(self, settings: FakeSettings, cfg: FlotillaConfig) -> list[str]:
+    def check(self, settings: FakeSettings, cfg: PlatformConfig) -> list[str]:
         return ["fake backend has no outbound access"] if cfg.network.external == "any" else []
 
-    def capabilities(self, settings: FakeSettings, cfg: FlotillaConfig, caps: Capabilities) -> Capabilities:
+    def capabilities(self, settings: FakeSettings, cfg: PlatformConfig, caps: Capabilities) -> Capabilities:
         return caps
 
     def build(
         self,
         settings: FakeSettings,
-        cfg: FlotillaConfig,
+        cfg: PlatformConfig,
         *,
         clock: Clock,
         credential: str,
@@ -67,21 +67,21 @@ def fake_data(**table: Any) -> dict[str, Any]:
 
 def test_the_management_client_is_bounded_regardless_of_what_the_platform_supports() -> None:
     """A management anchor gets no capability a task would get, so it cannot become a task runner."""
-    cfg = FlotillaConfig.from_mapping(config_data())
+    cfg = PlatformConfig.from_mapping(config_data())
     management = cfg.management_capabilities()
     assert not management.privileged_runtime and not management.shared_volume and not management.link
     assert cfg.platform_capabilities().privileged_runtime
 
 
 def test_builtin_backend_is_the_default() -> None:
-    cfg = FlotillaConfig.from_mapping(config_data())
+    cfg = PlatformConfig.from_mapping(config_data())
     assert cfg.backend == "opensandbox"
     assert isinstance(BACKENDS["opensandbox"], OpenSandboxBackend)
     assert cfg.backend_settings is cfg.opensandbox
 
 
 def test_third_party_backend_table_is_validated_by_its_model(registered: FakeBackend) -> None:
-    cfg = FlotillaConfig.from_mapping(fake_data(region="cn-sh"))
+    cfg = PlatformConfig.from_mapping(fake_data(region="cn-sh"))
     settings = cfg.backend_settings
     assert isinstance(settings, FakeSettings)
     assert (settings.region, settings.tier, settings.endpoint) == ("cn-sh", "standard", "http://os.test")
@@ -91,10 +91,10 @@ def test_third_party_backend_table_is_validated_by_its_model(registered: FakeBac
 
 def test_backend_table_errors_name_the_field_without_values(registered: FakeBackend) -> None:
     with pytest.raises(ValidationError) as missing:
-        FlotillaConfig.from_mapping(fake_data())
+        PlatformConfig.from_mapping(fake_data())
     assert "backends.fake.region" in str(missing.value)
     with pytest.raises(ValidationError) as unknown:
-        FlotillaConfig.from_mapping(fake_data(region="cn-sh", credential="ak:SECRET"))
+        PlatformConfig.from_mapping(fake_data(region="cn-sh", credential="ak:SECRET"))
     assert "backends.fake.credential" in str(unknown.value)
     assert "SECRET" not in str(unknown.value)
 
@@ -103,7 +103,7 @@ def test_backend_check_problems_reject_the_config(registered: FakeBackend) -> No
     data = fake_data(region="cn-sh")
     data["network"] = {"external": "any"}
     with pytest.raises(ValidationError, match="fake backend has no outbound access"):
-        FlotillaConfig.from_mapping(data)
+        PlatformConfig.from_mapping(data)
 
 
 @pytest.mark.parametrize(
@@ -117,18 +117,18 @@ def test_backend_check_problems_reject_the_config(registered: FakeBackend) -> No
 )
 def test_backend_selection_mistakes_are_rejected(registered: FakeBackend, change: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
-        FlotillaConfig.from_mapping({**fake_data(region="cn-sh"), **change})
+        PlatformConfig.from_mapping({**fake_data(region="cn-sh"), **change})
 
 
 def test_unselected_backend_tables_are_rejected(registered: FakeBackend) -> None:
     data = fake_data(region="cn-sh")
     data["backends"]["other"] = {}
     with pytest.raises(ValidationError, match="unselected backends: other"):
-        FlotillaConfig.from_mapping(data)
+        PlatformConfig.from_mapping(data)
     builtin = config_data()
     builtin["backends"] = {"fake": {}}
     with pytest.raises(ValidationError, match="use \\[opensandbox\\]"):
-        FlotillaConfig.from_mapping(builtin)
+        PlatformConfig.from_mapping(builtin)
 
 
 def test_runtime_builds_the_selected_backend(
@@ -136,7 +136,7 @@ def test_runtime_builds_the_selected_backend(
 ) -> None:
     from flotilla.runtime.manager import Manager
 
-    cfg = FlotillaConfig.from_mapping(fake_data(region="cn-sh"))
+    cfg = PlatformConfig.from_mapping(fake_data(region="cn-sh"))
     monkeypatch.setenv("FAKE_TOKEN", "test-only")
     manager = Manager(cfg, clock=SystemClock())
     assert isinstance(manager.platform, FakePlatform)
@@ -147,7 +147,7 @@ def test_runtime_builds_the_selected_backend(
 
 def test_child_mapping_keeps_the_backend_and_its_settings(registered: FakeBackend) -> None:
     """A spec a process received as data validates to the same backend table it was dumped from."""
-    cfg = FlotillaConfig.from_mapping(fake_data(region="cn-sh"))
-    child = FlotillaConfig.from_mapping(cfg.model_dump(mode="json"))
+    cfg = PlatformConfig.from_mapping(fake_data(region="cn-sh"))
+    child = PlatformConfig.from_mapping(cfg.model_dump(mode="json"))
     assert child.backend == "fake"
     assert child.backend_settings == cfg.backend_settings

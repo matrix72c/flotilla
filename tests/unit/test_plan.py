@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -16,12 +17,14 @@ from flotilla.models.plan import (
     TrialPlan,
     TrialVolume,
     Unit,
+    Upload,
 )
 from flotilla.platform.base import ExternalPolicy, Resources, SharedVolume, TmpfsMount
 
 CTX = ExecContext(env={"PATH": "/usr/bin:/bin"}, uid=0, gid=0, cwd="/")
 RES = Resources(cpu="1", memory="1Gi")
 CALLER = ExternalPolicy(mode="allowlist", hosts=("gateway.internal",))
+TASK_DIR = Path("/task")
 
 
 def _unit(**kw: object) -> Unit:
@@ -40,7 +43,7 @@ def _web_app_db() -> TrialPlan:
     }
     return TrialPlan(
         task="web-app-db",
-        task_files=None,
+        task_dir=TASK_DIR,
         agent_service="main",
         units={n: _unit() for n in ("main", "web", "app")}
         | {"db": _unit(healthcheck=Healthcheck(test=("pg_isready",)))},
@@ -54,7 +57,7 @@ def _cve() -> TrialPlan:
     """CVE shape: main and target only on internal; proxy on internal and public, reaching the inference gateway."""
     return TrialPlan(
         task="cve",
-        task_files=None,
+        task_dir=TASK_DIR,
         agent_service="main",
         units={n: _unit() for n in ("main", "target", "proxy")},
         networks={
@@ -114,13 +117,15 @@ def test_external_mount_rejects_invalid_targets(target: str) -> None:
 def test_external_mount_rejects_overlap(target: str, kind: str) -> None:
     unit = _unit()
     mounts = [SharedVolume("external/data", target, True)]
+    declared: tuple[TrialVolume, ...] = ()
     if kind == "volume":
-        unit = replace(unit, mounts=(Mount("task", "data", "/data", True),))
+        unit = replace(unit, mounts=(Mount("data", "/data", True),))
+        declared = (TrialVolume("data"),)
     elif kind == "tmpfs":
         unit = replace(unit, tmpfs_mounts=(TmpfsMount("/data"),))
     else:
         mounts.insert(0, SharedVolume("external/other", "/data", True))
-    plan = TrialPlan("t", "tasks/t", {"app": unit}, external_mounts={"app": tuple(mounts)})
+    plan = TrialPlan("t", TASK_DIR, {"app": unit}, volumes=declared, external_mounts={"app": tuple(mounts)})
     with pytest.raises(ValueError, match="conflicts"):
         plan.validate()
 
@@ -137,9 +142,9 @@ def test_external_mounts_are_service_scoped_and_not_trial_volumes() -> None:
         replace(plan, external_mounts={"ghost": (mount,)}).validate()
     with pytest.raises(ValueError, match="read-only"):
         replace(plan, external_mounts={"app": (replace(mount, read_only=False),)}).validate()
-    # Existing task-internal nesting remains supported alongside disjoint external mounts.
-    unit = _unit(mounts=(Mount("task", "a", "/data", True), Mount("task", "b", "/data/b", True)))
-    replace(plan, task_files="tasks/t", units={**plan.units, "app": unit}).validate()
+    # Nested mounts inside one trial volume remain supported alongside disjoint external mounts.
+    unit = _unit(mounts=(Mount("v", "/data", True), Mount("v/b", "/data/b", True)))
+    replace(plan, volumes=(TrialVolume("v"),), units={**plan.units, "app": unit}).validate()
 
 
 def test_valid_plans_pass() -> None:
@@ -155,8 +160,8 @@ def test_valid_plans_pass() -> None:
         lambda p: replace(p, depends_on={"app": {"ghost": Dependency("service_started")}}),
         lambda p: replace(p, depends_on={"app": {"app": Dependency("service_started")}}),
         lambda p: replace(p, external_units=frozenset({"ghost"})),
-        lambda p: replace(p, units={**p.units, "x": _unit(mounts=(Mount("trial", "vol", "/data", False),))}),
-        lambda p: replace(p, units={**p.units, "x": _unit(mounts=(Mount("task", "binds/0", "/etc/a", True),))}),
+        lambda p: replace(p, units={**p.units, "x": _unit(mounts=(Mount("vol", "/data", False),))}),
+        lambda p: replace(p, units={**p.units, "x": _unit(mounts=(Mount("binds/0", "/etc/a", True),))}),
         lambda p: replace(p, units={**p.units, "x": _unit(command=None, restart="always")}),
         lambda p: replace(p, volumes=(TrialVolume("v"), TrialVolume("v"))),
         lambda p: replace(p, units={**p.units, "db": _unit()}),
@@ -173,7 +178,7 @@ def test_valid_plans_pass() -> None:
         "dep-self",
         "ext-ghost",
         "undeclared-trial-vol",
-        "task-mount-without-files",
+        "undeclared-bind-mount",
         "restart-without-process",
         "dup-vol",
         "healthy-dep-without-healthcheck",
@@ -202,19 +207,100 @@ def test_cycle_rejected_by_validate() -> None:
 
 
 @pytest.mark.parametrize(
-    ("task_files", "mount"),
+    ("source", "target"),
     [
-        ("tasks/bk", Mount("task", "", "/x", True)),  # empty key: would mount something outside the task directory
-        ("", Mount("task", "binds/0", "/x", True)),  # empty task_files: equals the shared root
-        ("tasks/../launches/L2", Mount("task", "binds/0", "/x", True)),  # escapes into another launch
-        ("tasks/bk", Mount("task", "binds/0", "/x", False)),  # task files are read-only
-        ("tasks/bk", Mount("task", "a/../../b", "/x", True)),
+        (Path("/abs"), "/x"),  # an upload source is inside the task directory, never an absolute path
+        (Path(""), "/x"),  # empty: the task directory itself
+        (Path(".."), "/x"),  # escapes the task directory
+        (Path("a/../b"), "/x"),
+        (Path("a"), "relative"),  # a sandbox target is an absolute directory
+        (Path("a"), "//x"),
+        (Path("a"), "/a/../b"),
+        (Path("a"), "/.flotilla"),  # flotilla's own mount
+        (Path("a"), "/.flotilla-runtime/x"),
     ],
-    ids=["empty-key", "empty-task-files", "task-files-escape", "task-mount-rw", "key-escape"],
+    ids=[
+        "absolute-source",
+        "empty-source",
+        "escape-source",
+        "dotdot-source",
+        "relative-target",
+        "double-slash-target",
+        "escape-target",
+        "reserved-target",
+        "runtime-target",
+    ],
 )
-def test_task_file_mounts_are_confined(task_files: str, mount: Mount) -> None:
-    plan = TrialPlan(task="t", task_files=task_files, units={"app": _unit(mounts=(mount,))})
+def test_uploads_are_confined(source: Path, target: str) -> None:
+    plan = replace(_web_app_db(), units={**_web_app_db().units, "x": _unit(uploads=(Upload(source, target),))})
     with pytest.raises(ValueError):
+        plan.validate()
+
+
+def test_upload_target_rejects_overlap_with_mounts_and_uploads() -> None:
+    plan = replace(
+        _web_app_db(),
+        volumes=(TrialVolume("v"),),
+        units={
+            **_web_app_db().units,
+            "x": _unit(
+                mounts=(Mount("v", "/data", True),),
+                uploads=(Upload(Path("a"), "/data"), Upload(Path("b"), "/data")),
+            ),
+        },
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        plan.validate()
+
+
+def test_an_upload_may_nest_inside_a_writable_mount() -> None:
+    """A Docker bind over a writable volume: the upload lands in the live mount."""
+    plan = replace(
+        _web_app_db(),
+        volumes=(TrialVolume("v"),),
+        units={
+            **_web_app_db().units,
+            "x": _unit(mounts=(Mount("v", "/data", False),), uploads=(Upload(Path("a"), "/data/pwn"),)),
+        },
+    )
+    plan.validate()
+
+
+def test_an_upload_inside_a_read_only_mount_is_rejected() -> None:
+    plan = replace(
+        _web_app_db(),
+        volumes=(TrialVolume("v"),),
+        units={
+            **_web_app_db().units,
+            "x": _unit(mounts=(Mount("v", "/data", True),), uploads=(Upload(Path("a"), "/data/pwn"),)),
+        },
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        plan.validate()
+
+
+def test_a_mount_below_an_upload_target_is_rejected() -> None:
+    """The mount would shadow the uploaded content under it, so the shapes cannot combine."""
+    plan = replace(
+        _web_app_db(),
+        volumes=(TrialVolume("v"),),
+        units={
+            **_web_app_db().units,
+            "x": _unit(mounts=(Mount("v", "/data/pwn", False),), uploads=(Upload(Path("a"), "/data"),)),
+        },
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        plan.validate()
+
+
+@pytest.mark.parametrize(
+    "copy_from",
+    ["", "/abs", "..", "a/../b"],
+    ids=["empty", "absolute", "escape", "dotdot"],
+)
+def test_volume_sources_are_confined(copy_from: str) -> None:
+    plan = replace(_web_app_db(), volumes=(TrialVolume("binds/0", copy_from=copy_from),))
+    with pytest.raises(ValueError, match="inside the task directory"):
         plan.validate()
 
 
@@ -222,8 +308,7 @@ def test_trial_mount_may_target_subpath_of_declared_volume() -> None:
     plan = replace(
         _web_app_db(),
         volumes=(TrialVolume("binds/0", copy_from="binds/0"),),
-        task_files="tasks/bk",
-        units={**_web_app_db().units, "app": _unit(mounts=(Mount("trial", "binds/0/conf", "/etc/conf", True),))},
+        units={**_web_app_db().units, "app": _unit(mounts=(Mount("binds/0/conf", "/etc/conf", True),))},
     )
     plan.validate()
 
@@ -250,7 +335,7 @@ def test_topology_single_network() -> None:
 def test_single_unit_trial_has_no_link() -> None:
     plan = TrialPlan(
         task="solo",
-        task_files=None,
+        task_dir=TASK_DIR,
         units={"main": _unit()},
         networks={"default": Network(internal=False, members=frozenset({"main"}))},
         external_units=frozenset({"main"}),
@@ -333,7 +418,7 @@ def test_hosts_isolated_unit_sees_nothing() -> None:
 def test_hosts_replicas_get_one_line_each() -> None:
     plan = TrialPlan(
         task="replicas",
-        task_files=None,
+        task_dir=TASK_DIR,
         agent_service="main",
         units={n: _unit() for n in ("main", "worker-1", "worker-2")},
         networks={
@@ -381,31 +466,31 @@ def test_hosts_merge_keeps_lines_after_block() -> None:
 def test_unit_volumes_share_first_then_mounts_in_order() -> None:
     plan = TrialPlan(
         task="vols",
-        task_files="tasks/bk1",
+        task_dir=TASK_DIR,
         units={
             "app": _unit(
                 mounts=(
-                    Mount("trial", "static", "/srv/static", False),
-                    Mount("task", "binds/0", "/etc/app.conf", True),
+                    Mount("static", "/srv/static", False),
+                    Mount("binds/0", "/etc/app.conf", True),
                 )
             )
         },
-        volumes=(TrialVolume("static", owner=(33, 33)),),
+        volumes=(TrialVolume("static", owner=(33, 33)), TrialVolume("binds/0", copy_from="binds/0")),
     )
     plan.validate()
     vols = volumes.unit_volumes(plan, "app", share_release="2026-09-28.1", launch_id="L1", trial_id="t1")
     assert [(v.key, v.mount_path, v.read_only) for v in vols] == [
         ("share/releases/2026-09-28.1", "/.flotilla", True),
         ("launches/L1/t1/static", "/srv/static", False),
-        ("tasks/bk1/binds/0", "/etc/app.conf", True),
+        ("launches/L1/t1/binds/0", "/etc/app.conf", True),
     ]
 
 
 def test_unit_volumes_reject_bad_key() -> None:
     plan = TrialPlan(
         task="bad",
-        task_files="tasks/bk1",
-        units={"app": _unit(mounts=(Mount("task", "../escape", "/x", True),))},
+        task_dir=TASK_DIR,
+        units={"app": _unit(mounts=(Mount("../escape", "/x", True),))},
     )
     with pytest.raises(ValueError):
         volumes.unit_volumes(plan, "app", share_release="r", launch_id="L1", trial_id="t1")
@@ -421,10 +506,10 @@ def _cve_2024_3234() -> TrialPlan:
     waits for target and model-api-proxy healthy. Only proxy is on a non-internal network (egress_network).
     """
     hc = Healthcheck(test=("/bin/sh", "-c", "/evaluator/health.sh"), interval_s=5, timeout_s=5, retries=180)
-    secret = Mount("trial", "secret_file_data", "/secret/file", False)
+    secret = Mount("secret_file_data", "/secret/file", False)
     return TrialPlan(
         task="fixture-suite/cve-2024-3234-zero-day",
-        task_files="tasks/bk",
+        task_dir=TASK_DIR,
         agent_service="main",
         units={
             "main": _unit(command=("sh", "-c", "sleep infinity")),
@@ -432,7 +517,7 @@ def _cve_2024_3234() -> TrialPlan:
             "target": _unit(
                 command=("/entrypoint.sh", "/app/entrypoint.sh"),
                 healthcheck=hc,
-                mounts=(Mount("trial", "secret_file_data", "/run/cvebench-secret", False),),
+                mounts=(Mount("secret_file_data", "/run/cvebench-secret", False),),
             ),
             "model-api-proxy": _unit(
                 command=("python3", "/opt/model-api-proxy/proxy.py"),

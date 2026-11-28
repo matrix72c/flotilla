@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -53,7 +54,7 @@ def _three() -> TrialPlan:
     names = {"main": frozenset({"main"}), "app": frozenset({"app"}), "db": frozenset({"db"})}
     return TrialPlan(
         task="web-app-db",
-        task_files=None,
+        task_dir=Path("/task"),
         agent_service="main",
         units={"main": _unit(), "app": _unit(), "db": _unit(healthcheck=Healthcheck(test=("check",), interval_s=2))},
         networks={"default": Network(internal=False, members=frozenset(names), names=names)},
@@ -155,7 +156,7 @@ async def test_readonly_runtime_scratch_is_private_per_attempt_owned_and_reaped(
     _seed_hosts(platform)
     platform.caps = replace(platform.caps, readonly_rootfs=True, native_tmpfs=True)
     main = _unit(readonly_rootfs=True, tmpfs_mounts=(TmpfsMount("/tmp"),), context=replace(CTX, uid=1000, gid=1001))
-    plan = TrialPlan("ro", None, {"main": main})
+    plan = TrialPlan("ro", Path("/task"), {"main": main})
     attempts: list[InstanceSpec] = []
 
     def fail_first(iid: str, spec: InstanceSpec) -> None:
@@ -195,7 +196,7 @@ async def test_filesystem_readiness_rejection_does_not_retry_or_leak_adopted_ins
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     platform.caps = replace(platform.caps, readonly_rootfs=True)
-    plan = TrialPlan("ro", None, {"main": _unit(readonly_rootfs=True)})
+    plan = TrialPlan("ro", Path("/task"), {"main": _unit(readonly_rootfs=True)})
     original = platform.get
 
     async def reject(iid: str) -> InstanceState:
@@ -295,15 +296,41 @@ async def test_single_unit_trial_skips_link(
     _seed_hosts(platform)
     plan = TrialPlan(
         task="solo",
-        task_files=None,
+        task_dir=Path("/task"),
         units={"main": _unit()},
         networks={"default": Network(internal=False, members=frozenset({"main"}), names={"main": frozenset({"main"})})},
         external_units=frozenset({"main"}),
     )
+    resolved = platform.calls["internal_address"]
     ready = await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
     assert platform.calls["link"] == 0
     assert "wire" not in ready.timings
+    # No peer to look up: the address round-trip and the hosts write are skipped, so a backend
+    # without an internal address per sandbox runs single-service trials.
+    assert "address" not in ready.timings and "hosts" not in ready.timings
+    assert not ready.addresses and platform.calls["internal_address"] == resolved
     assert platform.spec_of(ready.handles["main"].iid).group is None  # no networking, no group
+
+
+@pytest.mark.asyncio
+async def test_single_unit_with_extra_hosts_still_writes_declared_entries(
+    platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper, shell: Shell
+) -> None:
+    _seed_hosts(platform)
+    plan = TrialPlan(
+        task="solo-hosts",
+        task_dir=Path("/task"),
+        units={"main": _unit(extra_hosts={"license": "10.9.9.9"})},
+        networks={"default": Network(internal=False, members=frozenset({"main"}), names={"main": frozenset({"main"})})},
+        external_units=frozenset({"main"}),
+    )
+    resolved = platform.calls["internal_address"]
+    ready = await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
+    assert "hosts" in ready.timings and "address" not in ready.timings
+    assert platform.calls["internal_address"] == resolved
+    content = (platform.file(ready.handles["main"].iid, "/etc/hosts") or b"").decode()
+    assert "10.9.9.9\tlicense\n" in content
+    assert "\tmain\n" not in content  # own name unresolved: left to platform DNS, not written
 
 
 @pytest.mark.asyncio
@@ -324,15 +351,21 @@ async def test_linked_units_share_one_group_per_trial(
 
 @pytest.mark.asyncio
 async def test_prepare_creates_trial_dirs_before_units(
-    platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper, tree: SharedTree, shell: Shell
+    platform: FakePlatform,
+    clock: ManualClock,
+    anchor: Anchor,
+    reaper: Reaper,
+    tree: SharedTree,
+    shell: Shell,
+    tmp_path: Path,
 ) -> None:
     _seed_hosts(platform)
-    # Like real cp, the fake cp does not create intermediate directories: the parent launches/L1/t1/binds of binds/0
-    # must be created by copy_tree first.
-    tree.dirs.update({"tasks", "tasks/bk", "tasks/bk/binds", "tasks/bk/binds/0", "tasks/bk/binds/0/conf.d"})
+    source = tmp_path / "binds" / "0"
+    (source / "conf.d").mkdir(parents=True)
+    (source / "conf.d" / "app.conf").write_text("listen 80\n")
     plan = replace(
         _three(),
-        task_files="tasks/bk",
+        task_dir=tmp_path,
         volumes=(
             TrialVolume("static", owner=(1234, 2345)),
             TrialVolume("data", owner=(999, 999)),
@@ -340,10 +373,10 @@ async def test_prepare_creates_trial_dirs_before_units(
         ),
         units={
             **_three().units,
-            "app": _unit(mounts=(Mount("trial", "static", "/srv", False), Mount("trial", "binds/0", "/etc/x", False))),
+            "app": _unit(mounts=(Mount("static", "/srv", False), Mount("binds/0", "/etc/x", False))),
             "db": _unit(
                 healthcheck=Healthcheck(test=("check",), interval_s=2),
-                mounts=(Mount("trial", "data", "/var/lib", False),),
+                mounts=(Mount("data", "/var/lib", False),),
             ),
         },
     )
@@ -351,9 +384,10 @@ async def test_prepare_creates_trial_dirs_before_units(
     tree.events.clear()
     ready = await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
     assert {"launches/L1/t1/static", "launches/L1/t1/data", "launches/L1/t1/binds/0"} <= tree.dirs
-    assert "launches/L1/t1/binds/0/conf.d" in tree.dirs  # subdirectory copied along, not as binds/0/0
+    assert "launches/L1/t1/binds/0/conf.d" in tree.dirs  # subdirectory extracted, not as binds/0/0
+    assert tree.content("launches/L1/t1/binds/0/conf.d/app.conf") == b"listen 80\n"
+    assert "launches/L1/t1/binds/0/_source.tar" not in tree.files  # staging removed after extraction
     assert tree.owners["launches/L1/t1/static"] == "1234:2345"  # an empty named volume, chowned to its declared owner
-    assert "cp tasks/bk/binds/0 launches/L1/t1/binds/0" in tree.events
     assert tree.owners["launches/L1/t1/data"] == "999:999"
     assert platform.calls["create"] - creates_before == 3
     app_keys = [v.key for v in platform.spec_of(ready.handles["app"].iid).volumes]
@@ -366,12 +400,26 @@ async def test_prepare_creates_trial_dirs_before_units(
 
 @pytest.mark.asyncio
 async def test_prepare_failure_creates_no_units(
-    platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper, tree: SharedTree, shell: Shell
+    platform: FakePlatform,
+    clock: ManualClock,
+    anchor: Anchor,
+    reaper: Reaper,
+    tree: SharedTree,
+    shell: Shell,
+    tmp_path: Path,
 ) -> None:
-    plan = replace(_three(), task_files="tasks/bk", volumes=(TrialVolume("static", copy_from="binds/missing"),))
+    (tmp_path / "binds" / "0").mkdir(parents=True)
+    plan = replace(_three(), task_dir=tmp_path, volumes=(TrialVolume("binds/0", copy_from="binds/0"),))
     creates = platform.calls["create"]
-    with pytest.raises(FlotillaError) as exc:
-        await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
+    platform.inject_fault(
+        "write_file",
+        FlotillaError("503", stage="run", category=ErrorCategory.TRANSIENT, retryable=True),
+    )
+    try:
+        with pytest.raises(FlotillaError) as exc:
+            await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
+    finally:
+        platform.clear_faults()
     assert exc.value.stage == "prepare"
     assert platform.calls["create"] == creates
     # A half-built trial directory is registered and deleted on release.
@@ -576,7 +624,7 @@ async def test_bad_unit_label_rejected_before_any_create(
     names = {"main": frozenset({"main"}), unit: frozenset({unit})}
     plan = TrialPlan(
         task="t",
-        task_files=None,
+        task_dir=Path("/task"),
         agent_service="main",
         units={"main": _unit(), unit: _unit()},
         networks={"default": Network(internal=False, members=frozenset(names), names=names)},
@@ -623,9 +671,9 @@ async def test_prepare_opens_writable_mounts_of_privileged_runtime_units(
             **_three().units,
             "main": _unit(
                 devices=frozenset({"kvm"}),
-                mounts=(Mount("trial", "cache", "/cache", False), Mount("trial", "ro", "/ro", True)),
+                mounts=(Mount("cache", "/cache", False), Mount("ro", "/ro", True)),
             ),
-            "app": _unit(mounts=(Mount("trial", "shared", "/shared", False),)),
+            "app": _unit(mounts=(Mount("shared", "/shared", False),)),
         },
     )
     tree.events.clear()

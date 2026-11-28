@@ -22,7 +22,6 @@ def caps() -> Capabilities:
         external_forms=frozenset({"none", "any"}),
         implicit_egress=(),
         shared_volume=True,
-        volume_file=True,
         privileged_runtime=False,
         devices=frozenset(),
     )

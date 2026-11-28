@@ -1,0 +1,120 @@
+# Template only: replace every deployment-specific value before use.
+#
+# A platform is a TOML file: copy it next to the rest of your configuration. Every process that
+# needs it -- your code, `flotilla probe`, `flotilla gc`, a harbor worker -- loads the same file,
+# so nothing else has to name where yours lives.
+
+backend = "opensandbox"
+
+[opensandbox]
+# Server root; the backend appends /v1.
+endpoint = "https://sandbox.example.com"
+credential_env = "FLOTILLA_OPENSANDBOX_CREDENTIAL"
+# Optional deployment extension: enable only when the backend supports sandboxGroup. It keeps
+# each multi-service trial in one cluster (one generated UUID per trial, not a node pin).
+# group_extension = "sandboxGroup"
+
+[opensandbox.network]
+# Default. For a deployment whose IP rules apply only to external addresses, explicitly set
+# link = "sandbox" (exact sandbox:<id> peer targets), which supports external = [] and allowlists.
+# If the deployment requires it, enable opensandbox.group_extension above to avoid unsupported
+# cross-cluster peer traffic.
+link = "cidr"
+# Default: deployment-provided inbound isolation. If the platform supports sandbox ingress,
+# select link = "sandbox" and ingress = "sandbox" together instead.
+ingress = "deployment"
+sandbox_cidrs = ["10.42.0.0/16"]
+platform_cidrs = ["10.43.0.0/16", "169.254.169.254/32"]
+
+[opensandbox.execd]
+protocol = "current"
+
+[storage]
+volumes = "host"
+# Must be an allowed host path backed by shared storage on all worker nodes.
+host_path = "/srv/flotilla"
+# Alternatively, use an existing volume every worker can mount read-write (a ReadWriteMany PVC
+# on Kubernetes):
+# volumes = "pvc"
+# claim_name = "flotilla-shared"
+# root_subpath = "flotilla"
+
+# [share] is optional: without it, probe and runtime start publish the built-in BusyBox release
+# from the Anchor image. For a custom release, publish it inside a management anchor and record
+# the release name and its sha256 here.
+# [share]
+# release = "2026-10-07.1"
+# release_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[network]
+external = []
+
+[security]
+accept_insecure = []
+
+[reaper]
+# Replace with the anchor pin returned by flotilla.anchor_build.build_anchor(..., push=True).
+anchor_image = "registry.example.com/flotilla@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+trial_ttl = 1800
+renew_before_s = 600
+renew_margin_s = 120
+
+[runtime]
+run_timeout_s = 21600
+exec_default_timeout_s = 300
+cancel_confirm_timeout_s = 15
+exec_output_limit_bytes = 8388608
+
+[limits]
+exec_timeout = 21600
+exec_concurrency = 64
+exec_rate = 500
+# Set these from measured CPU/memory and sandbox quotas. A three-service run uses 3 live
+# instances and reserves 6 slots for possible startup replacement.
+trial_concurrency = 32
+instance_budget = 193  # 32 * 6 + one anchor, per process
+
+[timeouts]
+close = 60
+
+[resources.default]
+cpu = "1"
+memory = "2Gi"
+# Explicit overrides, by service for every task and by one service of one task:
+# [resources.services.main]
+# cpu = "2"
+# memory = "4Gi"
+# [resources.tasks.example-task.services.db]
+# cpu = "4"
+# memory = "8Gi"
+
+[prepare]
+# Task metadata and resources are read inside the management sandbox, on attempt-private copies.
+concurrency = 4
+
+[platform]
+# What this platform does that a request cannot discover. Everything else it either does or
+# refuses at create; these are the numbers a request has to be built around.
+list_visibility_s = 30
+max_label_value_len = 63
+link_max_members = 9
+# max_ttl_s = 21600
+# Egress the platform allows regardless of policy, plus the resolver IPs behind port 53.
+# implicit_egress = ["10.96.0.10:53/udp,tcp"]
+# cluster_dns = ["10.96.0.10"]
+
+[probe]
+# Probe inputs are not isolation claims. Replace every digest placeholder and provide controlled
+# TCP/UDP services before relying on the egress measurements.
+image = "registry.example.com/team/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+# privileged_image = "registry.example.com/team/dind@sha256:<resolved-64-hex>"
+# dns_name = "probe.example.com"
+# [[probe.external_targets]]
+# host = "192.0.2.10"
+# port = 48080
+# protocol = "tcp"
+
+# Where each published dataset is, on both sides. local_root must be absolute.
+# [datasets.example]
+# local_root = "/srv/datasets/example"
+# platform_root = "/srv/flotilla/datasets/example"

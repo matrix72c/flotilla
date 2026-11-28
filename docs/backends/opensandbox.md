@@ -75,7 +75,7 @@ Service `read_only` protects the root filesystem, including against ordinary roo
 Select each protocol explicitly and run the opt-in real contracts; record server/execd image versions and protocol configuration privately with the results. A local mock contract is not evidence for a real gateway's stream, interrupt, upload, or policy behavior.
 
 ```sh
-python -m tests.contract.foreground --deployment myproject.deployment:PLATFORM \
+python -m tests.contract.foreground --config myproject/platform.toml \
   --image "$CONTRACT_IMAGE" --out artifacts/foreground-contract.json
 ```
 

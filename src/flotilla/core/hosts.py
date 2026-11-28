@@ -17,6 +17,10 @@ def entries(plan: TrialPlan, unit: str, addresses: Mapping[str, str]) -> list[tu
     fall through to platform DNS and get NXDOMAIN, matching Compose). A name pointing to the same service on several
     shared networks appears once; a name pointing to several services (replicas) gets one entry per address. The
     unit's Compose `extra_hosts` are added as declared, independent of network membership.
+
+    A service whose address the trial did not resolve is skipped: single-unit trials resolve none
+    (their own network name falls through to platform DNS), so a backend without an internal
+    address per sandbox still runs them.
     """
     names: dict[str, set[str]] = {}  # address -> names
     for net in plan.networks.values():
@@ -24,7 +28,8 @@ def entries(plan: TrialPlan, unit: str, addresses: Mapping[str, str]) -> list[tu
             continue
         for host, services in net.names.items():
             for service in services:
-                names.setdefault(addresses[service], set()).add(host)
+                if service in addresses:
+                    names.setdefault(addresses[service], set()).add(host)
     # Compose `extra_hosts`: literal addresses the task declared. They join the same block, are
     # not filtered by network membership, and do not go through the platform's address lookup.
     for host, address in plan.units[unit].extra_hosts.items():

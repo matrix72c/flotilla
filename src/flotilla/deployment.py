@@ -1,9 +1,9 @@
-"""One consumer entry point for a deployment.
+"""One consumer entry point for a platform.
 
-Consumers load a deployment once and ask it for everything platform-side: the platform
-credential, clients, task planning, declared datasets, setup budgets, capacity peaks, dataset
-validation and read-only runtime layer mounts. They never read the configuration's internal
-tables (backend sections, timeout names, storage settings).
+Consumers load a platform once and ask it for everything platform-side: the platform
+credential, clients, task planning, setup budgets, capacity peaks, task validation and
+read-only runtime layer mounts. They never read the configuration's internal tables
+(backend sections, timeout names, storage settings).
 """
 
 from __future__ import annotations
@@ -17,22 +17,21 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig, platform_key
 from flotilla.core.anchor import Anchor
 from flotilla.environment import read_env_file
-from flotilla.models.plan import TaskSource, TrialPlan
-from flotilla.native.dataset import Dataset, platform_key
+from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import SharedVolume
-from flotilla.registry import ImageConfigs
 from flotilla.resources import memory
 from flotilla.runtime.client import Flotilla, with_options
 from flotilla.runtime.types import CleanupError, OpenOptions, RuntimeEvent
 
 if TYPE_CHECKING:
+    from flotilla.compose.plan_task import ImageConfigSource
     from flotilla.compose.task import HarborTask
 
 # Phases that bring one environment from creation to started services (seconds, summed worst case).
-_SETUP_PHASES = ("create", "address", "wire", "hosts", "prepare", "start_max")
+_SETUP_PHASES = ("create", "address", "wire", "hosts", "upload", "prepare", "start_max")
 
 
 def memory_gib(value: str) -> float:
@@ -59,7 +58,7 @@ class RuntimeLayers:
 
 @dataclass(frozen=True)
 class DatasetPeak:
-    """Independent per-role maxima over a dataset; conservative for mixed tasks."""
+    """Independent per-role maxima over a set of task directories; conservative for mixed tasks."""
 
     records: int
     services: int = 0
@@ -85,24 +84,24 @@ OptionsFactory = Callable[[str, TrialPlan], OpenOptions]
 
 
 class Deployment:
-    def __init__(self, config: FlotillaConfig) -> None:
+    def __init__(self, config: PlatformConfig) -> None:
         self._config = config
-        self._image_configs: ImageConfigs | None = None
+        self._image_configs: ImageConfigSource | None = None
 
     @classmethod
-    def load(cls, target: str, *, credentials: str | Path | None = None) -> Deployment:
-        """Import a deployment spec named `package.module:attribute`; optionally bind its credential.
+    def from_toml(cls, path: str | Path, *, credentials: str | Path | None = None) -> Deployment:
+        """Load a platform from its TOML file; optionally bind its credential.
 
-        A consumer holding the spec already passes it to `Deployment(spec)`. This is for a process
-        that only has its name, which is also what `flotilla gc` takes.
+        A consumer holding the config already passes it to `Deployment(config)`. This is for a
+        process that only has a file path, which is also what `flotilla gc` takes.
         """
-        deployment = cls(FlotillaConfig.load(target))
+        deployment = cls(PlatformConfig.from_toml(path))
         if credentials is not None:
             deployment.bind_credentials(credentials)
         return deployment
 
     @property
-    def config(self) -> FlotillaConfig:
+    def config(self) -> PlatformConfig:
         """An independent copy, for callers that need a setting not exposed here."""
         return self._config.model_copy(deep=True)
 
@@ -130,50 +129,43 @@ class Deployment:
             raise ValueError(f"environment variable {name} conflicts with the credential file")
         os.environ[name] = value
 
-    def datasets(self) -> dict[str, Dataset]:
-        """The deployment's declared datasets by name, each on `work` or a named input root."""
-        return self._config.resolve_datasets()
-
     def client(self, *, on_event: Callable[[RuntimeEvent], None] | None = None) -> Flotilla:
-        return Flotilla(deployment=self._config, on_event=on_event)
+        return Flotilla(config=self._config, on_event=on_event)
 
     @property
-    def image_configs(self) -> ImageConfigs:
+    def image_configs(self) -> ImageConfigSource:
         """Image configs by digest, for as long as this deployment object lives.
 
         A digest names one config forever, so the only cost of a second task naming the same
         image is a dict lookup. One cache shared by every plan this deployment resolves.
         """
         if self._image_configs is None:
-            self._image_configs = ImageConfigs(
-                credentials=self._config.registry.credentials(),
-                store=self._config.registry.config_cache,
-            )
+            self._image_configs = self._config.image_configs()
         return self._image_configs
 
-    def plan_environment(self, task: HarborTask, source: TaskSource, options: OpenOptions | None = None) -> TrialPlan:
+    def plan_environment(self, task: HarborTask, task_dir: Path, options: OpenOptions | None = None) -> TrialPlan:
         """Resolve a task directory already read into the trial `open` would create, creating nothing.
 
-        A graded task is read once and planned once per role: `NativeAttempt.resolve` does that
-        and lands each environment here. Read the task through `plan` instead when there is only
-        one environment to plan.
+        A graded task is read once and planned once per environment: `validate` and the harbor
+        adapter land each environment here. Read the task through `plan` instead when there is
+        only one environment to plan.
         """
-        plan = self._config.plan_for(task, source, self.image_configs)
+        plan = self._config.plan_for(task, task_dir, self.image_configs)
         return with_options(plan, options or OpenOptions())
 
-    def plan(self, source: TaskSource, options: OpenOptions | None = None) -> TrialPlan:
+    def plan(self, task_dir: Path, options: OpenOptions | None = None) -> TrialPlan:
         """Read one task directory and resolve it into the trial `open` would create.
 
-        Local and synchronous, so a caller can plan and check a whole dataset before spending a
-        sandbox on any of it, and so the cost of planning is visible rather than hidden inside an
-        await. `options` is the same `OpenOptions` `open` takes; fold the run's own choices into
-        the plan here, or hand them to `open` alongside it.
+        Local and synchronous, so a caller can plan and check a whole set of tasks before
+        spending a sandbox on any of it, and so the cost of planning is visible rather than
+        hidden inside an await. `options` is the same `OpenOptions` `open` takes; fold the run's
+        own choices into the plan here, or hand them to `open` alongside it.
         """
         from flotilla.compose.task import load_task
 
         options = options or OpenOptions()
         parameters = {**self._config.runtime_params, **options.parameters}
-        return self.plan_environment(load_task(source.local, compose_environment=parameters), source, options)
+        return self.plan_environment(load_task(task_dir, compose_environment=parameters), task_dir, options)
 
     @asynccontextmanager
     async def management_anchor(self) -> AsyncIterator[Anchor]:
@@ -215,17 +207,28 @@ class Deployment:
         resource = self.client().client_reservation().resources["anchor"]
         return {"cpu": float(resource["cpu"]), "memory_gib": memory_gib(resource["memory"])}
 
-    def dataset_peak(self, sources: Iterable[TaskSource]) -> DatasetPeak:
-        """Largest single-role demand across tasks; a local calculation needing only the registry."""
-        from flotilla.native.runtime import NativeAttempt
+    def _environments_of(self, task_dir: Path) -> list[HarborTask]:
+        """The task's environments in `main`, `verifier` order, refusing more than the two roles.
 
+        Reading the directory is local, so callers use this to size or validate a whole set of
+        tasks before spending a sandbox on any of it.
+        """
+        from flotilla.compose.harbor_source import task_environments
+
+        environments = task_environments(task_dir, compose_environment=self._config.runtime_params)
+        if len(environments) > 2:
+            raise ValueError("a task has at most two environments: the agent's and a separate verifier's")
+        return environments
+
+    def dataset_peak(self, paths: Iterable[Path]) -> DatasetPeak:
+        """Largest single-environment demand across task directories; a local calculation needing only the registry."""
         fleet = self.client()
         peak: dict[str, float] = {}
         records = 0
-        for source in sources:
+        for task_dir in paths:
             records += 1
-            # A separate verification role releases main before acquiring its own resources.
-            for plan in NativeAttempt.resolve(fleet, source).plans.values():
+            for environment in self._environments_of(task_dir):
+                plan = self.plan_environment(environment, task_dir)
                 reservation = fleet.reservation(plan)
                 resources = reservation.resources.values()
                 cpu = sum(float(r["cpu"]) for r in resources)
@@ -286,47 +289,39 @@ class Deployment:
         return OpenOptions(external_mounts={plan.agent: volumes}, **options)
 
     async def validate(
-        self, sources: Iterable[TaskSource], *, sandboxes: bool = False, options: OptionsFactory | None = None
+        self, paths: Iterable[Path], *, sandboxes: bool = False, options: OptionsFactory | None = None
     ) -> list[TaskValidation]:
-        """Validate every task; optionally start each non-verifier role once.
+        """Validate every task; optionally start each non-verifier environment once.
 
         Each failure is recorded on its task rather than raised, so one malformed task does not
-        hide the rest of the dataset. `options` supplies per-role open options in sandbox mode.
+        hide the rest of the set. `options` supplies per-role open options in sandbox mode.
+        A separate verifier environment is opened only through grading after a run; a shared
+        verifier is main itself, which must still start here.
         """
-        # Keep `import flotilla` light: the attempt lifecycle loads only when validating.
-        from flotilla.native.runtime import NativeAttempt
-
         fleet = self.client()
         results: list[TaskValidation] = []
         try:
-            for source in sources:
-                result = TaskValidation(task=source.key or str(source.local))
+            for task_dir in paths:
+                result = TaskValidation(task=str(task_dir))
                 results.append(result)
-                attempt = None
                 try:
-                    resolved = NativeAttempt.resolve(fleet, source)
-                    attempt = await NativeAttempt.create(fleet, resolved)
-                    verification = resolved.verification
-                    verifier = verification.role if verification is not None else None
-                    for role, plan in resolved.plans.items():
+                    environments = self._environments_of(task_dir)
+                    roles = ["main"] if len(environments) == 1 else ["main", "verifier"]
+                    for role, environment in zip(roles, environments, strict=True):
+                        plan = self.plan_environment(environment, task_dir)
                         result.environments.append(asdict(fleet.reservation(plan)))
-                        # A separate verifier role only opens through verify() after a run;
-                        # a shared verifier is main itself, which must still start here.
-                        if not sandboxes or (role == verifier and role != "main"):
+                        if not sandboxes or role == "verifier":
                             continue
-                        handle = await attempt.open(role, options(role, plan) if options else OpenOptions())
+                        handle = await fleet.open(plan, options(role, plan) if options else OpenOptions())
                         try:
                             context = plan.units[plan.agent].context
                             result.roles.append({"role": role, "uid": context.uid, "gid": context.gid})
                             await handle.check()
                         finally:
-                            await attempt.release(role)
+                            await handle.release()
                     result.passed = True
                 except Exception as exc:
                     result.error = f"{type(exc).__name__}: {exc}"
-                finally:
-                    if attempt is not None:
-                        await attempt.close()
         finally:
             report = await fleet.close()
             if not report.clean:

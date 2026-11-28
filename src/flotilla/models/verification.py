@@ -32,7 +32,6 @@ class Artifact(Model):
     role: str = "main"
     service: str | None = None
     target: str
-    verifier_target: str | None = None
 
     _target = field_validator("target")(absolute_path)
 
@@ -43,11 +42,6 @@ class Artifact(Model):
         if "/" in value:
             raise ValueError("artifact name must be one segment")
         return value
-
-    @field_validator("verifier_target")
-    @classmethod
-    def verifier_path(cls, value: str | None) -> str | None:
-        return absolute_path(value) if value else value
 
 
 class Verification(Model):
@@ -121,13 +115,13 @@ def check_against_plans(
         raise ValueError(f"verification names unknown service {verification.service!r}")
     if verification.tests is None:
         return
-    # The tests are staged only after the agent is done. If anything the agent can reach mounts
-    # them, or a volume is initialized from them, the answers are inside the task it is solving.
+    # The tests are uploaded only after the agent is done. If anything the agent can reach copies
+    # them in, or a volume is initialized from them, the answers are inside the task it is solving.
     for plan in plans.values():
         for name, unit in plan.units.items():
-            for mount in unit.mounts:
-                if mount.scope == "task" and overlaps(mount.key, verification.tests):
-                    raise ValueError(f"{name} mounts the hidden tests as a task input: {mount.key}")
+            for upload in unit.uploads:
+                if upload.source is not None and overlaps(str(upload.source), verification.tests):
+                    raise ValueError(f"{name} uploads the hidden tests as task input: {upload.source}")
         for volume in plan.volumes:
             if volume.copy_from and overlaps(volume.copy_from, verification.tests):
                 raise ValueError(f"volume {volume.key} is initialized from the hidden tests")

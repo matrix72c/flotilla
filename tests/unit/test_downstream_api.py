@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from flotilla import Flotilla
-from flotilla.config import FlotillaConfig, Resource
+from flotilla.config import PlatformConfig, Resource
 from flotilla.platform.base import ExecOutcomeUnknown, Resources
 from flotilla.testing.environments import FixtureRequest, open_fixture
 from flotilla.testing.planning import APP, FakeConfigs, _task, planned_environment
@@ -17,7 +17,7 @@ from flotilla.testing.runtime import task
 
 
 def test_reservation_uses_the_resources_its_plan_resolved_to(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     tmp_path: pathlib.Path,
 ) -> None:
     """The reservation reads the plan, and the deployment's own defaults are already in it.
@@ -29,7 +29,7 @@ def test_reservation_uses_the_resources_its_plan_resolved_to(
     main = task()
     unit = main.units["main"]
     verifier = replace(main, units={"main": replace(unit, resources=Resources(cpu="8", memory="16Gi"))})
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     assert fleet.reservation(main).resources["main"]["cpu"] == "1"
     assert fleet.reservation(verifier).resources["main"] == {"cpu": "8", "memory": "16Gi"}
     assert fleet.reservation(verifier).instances == 2  # one active and one reserved generation
@@ -40,19 +40,19 @@ def test_reservation_uses_the_resources_its_plan_resolved_to(
     )
     path = _task(tmp_path, "task", compose=f"services:\n  main:\n    image: {APP}\n")
     planned = planned_environment(path, overridden, configs=FakeConfigs())
-    assert Flotilla(deployment=overridden).reservation(planned).resources["main"]["cpu"] == "3"
+    assert Flotilla(config=overridden).reservation(planned).resources["main"]["cpu"] == "3"
 
 
 def test_client_reservation_uses_workspace_anchor_resources(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, _, _ = deployment
-    ordinary = Flotilla(deployment=cfg)
+    ordinary = Flotilla(config=cfg)
     assert ordinary.client_reservation().resources == {"anchor": {"cpu": "0.5", "memory": "512Mi"}}
     configured = cfg.model_copy(
         update={"prepare": cfg.prepare.model_copy(update={"management_resources": Resource(cpu="2", memory="4Gi")})}
     )
-    fleet = Flotilla(deployment=configured)
+    fleet = Flotilla(config=configured)
     budget = fleet.client_reservation()
     assert budget.instances == budget.copies == 1
     resource = configured.anchor_settings(workspace=True).resources
@@ -64,10 +64,10 @@ def test_client_reservation_uses_workspace_anchor_resources(
 
 @pytest.mark.asyncio
 async def test_wait_timeout_is_not_a_stop_and_stop_confirms_exit(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, FixtureRequest(task(), "process"))
         process = await env.agent.start_process(["sleep", "30"])
         with pytest.raises(TimeoutError):
@@ -83,10 +83,10 @@ async def test_wait_timeout_is_not_a_stop_and_stop_confirms_exit(
 
 @pytest.mark.asyncio
 async def test_waiter_cancellation_preserves_process_ownership(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, FixtureRequest(task(), "cancel-wait"))
         process = await env.agent.start_process(["sleep", "30"])
         waiting = asyncio.create_task(process.wait())
@@ -101,10 +101,10 @@ async def test_waiter_cancellation_preserves_process_ownership(
 
 @pytest.mark.asyncio
 async def test_stop_of_exited_process_confirms_without_side_effects(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, FixtureRequest(task(), "process"))
         process = await env.agent.start_process(["sleep", "30"])
         iid = next(i for i in platform.iids() if platform.pids(i))
@@ -119,10 +119,10 @@ async def test_stop_of_exited_process_confirms_without_side_effects(
 
 @pytest.mark.asyncio
 async def test_stop_after_record_loss_raises_and_releases_the_environment(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, FixtureRequest(task(), "process"))
         process = await env.agent.start_process(["sleep", "30"])
         iid = next(i for i in platform.iids() if platform.pids(i))

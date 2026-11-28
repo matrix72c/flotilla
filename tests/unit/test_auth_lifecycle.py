@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from flotilla import Flotilla
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core.anchor import Anchor, AnchorSettings
 from flotilla.core.deletion import Deleter
 from flotilla.core.waiting import wait_running
@@ -61,7 +61,7 @@ async def test_anchor_timeout_preserves_uncertain_create(platform: FakePlatform,
 
 @pytest.mark.asyncio
 async def test_public_rejected_create_needs_no_reconciliation(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree], monkeypatch: pytest.MonkeyPatch
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg, platform, _ = deployment
     platform.inject_fault("create", denied())
@@ -70,7 +70,7 @@ async def test_public_rejected_create_needs_no_reconciliation(
         pytest.fail("A definitively rejected create must not be reconciled")
 
     monkeypatch.setattr(platform, "list", unexpected_list)
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     with pytest.raises(FlotillaError, match="HTTP 401"):
         await fleet.start()
     assert (await fleet.close()).clean
@@ -79,14 +79,14 @@ async def test_public_rejected_create_needs_no_reconciliation(
 
 @pytest.mark.asyncio
 async def test_public_lost_create_response_still_requires_reconciliation(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     cfg = cfg.model_copy(update={"timeouts": cfg.timeouts.model_copy(update={"close": 5})})
     platform.inject_create_then_fail(
         FlotillaError("response lost", stage="create", category=ErrorCategory.TRANSIENT, retryable=True)
     )
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     with pytest.raises(FlotillaError, match="response lost"):
         await fleet.start()
     assert (await fleet.close()).clean

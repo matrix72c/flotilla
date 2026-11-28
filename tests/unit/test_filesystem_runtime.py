@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from flotilla import Flotilla, OpenOptions
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.platform.base import (
     ExecAttempt,
     ExecResult,
@@ -32,7 +32,7 @@ from flotilla.testing.runtime import task
 
 @pytest.mark.asyncio
 async def test_external_mount_passthrough_and_cleanup_boundary(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, tree = deployment
     key = "external/data"
@@ -40,7 +40,7 @@ async def test_external_mount_passthrough_and_cleanup_boundary(
     tree.owners[key] = "123:456"
     tree.modes[key] = "0750"
     mount = SharedVolume(key, "/external", True)
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         async with fleet.environment(task(), OpenOptions(external_mounts={"main": (mount,)})) as env:
             info = await env.info()
             spec = platform.spec_of(info.services[0].instance_id)
@@ -55,7 +55,7 @@ async def test_external_mount_passthrough_and_cleanup_boundary(
 
 
 def test_external_mount_requires_storage_capability(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     platform.caps = replace(platform.caps, shared_volume=False)
@@ -68,7 +68,7 @@ def test_external_mount_requires_storage_capability(
 
 
 def test_tmpfs_budget_uses_final_resource_defaults_and_overrides(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     platform.caps = replace(platform.caps, native_tmpfs=True, filesystem_limits=INTERNAL_LIMITS)
@@ -92,7 +92,7 @@ def test_tmpfs_budget_uses_final_resource_defaults_and_overrides(
 
 @pytest.mark.asyncio
 async def test_readonly_directory_transfers_use_scratch_and_preserve_environment(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -141,7 +141,7 @@ async def test_readonly_directory_transfers_use_scratch_and_preserve_environment
         return await original(handle, proc, attempt=attempt)
 
     monkeypatch.setattr(platform, "exec", execute)
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         async with environment(fleet, FixtureRequest(prepared, "readonly-transfer")) as env:
             await env.agent.upload_dir(source, "/tmp/upload")
             destination = tmp_path / "download"

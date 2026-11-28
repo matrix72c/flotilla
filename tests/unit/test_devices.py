@@ -12,7 +12,7 @@ from flotilla import Flotilla
 from flotilla.compose.normalize import normalize
 from flotilla.compose.plan_task import PlanError
 from flotilla.compose.task import load_task
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core.admission import admission_errors
 from flotilla.platform.base import (
     Capabilities,
@@ -147,7 +147,7 @@ def test_instance_spec_devices_need_the_privileged_runtime() -> None:
 
 @pytest.mark.asyncio
 async def test_device_units_open_on_the_privileged_runtime(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     base = task()
@@ -161,7 +161,7 @@ async def test_device_units_open_on_the_privileged_runtime(
     with pytest.raises(FlotillaError, match="tun"):
         Manager(cfg, platform=platform).plan(RunRequest(prepared, "devices"))
     platform.caps = _device_caps(platform.caps)
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         async with fleet.environment(prepared) as env:
             spec = platform.spec_of((await env.info()).services[0].instance_id)
             assert spec.privileged and spec.devices == {"kvm", "tun"}

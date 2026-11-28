@@ -14,8 +14,8 @@ from flotilla.compose.harbor_source import task_environments
 from flotilla.compose.model import Project
 from flotilla.compose.plan_task import plan_task
 from flotilla.compose.task import HarborTask
-from flotilla.config import FlotillaConfig, ResourceDefaults
-from flotilla.models.plan import TaskSource, TrialPlan
+from flotilla.config import PlatformConfig, ResourceDefaults
+from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import Capabilities
 
 DIGEST = "sha256:" + "ab" * 32
@@ -52,7 +52,6 @@ def _caps() -> Capabilities:
         external_forms=frozenset({"none", "allowlist"}),
         implicit_egress=(),
         shared_volume=True,
-        volume_file=True,
         privileged_runtime=False,
         devices=frozenset(),
     )
@@ -74,17 +73,11 @@ def _task(root: Path, name: str, *, toml: str = "", compose: str | None = None, 
 POLICY = ResourceDefaults.model_validate({"default": {"cpu": "1", "memory": "2Gi"}})
 
 
-#: The read-only input root `flotilla.testing.config` declares for published datasets.
-DATASET_ROOT = "datasets"
-
-
 def plan(
     task: HarborTask,
     *,
     configs: Any = None,
     resources: ResourceDefaults | None = None,
-    key: str | None = "tasks/task",
-    root: str = DATASET_ROOT,
     **kwargs: Any,
 ) -> TrialPlan:
     """Plan one already-read environment with the fakes above."""
@@ -92,7 +85,7 @@ def plan(
     declared = {name: svc.resources for name, svc in task.project.services.items()}
     return plan_task(
         task,
-        TaskSource(local=task.path, key=key, root=root),
+        task.path,
         configs=configs or FakeConfigs(),
         resources=policy.for_services(task.name, declared),
         **kwargs,
@@ -106,7 +99,7 @@ def plan_project(project: Project, *, name: str = "t") -> TrialPlan:
 
 def planned_task(
     path: Path,
-    cfg: FlotillaConfig | None = None,
+    cfg: PlatformConfig | None = None,
     *,
     environments: Callable[..., Sequence[HarborTask]] = task_environments,
     **kwargs: Any,
@@ -115,12 +108,9 @@ def planned_task(
     policy = cfg.resources if cfg is not None else POLICY
     roles = environments(path)
     names = ["main"] if len(roles) == 1 else ["main", "verifier"]
-    return {
-        role: plan(task, resources=policy, key=f"tasks/{path.name}", **kwargs)
-        for role, task in zip(names, roles, strict=True)
-    }
+    return {role: plan(task, resources=policy, **kwargs) for role, task in zip(names, roles, strict=True)}
 
 
-def planned_environment(path: Path, cfg: FlotillaConfig | None = None, **kwargs: Any) -> TrialPlan:
+def planned_environment(path: Path, cfg: PlatformConfig | None = None, **kwargs: Any) -> TrialPlan:
     """The main environment of `planned_task(path, cfg)`."""
     return planned_task(path, cfg, **kwargs)["main"]

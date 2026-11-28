@@ -11,7 +11,7 @@ import pytest
 from flotilla.compose.layout import classify
 from flotilla.compose.normalize import normalize
 from flotilla.compose.task import load_task
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core.admission import admission_errors
 from flotilla.models.filesystem import memory_bytes, unsized_tmpfs_bytes
 from flotilla.platform.base import Capabilities, TmpfsMount
@@ -154,7 +154,7 @@ def test_only_the_internal_dialect_can_express_readonly_rootfs_and_tmpfs() -> No
     """A deployment on the upstream protocol has no field to send these in, so a task asking is refused."""
     data = config_data()
     data["opensandbox"]["filesystem_protocol"] = "sandbox-system-v1"
-    cfg = FlotillaConfig.from_mapping(data)
+    cfg = PlatformConfig.from_mapping(data)
     assert cfg.platform_capabilities().readonly_rootfs and cfg.platform_capabilities().native_tmpfs
     upstream = cfg.model_copy(
         update={"opensandbox": cfg.opensandbox_settings().model_copy(update={"filesystem_protocol": "upstream"})}

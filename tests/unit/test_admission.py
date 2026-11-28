@@ -77,6 +77,10 @@ def test_privileged_needs_runtime(caps: Capabilities) -> None:
 
 def test_volumes_need_shared_storage(caps: Capabilities) -> None:
     mount = {"type": "volume", "source": "data", "target": "/db"}
-    project = _project({"a": {"image": "a", "volumes": [mount]}}, volumes={"data": {}})
+    # Two services sharing the volume keep it trial-owned storage; one alone would get an uploaded
+    # empty directory and need nothing.
+    project = _project(
+        {"a": {"image": "a", "volumes": [mount]}, "b": {"image": "b", "volumes": [mount]}}, volumes={"data": {}}
+    )
     assert not _errors(project, caps)
     assert _errors(project, replace(caps, shared_volume=False))

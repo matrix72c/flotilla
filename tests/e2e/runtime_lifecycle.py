@@ -4,7 +4,7 @@ Requires a deployed share, accepted capability report, credential environment va
 plus a digest-pinned images/probe image. This tests lifecycle, not dataset conversion.
 Creates CPU instances (0.5 CPU / 512Mi each) and only cleans its own launch IDs.
 
-    python -m tests.e2e.runtime_lifecycle --deployment <config> --image <digest> --out <directory>
+    python -m tests.e2e.runtime_lifecycle --config <config> --image <digest> --out <directory>
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from flotilla import Flotilla
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter
@@ -52,7 +52,7 @@ def fixture(image: str, *, single: bool = False, waiting: bool = False) -> Trial
         )
     if single:
         # One service, its own trial volume, and nothing to connect to.
-        web = replace(web, mounts=(Mount(scope="trial", key="data", target="/data", read_only=False),))
+        web = replace(web, mounts=(Mount(key="data", target="/data", read_only=False),))
         return replace(
             plan,
             units={"web": web},
@@ -66,7 +66,7 @@ def fixture(image: str, *, single: bool = False, waiting: bool = False) -> Trial
 
 async def run(args: argparse.Namespace) -> dict[str, Any]:
     args.out.mkdir(parents=True, exist_ok=False)
-    cfg = FlotillaConfig.load(args.deployment)
+    cfg = PlatformConfig.from_toml(args.config)
     # Test-only TTL: force renewal in minutes without modifying the deployment file.
     cfg = cfg.model_copy(update={"reaper": cfg.reaper.model_copy(update={"trial_ttl": 180})})
     clock = SystemClock()
@@ -93,7 +93,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         f"audit-{uuid.uuid4().hex[:16]}",
         replace(audit_settings, grace_s=audit_grace, ttl_s=max(audit_settings.ttl_s, int(audit_grace) + 300)),
     )
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     out: dict[str, Any] = {"started_at": datetime.now(UTC).isoformat(), "trial_ttl": 180, "checks": [], "instances": {}}
     launch: str | None = None
     pending: asyncio.Task[Any] | None = None
@@ -330,7 +330,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--deployment", required=True, help="deployment spec to import, as package.module:attribute")
+    parser.add_argument("--config", required=True, help="platform configuration file (TOML)")
     parser.add_argument("--image", required=True)
     parser.add_argument("--multi-service", action="store_true", help="Test web/app/db networking; requires link")
     parser.add_argument("--out", type=Path, required=True, help="New directory for fixture and incremental report")

@@ -18,7 +18,9 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from flotilla.platform.base import Capabilities, Clock, Platform
 
 if TYPE_CHECKING:
-    from flotilla.config import FlotillaConfig
+    # Modules, not packages: importing this file must not pull the Compose parser in at runtime.
+    from flotilla.compose.plan_task import ImageConfigSource
+    from flotilla.config import PlatformConfig
 
 BUILTIN = "opensandbox"
 _NAME = re.compile(r"[a-z][a-z0-9_-]*")
@@ -60,14 +62,16 @@ class Backend[S: BackendSettings](Protocol):
 
     settings_model: type[BackendSettings]
 
-    def check(self, settings: S, cfg: FlotillaConfig) -> list[str]: ...
+    def check(self, settings: S, cfg: PlatformConfig) -> list[str]: ...
 
-    def capabilities(self, settings: S, cfg: FlotillaConfig, caps: Capabilities) -> Capabilities: ...
+    def capabilities(self, settings: S, cfg: PlatformConfig, caps: Capabilities) -> Capabilities: ...
+
+    def image_configs(self, settings: S, cfg: PlatformConfig) -> ImageConfigSource: ...
 
     def build(
         self,
         settings: S,
-        cfg: FlotillaConfig,
+        cfg: PlatformConfig,
         *,
         clock: Clock,
         credential: str,
