@@ -49,7 +49,7 @@ the layer graph, not module layouts, so deep imports move without notice.
 | Symbol | What it is |
 |---|---|
 | `FlotillaTaskEnvironment` | The environment a harbor trial runs on: resolves its own task and role, opens and releases its own environment, and the per-process fleet |
-| `FlotillaTaskOptions` | Its `--ek` options: `deployment` as `module:attribute` |
+| `FlotillaTaskOptions` | Its `--ek` options: `config` as a TOML path |
 | `FlotillaEnvironment` | A borrowed view over one live handle: exec, file transfer, service stops |
 | `shutdown` | Close every fleet this process opened; harbor's CLI may rely on exit instead |
 

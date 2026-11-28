@@ -148,7 +148,7 @@ def test_client_configuration_snapshot_cannot_be_mutated_via_public_accessor() -
     from flotilla.testing.config import config
 
     original = config(runtime_params={"TOKEN": "original"})
-    fleet = Flotilla(deployment=original)
+    fleet = Flotilla(config=original)
     original.runtime_params["TOKEN"] = "changed"
     snapshot = fleet.config
     snapshot.runtime_params["TOKEN"] = "also-changed"

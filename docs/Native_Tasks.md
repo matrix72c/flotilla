@@ -80,52 +80,47 @@ training configuration.
 ## Running one
 
 ```python
-from flotilla import Flotilla
-from flotilla.native import NativeAttempt
-
 from myproject.deployment import PLATFORM
 
-dataset = PLATFORM.resolve_datasets()["example"]
+from flotilla import Deployment, Flotilla
 
-async with Flotilla(deployment=PLATFORM) as fleet:
+deployment = Deployment(PLATFORM)                  # once per process
+dataset = deployment.datasets()["example"]
+
+async with Flotilla(config=PLATFORM) as fleet:     # one fleet per process
     for key in dataset.tasks():
-        async with await NativeAttempt.create(fleet, dataset.source(key)) as attempt:
-            environment = await attempt.open("main")
-            # Run the agent through the existing environment/service API.
-            # Verification stages hidden tests and explicit role handoffs.
-            result = await attempt.verify()
+        plan = deployment.plan(dataset.source(key))   # local and synchronous
+        async with fleet.environment(plan) as env:
+            ...  # run the agent, then grade in the environment the task declares
 ```
-
-`verify` is the whole grading phase in one call: it declares the agent done (releasing main when
-grading uses a separate verifier), stages hidden tests and handoffs, opens the verification
-environment, and runs the grading command. A training loop that needs something between those
-steps -- a teardown hook, a pause -- runs `end_agent_phase`, `stage_verification` and
-`open_verification_role` itself, in that order, subject to the same once-only gates.
 
 `dataset.tasks()` lists the keys below the root in a stable order; `dataset.source(key)` names one on
 both sides. Which keys to run, and how often, is your selection: duplicates stay duplicate attempts.
+Grading -- `bash /tests/test.sh` in the agent or verifier environment, and the reward it writes -- is
+driven by your runner or by the [harbor adapter](../src/flotilla/integrations/harbor.py); flotilla
+opens the environments and transfers the files.
 
 ## Checking a dataset before spending GPU time
 
-Resolving a task is pure and synchronous, so a whole dataset can be checked first:
+Planning a task is pure and synchronous, so a whole dataset can be checked first:
 
 ```python
 for key in dataset.tasks():
-    task = NativeAttempt.resolve(fleet, dataset.source(key))   # raises on a task that cannot run
+    plan = deployment.plan(dataset.source(key))   # raises on a task that cannot run
 ```
 
-`deployment.plan(source)` returns the same trial for a single-role task without the grading contract.
-Both read image configs through a digest cache, so checking a dataset also warms it: a digest
-names one config forever, and a second task naming the same image costs a dict lookup.
+Both `deployment.plan` and `flotilla inspect` read image configs through a digest cache, so checking
+a dataset also warms it: a digest names one config forever, and a second task naming the same image
+costs a dict lookup.
 
 `flotilla inspect` is the same check as a command, for a shell script or a submit hook that has no
 client yet:
 
 ```sh
-flotilla inspect example --deployment myproject.deployment:PLATFORM
+flotilla inspect example --config /srv/platform.toml
 ```
 
-With no argument it checks every dataset the spec declares; a local path checks a dataset that is not
+With no argument it checks every dataset the config declares; a local path checks a dataset that is not
 declared yet, planned with no platform key so its storage rules go unchecked. A nonzero exit means at
 least one task would not open, and `--out report.json` records each one with the fields that were
 refused. Making that a gate — refusing to submit a job whose dataset does not fully resolve — belongs

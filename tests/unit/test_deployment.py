@@ -12,11 +12,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from flotilla import Flotilla, OpenOptions
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.deployment import Deployment, RuntimeLayers, memory_gib
 from flotilla.models.plan import ExecContext, TaskSource, TrialPlan, Unit
 from flotilla.platform.base import Resources
-from flotilla.testing.config import importable
+from flotilla.testing.config import toml_file
 from flotilla.testing.planning import FakeConfigs
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
@@ -53,7 +53,7 @@ def build_dataset(base: Path, *, services: int = 1, cpu: str = "1", shared: bool
     return base / "dataset"
 
 
-def write_deployment(dataset: Path, *, runtime: bool = False, datasets: Mapping[str, Path] = {}) -> str:
+def write_deployment(dataset: Path, *, runtime: bool = False, datasets: Mapping[str, Path] = {}) -> Path:
     """A spec a consumer constructed, published where `Deployment.load` can import it."""
     bindings = {"rel": dataset, **datasets}
     spec: dict[str, Any] = {
@@ -74,7 +74,7 @@ def write_deployment(dataset: Path, *, runtime: bool = False, datasets: Mapping[
             "input": "runtimes",
             "layers": {"node": {"platform_root": "node/n1"}, "lagent": {"platform_root": "lagent/l1"}},
         }
-    return importable(FlotillaConfig.from_mapping(spec))
+    return toml_file(PlatformConfig.from_mapping(spec), dataset.parent / "platform.toml")
 
 
 @pytest.fixture(autouse=True)
@@ -84,40 +84,40 @@ def offline_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def patched(self: Flotilla, *args: Any, **kwargs: Any) -> None:
         original(self, *args, **kwargs)
-        self.image_configs = FakeConfigs()  # type: ignore[assignment]
+        self.image_configs = FakeConfigs()
 
     monkeypatch.setattr(Flotilla, "__init__", patched)
     monkeypatch.setattr(Deployment, "image_configs", property(lambda self: FakeConfigs()))
 
 
 @pytest.fixture
-def published(tmp_path: Path) -> tuple[str, Path]:
+def published(tmp_path: Path) -> tuple[Path, Path]:
     dataset = build_dataset(tmp_path / "data")
     return write_deployment(dataset, runtime=True), dataset
 
 
 def test_credentials_bind_only_the_platform_variable(
-    tmp_path: Path, published: tuple[str, Path], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, published: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path, _ = published
     monkeypatch.delenv("TEST_CREDENTIAL", raising=False)
     monkeypatch.delenv("CONSUMER_KEY", raising=False)
     secrets = tmp_path / "private.env"
     secrets.write_text("TEST_CREDENTIAL=ak:sk\nCONSUMER_KEY=other\n")
-    Deployment.load(path, credentials=secrets)
+    Deployment.from_toml(path, credentials=secrets)
     assert os.environ["TEST_CREDENTIAL"] == "ak:sk"
     assert "CONSUMER_KEY" not in os.environ
     monkeypatch.setenv("TEST_CREDENTIAL", "different")
     with pytest.raises(ValueError, match="conflicts"):
-        Deployment.load(path, credentials=secrets)
+        Deployment.from_toml(path, credentials=secrets)
     secrets.write_text("CONSUMER_KEY=other\n")
     monkeypatch.delenv("TEST_CREDENTIAL")
     with pytest.raises(ValueError, match="does not set TEST_CREDENTIAL"):
-        Deployment.load(path, credentials=secrets)
+        Deployment.from_toml(path, credentials=secrets)
 
 
-def test_budgets_and_limits(published: tuple[str, Path]) -> None:
-    deployment = Deployment.load(published[0])
+def test_budgets_and_limits(published: tuple[Path, Path]) -> None:
+    deployment = Deployment.from_toml(published[0])
     config = deployment.config
     t = config.timeouts
     phase_sum = t.create + t.address + t.wire + t.hosts + t.prepare + t.start_max
@@ -130,10 +130,10 @@ def test_budgets_and_limits(published: tuple[str, Path]) -> None:
 
 
 @pytest.mark.parametrize("startup_timeout_s", [100.0, 100_000.0])
-def test_setup_budget_is_capped_by_the_startup_timeout(published: tuple[str, Path], startup_timeout_s: float) -> None:
+def test_setup_budget_is_capped_by_the_startup_timeout(published: tuple[Path, Path], startup_timeout_s: float) -> None:
     """The phase timeouts sum to the documented worst case, but one open is bounded by the
     runtime's startup timeout; the phase sum only wins when it is the smaller of the two."""
-    deployment = Deployment.load(published[0])
+    deployment = Deployment.from_toml(published[0])
     config = deployment.config
     t = config.timeouts
     phase_sum = t.create + t.address + t.wire + t.hosts + t.prepare + t.start_max
@@ -143,8 +143,8 @@ def test_setup_budget_is_capped_by_the_startup_timeout(published: tuple[str, Pat
     assert bounded.setup_budget() == min(phase_sum, startup_timeout_s)
 
 
-def test_declared_datasets_are_reachable_by_name(published: tuple[str, Path]) -> None:
-    deployment = Deployment.load(published[0])
+def test_declared_datasets_are_reachable_by_name(published: tuple[Path, Path]) -> None:
+    deployment = Deployment.from_toml(published[0])
     datasets = deployment.datasets()
     assert sorted(datasets) == ["rel"]
     assert datasets["rel"].tasks() == ["ds/task-a"]
@@ -156,8 +156,8 @@ def test_memory_units(value: str, expected: float) -> None:
     assert memory_gib(value) == expected
 
 
-def test_runtime_layers_and_mounts(published: tuple[str, Path]) -> None:
-    deployment = Deployment.load(published[0])
+def test_runtime_layers_and_mounts(published: tuple[Path, Path]) -> None:
+    deployment = Deployment.from_toml(published[0])
     layers = deployment.runtime_layers()
     assert layers.root == "runtimes"
     assert layers.root_identity == deployment.storage_identity("runtimes") != deployment.storage_identity()
@@ -182,7 +182,7 @@ def test_runtime_layers_and_mounts(published: tuple[str, Path]) -> None:
 
 @pytest.mark.asyncio
 async def test_management_anchor_claims_no_task_capabilities_and_leaves_no_launch(
-    published: tuple[str, Path],
+    published: tuple[Path, Path],
     platform: FakePlatform,
     clock: ManualClock,
     tree: SharedTree,
@@ -190,9 +190,9 @@ async def test_management_anchor_claims_no_task_capabilities_and_leaves_no_launc
 ) -> None:
     """Share publication reaches shared storage through this, and must not look like a launch to gc."""
     monkeypatch.setattr("flotilla.platform.clock.SystemClock", lambda: clock)
-    monkeypatch.setattr(FlotillaConfig, "build_platform", lambda *_, **caps: platform)
+    monkeypatch.setattr(PlatformConfig, "build_platform", lambda *_, **caps: platform)
     monkeypatch.setattr(platform, "aclose", AsyncMock(), raising=False)
-    deployment = Deployment.load(published[0])
+    deployment = Deployment.from_toml(published[0])
     caps = deployment.config.management_capabilities()
     assert not (caps.link or caps.shared_volume or caps.privileged_runtime)
 
@@ -210,7 +210,7 @@ async def test_management_anchor_claims_no_task_capabilities_and_leaves_no_launc
 def test_runtime_layers_require_a_section(tmp_path: Path) -> None:
     path = write_deployment(build_dataset(tmp_path / "data"))
     with pytest.raises(ValueError, match="no \\[agent_runtime\\]"):
-        Deployment.load(path).runtime_layers()
+        Deployment.from_toml(path).runtime_layers()
 
 
 def _recording_open(opened: list[str]) -> Any:
@@ -233,7 +233,7 @@ async def _clean_close(self: Any, timeout: float | None = None) -> Any:
 
 @pytest.mark.asyncio
 async def test_validate_reports_tasks_and_never_opens_the_verifier(
-    published: tuple[str, Path], monkeypatch: pytest.MonkeyPatch
+    published: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     opened: list[str] = []
     monkeypatch.setattr(Flotilla, "open", _recording_open(opened))
@@ -245,7 +245,7 @@ async def test_validate_reports_tasks_and_never_opens_the_verifier(
         return OpenOptions()
 
     path, dataset = published
-    deployment = Deployment.load(path)
+    deployment = Deployment.from_toml(path)
     good = deployment.datasets()["rel"].source("ds/task-a")
     broken = TaskSource(local=dataset / "ds" / "absent", key="datasets/rel/ds/absent")
     results = await deployment.validate([good, broken, good], sandboxes=True, options=options)
@@ -265,7 +265,7 @@ async def test_validate_starts_main_when_it_is_also_the_verifier(
     monkeypatch.setattr(Flotilla, "open", _recording_open(opened))
     monkeypatch.setattr(Flotilla, "close", _clean_close)
     path = write_deployment(build_dataset(tmp_path / "data", shared=True))
-    deployment = Deployment.load(path)
+    deployment = Deployment.from_toml(path)
     (result,) = await deployment.validate([deployment.datasets()["rel"].source("ds/task-a")], sandboxes=True)
     assert result.passed and opened == ["task-a"]
 
@@ -279,7 +279,7 @@ def test_dataset_peak_keeps_duplicates_and_is_local(tmp_path: Path, monkeypatch:
         pytest.fail("capacity inspection must not open environments")
 
     monkeypatch.setattr(Flotilla, "open", forbidden)
-    deployment = Deployment.load(path)
+    deployment = Deployment.from_toml(path)
     declared = deployment.datasets()
     sources = [declared["rel"].source("ds/task-a")] * 2 + [declared["hot"].source("ds/task-a")]
     peak = deployment.dataset_peak(sources)

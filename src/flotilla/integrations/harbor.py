@@ -40,7 +40,7 @@ from flotilla import Flotilla
 from flotilla._io import owned_io
 from flotilla.compose.harbor_source import task_environments
 from flotilla.compose.task import HarborTask
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.models.plan import TaskSource, TrialPlan
 from flotilla.runtime.environment import Environment, Service
 from flotilla.runtime.types import OpenOptions
@@ -72,7 +72,7 @@ class FlotillaEnvironment(BaseEnvironment):  # type: ignore[misc]
         enable_environment_dir_upload: bool = True,
         auto_mounts: list[ServiceVolumeConfig] | None = None,
         auto_mounting: bool = False,
-        cfg: FlotillaConfig,
+        cfg: PlatformConfig,
     ) -> None:
         if any(
             value is not None
@@ -135,7 +135,7 @@ class FlotillaEnvironment(BaseEnvironment):  # type: ignore[misc]
         cls,
         handle: Environment,
         *,
-        cfg: FlotillaConfig,
+        cfg: PlatformConfig,
         environment_dir: Path,
         environment_name: str,
         session_id: str,
@@ -399,12 +399,12 @@ _exit_registered = False
 class FlotillaTaskOptions(EnvironmentOptions):  # type: ignore[misc]
     """User-facing `--ek` options of the owning task environment.
 
-    `deployment` names the Flotilla deployment the way everything else in flotilla does, as
-    `package.module:attribute`. Credentials live in that module's spec; they never pass
-    through environment kwargs.
+    `config` is the platform's TOML file path, the same file every other process loads it from.
+    Credentials live in that file's environment variables; they never pass through environment
+    kwargs.
     """
 
-    deployment: str = Field(min_length=1)
+    config: str = Field(min_length=1)
 
 
 async def shutdown() -> None:
@@ -413,15 +413,15 @@ async def shutdown() -> None:
     Harbor's CLI can rely on interpreter exit; a process embedding harbor calls this to
     release the fleet's platform resources deterministically.
     """
-    for target, fleet in list(_fleets.items()):
+    for path, fleet in list(_fleets.items()):
         try:
             report = await fleet.close()
         except Exception:
-            _module_logger.exception("closing the fleet for %s failed", target)
+            _module_logger.exception("closing the fleet for %s failed", path)
         else:
             if not report.clean:
-                _module_logger.warning("fleet %s left debris: %s", target, report)
-        _fleets.pop(target, None)
+                _module_logger.warning("fleet %s left debris: %s", path, report)
+        _fleets.pop(path, None)
 
 
 def _shutdown_at_exit() -> None:
@@ -435,29 +435,29 @@ def _shutdown_at_exit() -> None:
         _module_logger.warning("flotilla fleets were still open at interpreter exit")
 
 
-def _config_for(target: str) -> FlotillaConfig:
-    """Load a deployment by its `module:attribute` name; each instance resolves its own copy."""
-    return FlotillaConfig.load(target)
+def _config_for(path: str) -> PlatformConfig:
+    """Load a platform by its TOML file path; each instance resolves its own copy."""
+    return PlatformConfig.from_toml(path)
 
 
-def _fleet_for(target: str) -> Flotilla:
-    """One fleet per deployment for the whole process, started by the first instance that opens."""
+def _fleet_for(path: str) -> Flotilla:
+    """One fleet per platform for the whole process, started by the first instance that opens."""
     global _exit_registered
-    fleet = _fleets.get(target)
+    fleet = _fleets.get(path)
     if fleet is None:
-        fleet = Flotilla(deployment=_config_for(target))
-        _fleets[target] = fleet
+        fleet = Flotilla(config=_config_for(path))
+        _fleets[path] = fleet
         if not _exit_registered:
             atexit.register(_shutdown_at_exit)
             _exit_registered = True
     return fleet
 
 
-def _task_source(cfg: FlotillaConfig, task_root: Path) -> TaskSource:
+def _task_source(cfg: PlatformConfig, task_root: Path) -> TaskSource:
     """Match the directory Harbor resolved a task from against the declared datasets.
 
     Harbor hands the environment a local directory; a plan needs the dataset-relative key
-    the platform stages from, which only the deployment's declared mapping supplies.
+    the platform stages from, which only the platform config's declared mapping supplies.
     """
     root = task_root.resolve()
     for dataset in cfg.resolve_datasets().values():
@@ -470,7 +470,7 @@ def _task_source(cfg: FlotillaConfig, task_root: Path) -> TaskSource:
             continue
         return dataset.source(relative.as_posix())
     raise ValueError(
-        f"task directory {task_root} is under no dataset the deployment declares: flotilla grades "
+        f"task directory {task_root} is under no dataset the platform config declares: flotilla grades "
         "published datasets only. Run harbor with --path on a checkout of a declared dataset; "
         "hub and git tasks are copied out of one."
     )
@@ -511,17 +511,16 @@ class FlotillaTaskEnvironment(FlotillaEnvironment):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # The view requires a resolved config; this environment owns loading it from its options.
-        if "deployment" not in kwargs:
+        if "config" not in kwargs:
             raise ValueError(
-                "the deployment option is required: --ek deployment=<module:attribute> naming "
-                "the Flotilla deployment this trial runs on"
+                "the config option is required: --ek config=<path> naming the platform TOML file this trial runs on"
             )
-        deployment = str(kwargs.pop("deployment"))
+        config = str(kwargs.pop("config"))
         # The view's signature is closed: validate the keys it will not bind here, so a mistyped
         # --ek option fails as an unknown option instead of a TypeError. Keep `_VIEW_PARAMETERS`
         # in step with the signature of `FlotillaEnvironment.__init__` above.
         unknown = {key: value for key, value in kwargs.items() if key not in _VIEW_PARAMETERS}
-        model_input: dict[str, Any] = {"deployment": deployment, **unknown}
+        model_input: dict[str, Any] = {"config": config, **unknown}
         if "auto_mounting" in kwargs:
             model_input.setdefault("auto_mounting", kwargs["auto_mounting"])
         # Setting `options` first makes the base keep this instance instead of re-parsing.
@@ -533,7 +532,7 @@ class FlotillaTaskEnvironment(FlotillaEnvironment):
         self._fold_cpus, self._fold_memory_mb = self._split_resource_overrides(kwargs)
         self._declared_policy = kwargs.get("network_policy")
         self._verifier_instance = False
-        super().__init__(*args, cfg=_config_for(deployment), **kwargs)
+        super().__init__(*args, cfg=_config_for(config), **kwargs)
         self._verifier_instance = _VERIFIER_SESSION_INFIX in self.session_id
 
     @staticmethod
@@ -555,8 +554,8 @@ class FlotillaTaskEnvironment(FlotillaEnvironment):
         super().preflight(kwargs)
         options = cls.parse_options(kwargs)
         if options is not None:
-            # Fail a bad deployment name or an unusable dataset declaration before queueing.
-            _config_for(options.deployment).resolve_datasets()
+            # Fail a bad platform file or an unusable dataset declaration before queueing.
+            _config_for(options.config).resolve_datasets()
 
     def _open_options(self, plan: TrialPlan) -> OpenOptions:
         override: dict[str, str] = {}
@@ -573,7 +572,7 @@ class FlotillaTaskEnvironment(FlotillaEnvironment):
         self._check_resources()
         if force_build:
             raise ValueError("force_build is unsupported: images come from the platform workspace compiler")
-        fleet = _fleet_for(self.options.deployment)
+        fleet = _fleet_for(self.options.config)
         source = _task_source(fleet.config, self.environment_dir.parent)
         plan = _role_environment(fleet, source, self.environment_dir.parent, verifier=self._verifier_instance)
         self._environment = await fleet.open(plan, self._open_options(plan))

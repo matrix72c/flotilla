@@ -10,7 +10,7 @@ import pytest
 
 from flotilla.compose.normalize import normalize
 from flotilla.compose.task import load_task
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core.admission import admission_errors
 from flotilla.platform.base import Capabilities, TmpfsMount
 from flotilla.platform.opensandbox.filesystem import INTERNAL_LIMITS
@@ -69,7 +69,7 @@ def test_shm_size_admission_shares_the_tmpfs_memory_budget(caps: Capabilities) -
 def test_only_the_internal_dialect_can_express_shm_size() -> None:
     data = config_data()
     data["opensandbox"]["filesystem_protocol"] = "sandbox-system-v1"
-    cfg = FlotillaConfig.from_mapping(data)
+    cfg = PlatformConfig.from_mapping(data)
     assert cfg.platform_capabilities().shm_size
     upstream = cfg.model_copy(
         update={"opensandbox": cfg.opensandbox_settings().model_copy(update={"filesystem_protocol": "upstream"})}

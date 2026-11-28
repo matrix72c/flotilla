@@ -18,7 +18,7 @@ from pathlib import Path
 from flotilla.compose.harbor_source import task_environments
 from flotilla.compose.plan_task import ImageConfigSource, PlanError
 from flotilla.compose.task import TaskError, find_tasks
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core.admission import admission_errors
 from flotilla.dataset import Dataset, DatasetError
 from flotilla.models.plan import TaskSource
@@ -51,7 +51,7 @@ class TaskReport:
         return data
 
 
-def inspect_source(cfg: FlotillaConfig, source: TaskSource, configs: ImageConfigSource) -> TaskReport:
+def inspect_source(cfg: PlatformConfig, source: TaskSource, configs: ImageConfigSource) -> TaskReport:
     """Plan one task against this deployment. Never raises: a bad task is a report, not an exception."""
     key = source.key or str(source.local)
     caps = cfg.platform_capabilities()
@@ -91,7 +91,7 @@ def inspect_source(cfg: FlotillaConfig, source: TaskSource, configs: ImageConfig
     return report if rejected else TaskReport(task=key, planned=True, services=services, warnings=tuple(warnings))
 
 
-def sources_of(cfg: FlotillaConfig, targets: list[str]) -> list[TaskSource]:
+def sources_of(cfg: PlatformConfig, targets: list[str]) -> list[TaskSource]:
     """What to inspect: a declared dataset by name, or task directories under local paths.
 
     A dataset name is the form that matters, because that is what a run is given and it carries the

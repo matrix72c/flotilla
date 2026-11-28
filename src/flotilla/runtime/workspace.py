@@ -16,7 +16,7 @@ from flotilla.models.paths import relative_path
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
 
-    from flotilla.config import FlotillaConfig
+    from flotilla.config import PlatformConfig
     from flotilla.runtime.client import Flotilla
 
 
@@ -55,7 +55,7 @@ class _Owned:
 class WorkspaceStore:
     """Runs on the manager loop; the launch lease owns abandoned directories too."""
 
-    def __init__(self, anchor: Anchor, config: FlotillaConfig) -> None:
+    def __init__(self, anchor: Anchor, config: PlatformConfig) -> None:
         self.anchor, self.config = anchor, config
         self.records: dict[str, _Owned] = {}
         self.jobs: set[asyncio.Task[Any]] = set()

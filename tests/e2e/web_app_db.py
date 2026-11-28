@@ -6,7 +6,7 @@ reaper and confirms all instances are deleted. Requires a deployment config and 
 
     mkdir -p artifacts/e2e
     uv run python -m tests.e2e.web_app_db \\
-        --deployment deployments/local/deployment.toml \\
+        --config deployments/local/platform.toml \\
         --image '<registry>/flotilla:probe@sha256:<digest>' \\
         --out artifacts/e2e/report.json
 
@@ -35,7 +35,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter
@@ -216,7 +216,7 @@ CHECKS: tuple[Callable[[Checks], Awaitable[Result]], ...] = (
 
 
 async def run(args: argparse.Namespace) -> tuple[dict[str, object], list[Result]]:
-    cfg = FlotillaConfig.load(args.deployment)
+    cfg = PlatformConfig.from_toml(args.config)
     clock = SystemClock()
     platform = build(
         endpoint=cfg.opensandbox_settings().endpoint,
@@ -296,7 +296,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         prog="python -m tests.e2e.web_app_db", description="Run a web + app + db trial on one deployment"
     )
-    parser.add_argument("--deployment", required=True, help="deployment spec to import, as package.module:attribute")
+    parser.add_argument("--config", required=True, help="platform configuration file (TOML)")
     parser.add_argument("--image", required=True, help="image shared by all three units (repo@sha256:...)")
     parser.add_argument("--out", type=Path, help="write results as JSON")
     args = parser.parse_args()

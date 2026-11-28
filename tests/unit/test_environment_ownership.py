@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from flotilla import CleanupError, Flotilla
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.platform.base import ErrorCategory, ExecResult, FlotillaError, ProcessSpec
 from flotilla.runtime.manager import Manager
@@ -22,10 +22,10 @@ from flotilla.testing.runtime import task
 
 @pytest.mark.asyncio
 async def test_release_confirms_deletion_without_waiting_for_other_environments(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         first = await open_fixture(fleet, RunRequest(task(), "first"))
         second = await open_fixture(fleet, RunRequest(task(), "second"))
         first_iid = (await first.info()).services[0].instance_id
@@ -41,10 +41,10 @@ async def test_release_confirms_deletion_without_waiting_for_other_environments(
 
 @pytest.mark.asyncio
 async def test_release_timeout_retains_cleanup_and_repeated_wait_succeeds(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "slow-delete"))
         platform.set_latency("delete", 0.1)
         with pytest.raises(CleanupError) as error:
@@ -57,13 +57,13 @@ async def test_release_timeout_retains_cleanup_and_repeated_wait_succeeds(
 
 @pytest.mark.asyncio
 async def test_failed_deletion_is_reported_and_retried(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cfg, platform, _ = deployment
     original = platform.delete
     fail = True
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "retry-delete"))
         iid = (await env.info()).services[0].instance_id
 
@@ -90,7 +90,7 @@ async def test_failed_deletion_is_reported_and_retried(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recovered", [False, True])
 async def test_close_retries_owned_directory_cleanup_without_hiding_persistent_failure(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree], recovered: bool
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], recovered: bool
 ) -> None:
     cfg, platform, tree = deployment
     execute = platform.exec_handler
@@ -105,7 +105,7 @@ async def test_close_retries_owned_directory_cleanup_without_hiding_persistent_f
                 return ExecResult(1, b"", b".nfs: Device or resource busy")
         return execute(iid, proc)
 
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     try:
         await fleet.start()
         env = await open_fixture(fleet, RunRequest(task(), "busy-directory"))
@@ -141,10 +141,10 @@ async def test_close_retries_owned_directory_cleanup_without_hiding_persistent_f
 
 @pytest.mark.asyncio
 async def test_cancelled_release_waiter_does_not_cancel_deletion(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "cancel-delete"))
         platform.set_latency("delete", 0.05)
         waiter = asyncio.create_task(env.release())
@@ -158,12 +158,12 @@ async def test_cancelled_release_waiter_does_not_cancel_deletion(
 
 @pytest.mark.asyncio
 async def test_terminate_one_service_leaves_sidecar_available(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     plan = task()
     plan = replace(plan, units={**plan.units, "sidecar": plan.units["main"]})
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(plan, "terminate"))
         main_iid = (await env.info()).services[0].instance_id
         await asyncio.gather(env.agent.terminate(), env.agent.terminate())
@@ -177,11 +177,11 @@ async def test_terminate_one_service_leaves_sidecar_available(
 
 @pytest.mark.asyncio
 async def test_runtime_resource_override_reuses_the_same_plan(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     artifact = task()
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         for cpu, memory in (("2", "4Gi"), ("4", "8Gi")):
             options = OpenOptions(request_id=f"resources-{cpu}", resources={"main": {"cpu": cpu, "memory": memory}})
             env = await fleet.open(artifact, options)

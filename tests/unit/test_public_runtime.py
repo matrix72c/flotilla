@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from flotilla import AdmissionTimeout, Flotilla
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.platform.base import ErrorCategory, ExecResult, FlotillaError, ProcessSpec
 from flotilla.platform.clock import SystemClock
@@ -24,10 +24,10 @@ from flotilla.testing.runtime import task
 
 @pytest.mark.asyncio
 async def test_public_lifecycle_and_exec_environment(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         async with environment(fleet, RunRequest(task(), "sample", exec_env={"main": {"LITERAL": "$(no)"}})) as env:
             assert (await env.info()).request_id == "sample"
             result = await env.agent.exec(["echo", "hello"], env={"TOKEN": "literal"})
@@ -47,10 +47,10 @@ async def test_public_lifecycle_and_exec_environment(
 
 @pytest.mark.asyncio
 async def test_timeout_runs_while_callers_loop_is_blocked(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, _, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "short", timeout=0.15))
         time.sleep(0.3)  # deliberately model a colocated training step blocking the caller's loop
         with pytest.raises(FlotillaError):
@@ -59,9 +59,9 @@ async def test_timeout_runs_while_callers_loop_is_blocked(
 
 
 @pytest.mark.asyncio
-async def test_cancel_open_reclaims_late_creation(deployment: tuple[FlotillaConfig, FakePlatform, SharedTree]) -> None:
+async def test_cancel_open_reclaims_late_creation(deployment: tuple[PlatformConfig, FakePlatform, SharedTree]) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         platform.set_latency("create", 0.1, phase="after")
         pending = asyncio.create_task(open_fixture(fleet, RunRequest(task(), "cancel")))
         await asyncio.sleep(0.02)
@@ -74,14 +74,14 @@ async def test_cancel_open_reclaims_late_creation(deployment: tuple[FlotillaConf
 
 @pytest.mark.asyncio
 async def test_lost_create_response_is_adopted_within_the_create_stage(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     # The platform creates the sandbox but its response never arrives in time. The request deadline, not the whole
     # create stage, decides when to look the sandbox up by labels and adopt it.
     cfg, platform, _ = deployment
     timeouts = cfg.timeouts.model_copy(update={"create_request": 0.1, "create": 3.0})
     cfg = cfg.model_copy(update={"timeouts": timeouts})
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         platform.set_latency("create", 30.0, phase="after")
         began = time.monotonic()
         async with environment(fleet, RunRequest(task(), "lost-response", timeout=5)) as env:
@@ -91,10 +91,10 @@ async def test_lost_create_response_is_adopted_within_the_create_stage(
 
 
 @pytest.mark.asyncio
-async def test_queue_deadline_and_instance_budget(deployment: tuple[FlotillaConfig, FakePlatform, SharedTree]) -> None:
+async def test_queue_deadline_and_instance_budget(deployment: tuple[PlatformConfig, FakePlatform, SharedTree]) -> None:
     cfg, _, _ = deployment
     cfg = cfg.model_copy(update={"limits": cfg.limits.model_copy(update={"instance_budget": 3})})
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         first = await open_fixture(fleet, RunRequest(task(), "first"))
         with pytest.raises(AdmissionTimeout, match=r"active=1/\d+, reserved=3\+2/3"):
             await open_fixture(fleet, RunRequest(task(), "queued", timeout=0.05))
@@ -105,13 +105,13 @@ async def test_queue_deadline_and_instance_budget(deployment: tuple[FlotillaConf
 
 @pytest.mark.asyncio
 async def test_cleanup_failure_preserves_budget_and_reports_instances(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     from flotilla.runtime.types import CleanupError
 
     cfg, platform, _ = deployment
     cfg = cfg.model_copy(update={"limits": cfg.limits.model_copy(update={"instance_budget": 3})})
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     original_delete = platform.delete
     left = ""
     with pytest.raises(CleanupError) as failed:
@@ -141,7 +141,7 @@ async def test_cleanup_failure_preserves_budget_and_reports_instances(
 
 @pytest.mark.asyncio
 async def test_directory_cleanup_failure_is_not_success(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     from flotilla.runtime.types import CleanupError
 
@@ -153,7 +153,7 @@ async def test_directory_cleanup_failure_is_not_success(
             return ExecResult(1, b"", b"permission denied")
         return original_exec(iid, proc)
 
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     with pytest.raises(CleanupError) as failed:
         async with fleet:
             env = await open_fixture(fleet, RunRequest(task(), "dir-failure"))
@@ -170,7 +170,7 @@ async def test_directory_cleanup_failure_is_not_success(
 
 @pytest.mark.asyncio
 async def test_cancel_during_ready_delivery_does_not_orphan(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cfg, _, _ = deployment
@@ -186,7 +186,7 @@ async def test_cancel_during_ready_delivery_does_not_orphan(
         return info
 
     monkeypatch.setattr(Manager, "open", delayed)
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         pending = asyncio.create_task(open_fixture(fleet, RunRequest(task(), "ready-cancel")))
         assert await asyncio.to_thread(ready.wait, 3)
         pending.cancel()
@@ -197,11 +197,11 @@ async def test_cancel_during_ready_delivery_does_not_orphan(
 
 @pytest.mark.asyncio
 async def test_close_during_anchor_creation_reconciles_unknown_instance(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     platform.set_latency("create", 0.2, phase="after")
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     opening = asyncio.create_task(fleet.start())
     await asyncio.sleep(0.04)
     report = await fleet.close(2)
@@ -212,11 +212,11 @@ async def test_close_during_anchor_creation_reconciles_unknown_instance(
 
 @pytest.mark.asyncio
 async def test_failed_share_verification_reclaims_anchor(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     cfg = cfg.model_copy(update={"share": cfg.share.model_copy(update={"release_sha256": "f" * 64})})
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     with pytest.raises(FlotillaError):
         await fleet.start()
     assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
@@ -225,11 +225,11 @@ async def test_failed_share_verification_reclaims_anchor(
 
 @pytest.mark.asyncio
 async def test_cancelling_one_start_waiter_does_not_cancel_shared_start(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     platform.set_latency("create", 0.1, phase="after")
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     first = asyncio.create_task(fleet.start())
     second = asyncio.create_task(fleet.start())
     await asyncio.sleep(0.02)
@@ -242,7 +242,7 @@ async def test_cancelling_one_start_waiter_does_not_cancel_shared_start(
 
 @pytest.mark.asyncio
 async def test_explicit_development_acceptance_allows_operations_and_records_gaps(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     """A waived isolation property is reported as waived, never as one this run verified."""
     cfg, _platform, _ = deployment
@@ -258,7 +258,7 @@ async def test_explicit_development_acceptance_allows_operations_and_records_gap
         networks={"default": Network(internal=False, members=frozenset({"main"}), names={})},
         external_units=frozenset({"main"}),
     )
-    async with Flotilla(deployment=cfg) as fleet, environment(fleet, RunRequest(connected, "development")) as env:
+    async with Flotilla(config=cfg) as fleet, environment(fleet, RunRequest(connected, "development")) as env:
         info = await env.info()
         assert set(info.accepted_security_gaps) == gaps
         assert (await env.agent.exec(["true"])).exit_code == 0
@@ -268,7 +268,7 @@ async def test_explicit_development_acceptance_allows_operations_and_records_gap
 @pytest.mark.asyncio
 @pytest.mark.parametrize("known,confirmed", [(True, True), (False, False), (True, False)])
 async def test_cancel_confirms_exact_command_or_releases_environment(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
     known: bool,
     confirmed: bool,
@@ -298,7 +298,7 @@ async def test_cancel_confirms_exact_command_or_releases_environment(
     monkeypatch.setattr(platform, "exec", execute)
     if not confirmed:
         monkeypatch.setattr(platform, "interrupt", broken_interrupt)
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "cancel"))
         call = asyncio.create_task(env.agent.exec(["hang"]))
         assert await asyncio.to_thread(started.wait, 2)
@@ -320,7 +320,7 @@ async def test_cancel_confirms_exact_command_or_releases_environment(
 
 @pytest.mark.asyncio
 async def test_command_local_deadline_is_confirmed_timeout(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from flotilla.platform.base import ExecAttempt, InstanceHandle
@@ -338,7 +338,7 @@ async def test_command_local_deadline_is_confirmed_timeout(
         raise AssertionError("unreachable")
 
     monkeypatch.setattr(platform, "exec", execute)
-    async with Flotilla(deployment=cfg) as fleet, environment(fleet, RunRequest(task(), "deadline")) as env:
+    async with Flotilla(config=cfg) as fleet, environment(fleet, RunRequest(task(), "deadline")) as env:
         result = await env.agent.exec(["hang"], timeout=0.05)
         assert result.timed_out
         await env.check()
@@ -346,7 +346,7 @@ async def test_command_local_deadline_is_confirmed_timeout(
 
 @pytest.mark.asyncio
 async def test_events_correlate_queue_execution_and_cleanup_without_command_secrets(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     from flotilla import RuntimeEvent
 
@@ -358,7 +358,7 @@ async def test_events_correlate_queue_execution_and_cleanup_without_command_secr
         if event.kind == "operation_finished":
             raise RuntimeError("consumer failure must not break cleanup")
 
-    async with Flotilla(deployment=cfg, on_event=consume) as fleet:
+    async with Flotilla(config=cfg, on_event=consume) as fleet:
         async with environment(fleet, RunRequest(task(), "event-test")) as env:
             await env.agent.exec(["secret-command"], env={"SECRET": "private-value"})
         assert (await fleet.drain(2)).clean
@@ -370,7 +370,7 @@ async def test_events_correlate_queue_execution_and_cleanup_without_command_secr
 
 @pytest.mark.asyncio
 async def test_expiry_before_post_is_infrastructure_not_command_timeout(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from flotilla.platform.base import ExecAttempt, InstanceHandle
@@ -385,7 +385,7 @@ async def test_expiry_before_post_is_infrastructure_not_command_timeout(
         return await original(handle, proc, attempt=attempt)
 
     monkeypatch.setattr(platform, "exec", execute)
-    async with Flotilla(deployment=cfg) as fleet, environment(fleet, RunRequest(task(), "queue-expiry")) as env:
+    async with Flotilla(config=cfg) as fleet, environment(fleet, RunRequest(task(), "queue-expiry")) as env:
         with pytest.raises(FlotillaError) as error:
             await env.agent.exec(["queued"], timeout=0.01)
         assert error.value.category is ErrorCategory.CAPACITY
@@ -395,7 +395,7 @@ async def test_expiry_before_post_is_infrastructure_not_command_timeout(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("known", [False, True])
 async def test_unconfirmed_deadline_reports_unknown_outcome_not_caller_cancellation(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
     known: bool,
 ) -> None:
@@ -416,7 +416,7 @@ async def test_unconfirmed_deadline_reports_unknown_outcome_not_caller_cancellat
         raise AssertionError("unreachable")
 
     monkeypatch.setattr(platform, "exec", execute)
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "unknown-deadline"))
         with pytest.raises(ExecOutcomeUnknown):
             await env.agent.exec(["hang"], timeout=0.02)
@@ -428,7 +428,7 @@ async def test_unconfirmed_deadline_reports_unknown_outcome_not_caller_cancellat
 @pytest.mark.parametrize("entry", ["config", "runtime"])
 @pytest.mark.asyncio
 async def test_configured_create_timeout_reaches_http(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree], monkeypatch: pytest.MonkeyPatch, entry: str
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], monkeypatch: pytest.MonkeyPatch, entry: str
 ) -> None:
     import httpx
 
@@ -479,13 +479,13 @@ async def test_configured_create_timeout_reaches_http(
 
 @pytest.mark.asyncio
 async def test_queueing_does_not_consume_the_startup_budget(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     from flotilla import OpenOptions
 
     cfg, _, _ = deployment
     cfg = cfg.model_copy(update={"limits": cfg.limits.model_copy(update={"trial_concurrency": 1})})
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         first = await open_fixture(fleet, RunRequest(task(), "first"))
         # Startup alone fits in 0.3s; the queue wait (0.4s) is longer and must not count against it.
         queued = asyncio.create_task(
@@ -501,7 +501,7 @@ async def test_queueing_does_not_consume_the_startup_budget(
 
 @pytest.mark.asyncio
 async def test_client_start_downloads_only_the_release_manifest(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     downloads: list[str] = []
@@ -512,21 +512,21 @@ async def test_client_start_downloads_only_the_release_manifest(
         return await original(handle, path)
 
     platform.read_file = read_file  # type: ignore[method-assign]
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         await fleet.start()
     assert len(downloads) == 1 and downloads[0].endswith("/RELEASE.json")
 
 
 @pytest.mark.asyncio
 async def test_instance_ttl_outlives_the_startup_budget(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     """Instances are renewed only once ready, so their creation TTL must cover the whole startup budget."""
     from flotilla import OpenOptions
 
     cfg, platform, _ = deployment
     renew_before = cfg.reaper.renew_before_s
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         long = await fleet.open(task(), OpenOptions(request_id="long", startup_timeout=4 * cfg.reaper.trial_ttl))
         short = await fleet.open(task(), OpenOptions(request_id="short", startup_timeout=1))
         for env, expected in (

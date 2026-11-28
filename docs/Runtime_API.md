@@ -6,7 +6,7 @@ Import public types from `flotilla`. Configuration is loaded locally at construc
 
 | Operation | Behavior |
 |---|---|
-| `Flotilla(deployment=..., on_event=None)` | Owns a configuration snapshot and one runtime; do not share across processes |
+| `Flotilla(config=..., on_event=None)` | Owns a configuration snapshot and one runtime; do not share across processes |
 | `fleet.reservation(plan)` | Local admission budget of one environment: services x 2 |
 | `await fleet.start()` | Shared, idempotent initialization |
 | `await fleet.open(plan, options=None)` | Opens a plan resolved from a task directory; builds and uploads nothing |
@@ -16,9 +16,9 @@ Import public types from `flotilla`. Configuration is loaded locally at construc
 | `await fleet.drain(timeout=None)` | Waits for pending cleanup; does not release active environments |
 | `await fleet.close(timeout=None)` | Releases owned environments and closes the runtime; returns a cleanup report |
 
-For production tasks use `NativeAttempt.create(fleet, source)` from `flotilla.native`, where `source = config.resolve_datasets()[name].source(key)`. The task is resolved into one plan per role, plus how it is graded, before any role is opened. Call `await attempt.open("main", options)`, stop the agent, then `await attempt.verify()`. Verification stages hidden tests and declared artifact handoffs; a separate verifier is used only when the task defines one. A consumer that needs something between those steps runs them itself: `await attempt.end_agent_phase()` (which releases main when grading uses a separate verifier), `await attempt.stage_verification()`, then `await attempt.open_verification_role(options)` and its own grading command; the steps enforce the same order and run-once gates `verify` does. Always `await attempt.close()` in `finally`; it closes roles before deleting their private workspace.
+A graded task is one plan per environment, opened one at a time: `deployment.plan(source)` resolves the agent's, and the verifier's plan (when the task declares a separate verifier) comes from the same task directory. Grading itself -- running `bash /tests/test.sh` in the environment the task's declaration picks and reading the reward -- belongs to your runner or to the [harbor adapter](../src/flotilla/integrations/harbor.py), which implements the whole loop. Release each environment yourself, in `finally`.
 
-`TrialPlan` is the in-memory boundary for `fleet.open`: everything one trial runs, resolved from the task directory in this process. `open` takes only a plan; resolve the task directory first with `deployment.plan(source)` for a single environment, or `NativeAttempt.resolve(fleet, source)` for a graded task, which is also how a whole dataset is checked before a sandbox is spent on it, and how one plan is run several times. [Running published tasks](Native_Tasks.md) documents datasets and path binding.
+`TrialPlan` is the in-memory boundary for `fleet.open`: everything one trial runs, resolved from the task directory in this process. `open` takes only a plan; resolve the task directory first with `deployment.plan(source)`. Checking a whole dataset before a sandbox is spent on it is the same local computation, run per task (`deployment.validate`, or `flotilla inspect` as a command). [Running published tasks](Native_Tasks.md) documents datasets and path binding.
 
 The Anchor is a scratch image with one pinned BusyBox; it needs no Python, Harbor, Compose, Docker or push credentials.
 

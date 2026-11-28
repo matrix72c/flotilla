@@ -3,8 +3,8 @@
 `inspect` checks a dataset before anything is created, `probe` measures isolation, and `gc` cleans
 up after a launch that died. Everything else a deployment needs -- building an Anchor, publishing a
 share release -- is a function someone calls from their own code (`flotilla.anchor_build`,
-`flotilla.share.release`), because the caller already holds the deployment spec there and does not
-need a command to re-import it.
+`flotilla.share.release`), because the caller already holds the platform config there and does not
+need a command to load it again.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from flotilla.capabilities import ISOLATION_PROPERTIES, PRIVILEGED_PROPERTIES, UNMEASURED
-from flotilla.config import ConfigError, FlotillaConfig
+from flotilla.config import ConfigError, PlatformConfig
 from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter
 from flotilla.core.gc import Gc, GcReport
@@ -28,8 +28,8 @@ from flotilla.platform.base import FlotillaError
 from flotilla.platform.clock import SystemClock
 from flotilla.probe import probe_deployment
 
-#: What every command takes instead of a configuration file: where to import the spec from.
-DEPLOYMENT_HELP = "deployment spec to import, as package.module:attribute"
+#: What every command takes: the platform's TOML file, the same one the client loaded.
+CONFIG_HELP = "platform configuration file (TOML)"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -45,13 +45,13 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="*",
         help="declared dataset names, or local task directories; omitted means every declared dataset",
     )
-    command.add_argument("--deployment", required=True, help=DEPLOYMENT_HELP)
+    command.add_argument("--config", required=True, type=Path, help=CONFIG_HELP)
     command.add_argument("--out", type=Path, help="write the full JSON report here as well as to stdout")
     command.add_argument(
         "--json", action="store_true", help="print the JSON report instead of one line per failing task"
     )
     g = sub.add_parser("gc", help="clean up leftover launches via a temporary anchor")
-    g.add_argument("--deployment", required=True, help=DEPLOYMENT_HELP)
+    g.add_argument("--config", required=True, type=Path, help=CONFIG_HELP)
     g.add_argument(
         "--launch", help="collect only this launch, skipping the two-observation wait (operator confirms it has exited)"
     )
@@ -62,7 +62,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="remove share/staging entries older than this many seconds",
     )
     p = sub.add_parser("probe", help="measure a deployment's isolation; nonzero exit means it was not demonstrated")
-    p.add_argument("--deployment", required=True, help=DEPLOYMENT_HELP)
+    p.add_argument("--config", required=True, type=Path, help=CONFIG_HELP)
     p.add_argument("--env", type=Path, help="explicit platform credential environment file")
     p.add_argument("--image", help="explicit override of [probe].image (digest-pinned)")
     return parser
@@ -74,7 +74,7 @@ async def _probe(args: argparse.Namespace) -> int:
     A client in another process cannot re-derive these observations, so they are not persisted and
     not re-checked at startup: running this, and reading its exit status, is the gate.
     """
-    cfg = FlotillaConfig.load(args.deployment)
+    cfg = PlatformConfig.from_toml(args.config)
     evidence = await probe_deployment(cfg, image=args.image)
 
     def line(name: str) -> None:
@@ -105,11 +105,10 @@ def _inspect(args: argparse.Namespace) -> int:
     the image-config cache on the way, because planning is what fills it.
     """
     from flotilla.inspect import inspect_source, sources_of
-    from flotilla.registry import ImageConfigs
 
-    cfg = FlotillaConfig.load(args.deployment)
+    cfg = PlatformConfig.from_toml(args.config)
     sources = sources_of(cfg, args.tasks)
-    configs = ImageConfigs(credentials=cfg.registry.credentials(), store=cfg.registry.config_cache)
+    configs = cfg.image_configs()
     reports = [inspect_source(cfg, source, configs) for source in sources]
     failed = [report for report in reports if not report.planned]
     document: dict[str, Any] = {
@@ -139,7 +138,7 @@ async def _gc(args: argparse.Namespace) -> int:
     skips the two-observation wait (the operator confirms the launch has exited); `Gc.collect` refuses if the
     target anchor still exists.
     """
-    cfg = FlotillaConfig.load(args.deployment)
+    cfg = PlatformConfig.from_toml(args.config)
     clock = SystemClock()
     platform = cfg.build_platform(clock=clock, caps=cfg.platform_capabilities())
     temporary = Anchor(platform, clock, f"gc-{uuid.uuid4().hex[:12]}", cfg.anchor_settings())

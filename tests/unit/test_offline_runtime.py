@@ -5,14 +5,14 @@ from pathlib import Path
 import pytest
 
 from flotilla import Flotilla, OpenOptions
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.platform.base import FlotillaError
 from flotilla.testing.planning import APP, DIGEST2, planned_environment
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as deployment
 
 
-def _with_cluster_dns(cfg: FlotillaConfig, platform: FakePlatform, *, extra: bool = False) -> FlotillaConfig:
+def _with_cluster_dns(cfg: PlatformConfig, platform: FakePlatform, *, extra: bool = False) -> PlatformConfig:
     """A deployment whose resolver reaches out, plus optionally one address nobody declared."""
     egress = ["10.96.0.10:53/udp,tcp"] + (["169.254.169.254:80/tcp"] if extra else [])
     cfg = cfg.model_copy(
@@ -28,7 +28,7 @@ def _with_cluster_dns(cfg: FlotillaConfig, platform: FakePlatform, *, extra: boo
 @pytest.mark.parametrize("mode", ["task", "legacy", "option"])
 async def test_no_network_keeps_peers_and_none_keeps_no_peers(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     mode: str,
 ) -> None:
     cfg, platform, _ = deployment
@@ -43,7 +43,7 @@ async def test_no_network_keeps_peers_and_none_keeps_no_peers(
         f"  isolated:\n    image: r.io/ns/init@{DIGEST2}\n    network_mode: none\n"
     )
     async with (
-        Flotilla(deployment=cfg) as fleet,
+        Flotilla(config=cfg) as fleet,
         fleet.environment(planned_environment(source, cfg), OpenOptions(disable_internet=mode == "option")) as env,
     ):
         services = {s.name: s.instance_id for s in (await env.info()).services}
@@ -60,7 +60,7 @@ async def test_no_network_keeps_peers_and_none_keeps_no_peers(
 @pytest.mark.parametrize("mode", ["task", "compose", "option"])
 async def test_unknown_implicit_egress_rejects_each_offline_entrypoint(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     mode: str,
 ) -> None:
     cfg, platform, _ = deployment
@@ -73,7 +73,7 @@ async def test_unknown_implicit_egress_rejects_each_offline_entrypoint(
     if mode == "compose":
         compose += "    network_mode: none\n"
     (source / "environment/docker-compose.yaml").write_text(compose)
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         with pytest.raises((ValueError, FlotillaError), match="cluster DNS"):
             await fleet.open(planned_environment(source, cfg), OpenOptions(disable_internet=mode == "option"))
         assert all(platform.spec_of(i.iid).labels.get("flotilla/role") == "anchor" for i in platform.instances())

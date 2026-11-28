@@ -5,37 +5,44 @@ one task using the installed Flotilla package. It assumes deployment values from
 sandbox platform and platform credentials. See [Compose support](Compose_Support.md) for which
 Compose keys are supported.
 
-## 1. Write the deployment spec
+## 1. Write the platform file
 
 Install this repository's fixed commit in a Python 3.12 Linux x86_64 environment. Nothing needs Docker
 or a Compose binary. Do not install the unrelated public PyPI `flotilla` project.
 
-A deployment is a `FlotillaConfig` you construct. There is no deployment file: put the spec in a module
-of your own, alongside the rest of your configuration, and the type checker tells you what is missing.
+A platform is a TOML file. Whoever runs your sandbox platform gives you its values; commit it next to
+the rest of your configuration, and the schema (see [Configuration](Configuration.md)) tells you what
+is missing. Credentials stay in environment variables the file names, never in the file itself.
 
-```python
-# myproject/deployment.py
-from flotilla.config import DatasetBinding, FlotillaConfig, OpenSandbox, OpenSandboxNetwork, Reaper, Storage
+```toml
+# platform.toml
+backend = "opensandbox"
 
-PLATFORM = FlotillaConfig(
-    opensandbox=OpenSandbox(
-        endpoint="https://sandbox.example.com",
-        credential_env="SANDBOX_CREDENTIAL",
-        network=OpenSandboxNetwork(sandbox_cidrs=["10.42.0.0/16"]),
-    ),
-    storage=Storage(host_path="/shared"),
-    datasets={"demo": DatasetBinding(local_root="/srv/tasks", platform_root="/shared/datasets/demo-v1")},
-    reaper=Reaper(anchor_image="registry.example.com/team/anchor@sha256:..."),
-)
+[opensandbox]
+endpoint = "https://sandbox.example.com"
+credential_env = "SANDBOX_CREDENTIAL"
+
+[opensandbox.network]
+sandbox_cidrs = ["10.42.0.0/16"]
+
+[storage]
+host_path = "/shared"
+
+[datasets.demo]
+local_root = "/srv/tasks"
+platform_root = "/shared/datasets/demo-v1"
+
+[reaper]
+anchor_image = "registry.example.com/team/anchor@sha256:..."
 ```
 
 ## 2. Measure the deployment's isolation
 
-Commands outside your process name the spec by where to import it from, because a crashed launch
-leaves nobody to call the SDK:
+Commands outside your process load the same file, because a crashed launch leaves nobody to call
+the SDK:
 
 ```sh
-flotilla probe --deployment myproject.deployment:PLATFORM --env sandbox.env
+flotilla probe --config platform.toml --env sandbox.env
 ```
 
 The probe measures whether the restrictions a deployment can lack silently actually hold, and requires
@@ -53,17 +60,14 @@ declares both the client path and the platform path, because neither side can in
 
 ```python
 import asyncio
-from pathlib import Path
 
-from flotilla import Deployment, Flotilla, OpenOptions
-
-from myproject.deployment import PLATFORM
+from flotilla import Deployment, OpenOptions
 
 
 async def main():
-    deployment = Deployment(PLATFORM)
+    deployment = Deployment.from_toml("platform.toml")
     dataset = deployment.datasets()["demo"]
-    async with Flotilla(deployment=PLATFORM) as fleet:
+    async with deployment.client() as fleet:
         for key in dataset.tasks():
             plan = deployment.plan(dataset.source(key), OpenOptions(startup_timeout=900, lifetime=600))
             async with fleet.environment(plan) as env:
@@ -103,5 +107,5 @@ timeouts, cancellation, background processes and `ExecOutcomeUnknown`.
 
 - [Running published tasks](Native_Tasks.md): task layout, datasets, grading phases and `flotilla inspect`.
 - [Integration guide](Integration_Guide.md): use Flotilla from an evaluation runner or RL framework.
-- [Configuration](Configuration.md): every field of a deployment spec.
+- [Configuration](Configuration.md): every field of the platform file.
 - [Compose support](Compose_Support.md): which Compose keys are supported.

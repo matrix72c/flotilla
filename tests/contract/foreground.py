@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from flotilla import Flotilla
-from flotilla.config import FlotillaConfig, Network
+from flotilla.config import Network, PlatformConfig
 from flotilla.core import labels
 from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter
@@ -30,13 +30,13 @@ from flotilla.testing.environments import FixtureRequest as RunRequest
 from flotilla.testing.environments import open_fixture
 
 
-async def run(deployment: str, image: str, output: Path, *, services: int = 3, soak_seconds: int = 0) -> bool:
+async def run(config: str, image: str, output: Path, *, services: int = 3, soak_seconds: int = 0) -> bool:
     if services not in (1, 3):
         raise ValueError("services must be 1 or 3")
     if not 0 <= soak_seconds <= 300:
         raise ValueError("soak_seconds must be between 0 and 300")
     names = ("main", "worker-a", "worker-b") if services == 3 else ("main",)
-    cfg = FlotillaConfig.load(deployment).model_copy(update={"network": Network()})
+    cfg = PlatformConfig.from_toml(config).model_copy(update={"network": Network()})
     task = TrialPlan(
         task="foreground-contract",
         task_files=None,
@@ -91,7 +91,7 @@ async def run(deployment: str, image: str, output: Path, *, services: int = 3, s
         create_fields=cfg.opensandbox_settings().create_fields,
         group_extension=cfg.opensandbox_settings().group_extension,
     )
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     pending: asyncio.Task[Any] | None = None
     try:
         print("preparing_environment", flush=True)
@@ -280,7 +280,7 @@ async def run(deployment: str, image: str, output: Path, *, services: int = 3, s
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--deployment", required=True, help="deployment spec to import, as package.module:attribute")
+    parser.add_argument("--config", required=True, help="platform configuration file (TOML)")
     parser.add_argument("--image", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument(
@@ -292,9 +292,7 @@ def main() -> None:
     args = parser.parse_args()
     raise SystemExit(
         0
-        if asyncio.run(
-            run(args.deployment, args.image, args.out, services=args.services, soak_seconds=args.soak_seconds)
-        )
+        if asyncio.run(run(args.config, args.image, args.out, services=args.services, soak_seconds=args.soak_seconds))
         else 1
     )
 

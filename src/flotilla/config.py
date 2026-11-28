@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import importlib
 import ipaddress
 import logging
 import os
 import re
+import tomllib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -37,6 +37,7 @@ from flotilla.platform.opensandbox import ExecdSettings, NetworkSettings, Storag
 from flotilla.platform.opensandbox import build as build_opensandbox
 from flotilla.platform.opensandbox.filesystem import FilesystemProtocol, FilesystemSettings
 from flotilla.platform.opensandbox.storage import check_claim_name, check_host_path, check_root_subpath
+from flotilla.registry import ImageConfigs
 from flotilla.resources import cpu, memory
 from flotilla.share.release import BUILTIN_RELEASE, BUILTIN_RELEASE_SHA256
 
@@ -471,7 +472,14 @@ class AgentRuntime(_Model):
     layers: dict[str, RuntimeLayerBinding] = Field(default_factory=dict)
 
 
-class FlotillaConfig(_Model):
+class PlatformConfig(_Model):
+    """One platform's configuration: the schema `from_toml` and `from_mapping` validate.
+
+    A site writes it as a TOML file, because the file is the form a spec takes across
+    processes -- `flotilla gc`, a Harbor worker, an operator's shell. A program holding
+    the values constructs the model directly; nothing distinguishes the two afterwards.
+    """
+
     backend: str = BUILTIN
     opensandbox: OpenSandbox | None = None  # built-in backend table
     backends: dict[str, dict[str, Any]] = {}  # third-party backend tables, validated by the selected backend
@@ -499,7 +507,7 @@ class FlotillaConfig(_Model):
     resources: ResourceDefaults = ResourceDefaults()
 
     @model_validator(mode="after")
-    def _local_roots(self) -> FlotillaConfig:
+    def _local_roots(self) -> PlatformConfig:
         """A client-side path must be absolute: a spec outlives the directory it was written in.
 
         A relative one used to resolve against the deployment file's directory. Without that file
@@ -518,7 +526,7 @@ class FlotillaConfig(_Model):
         return self
 
     @model_validator(mode="after")
-    def _timing_against_platform(self) -> FlotillaConfig:
+    def _timing_against_platform(self) -> PlatformConfig:
         """Reaper timing has to fit the platform's own numbers, which `[platform]` states."""
         problems = []
         visibility = self.platform.list_visibility_s
@@ -551,7 +559,7 @@ class FlotillaConfig(_Model):
         return data
 
     @model_validator(mode="after")
-    def _local(self) -> FlotillaConfig:
+    def _local(self) -> PlatformConfig:
         for name in self.inputs:
             check_root_name(name)
             if name == WORK_ROOT:
@@ -584,34 +592,24 @@ class FlotillaConfig(_Model):
         return self
 
     @classmethod
-    def load(cls, target: str) -> FlotillaConfig:
-        """Import a spec a caller already wrote, named `package.module:attribute`.
+    def from_toml(cls, path: str | Path) -> PlatformConfig:
+        """Load a platform's TOML file, the form a spec takes across processes.
 
-        A caller constructs `FlotillaConfig` directly, so there is no deployment file to parse --
-        and nothing worth inventing a second format for. What a separate process still needs is a
-        way to name the spec it should use, which is what this is: `flotilla gc` exists precisely
-        because a crashed launch leaves nobody to call the SDK, and it has to reach the same
-        deployment that crashed. Importing is as trusted as the recipe that holds the spec.
+        `flotilla gc` exists precisely because a crashed launch leaves nobody to call the SDK,
+        and a Harbor worker starts with no spec but a path: both load the same file the client
+        loaded. Reading the file is as trusted as the recipe that holds it.
         """
-        module_name, separator, attribute = target.partition(":")
-        if not separator or not module_name or not attribute:
-            raise ConfigError([f"a deployment must be named package.module:attribute, not {target!r}"])
         try:
-            module = importlib.import_module(module_name)
-        except ImportError as exc:
-            raise ConfigError([f"cannot import {module_name}: {exc}"]) from exc
-        try:
-            spec = getattr(module, attribute)
-        except AttributeError:
-            raise ConfigError([f"{module_name} defines no {attribute}"]) from None
-        if callable(spec) and not isinstance(spec, FlotillaConfig):
-            spec = spec()
-        if not isinstance(spec, FlotillaConfig):
-            raise ConfigError([f"{target} is {type(spec).__name__}, not a FlotillaConfig"])
-        return spec
+            with open(path, "rb") as handle:
+                data = tomllib.load(handle)
+        except OSError as exc:
+            raise ConfigError([f"cannot read {path}: {exc}"]) from exc
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError([f"{path} is not valid TOML: {exc}"]) from exc
+        return cls.model_validate(data)
 
     @classmethod
-    def from_mapping(cls, data: Mapping[str, Any]) -> FlotillaConfig:
+    def from_mapping(cls, data: Mapping[str, Any]) -> PlatformConfig:
         """Validate a mapping as a spec, the inverse of `model_dump(mode="json")`.
 
         For a caller holding a spec as plain data: a recipe reading its own file, or a process
@@ -652,6 +650,15 @@ class FlotillaConfig(_Model):
                 "root": binding.input or WORK_ROOT,
             }
         return resolve(bindings, storage=self.storage.settings(), inputs=self.input_settings())
+
+    def image_configs(self) -> ImageConfigSource:
+        """Where compose reads each image's config from, as the selected backend provides it.
+
+        Flotilla builds no image, so an image's `Entrypoint`, `Cmd`, `WorkingDir` and `User` have
+        to come from somewhere a sandbox creation can use: the built-in backend reads them from
+        the registry; a backend with its own image store reads them its own way.
+        """
+        return backend_of(self.backend).image_configs(self.backend_settings, self)
 
     def plan_for(self, task: HarborTask, source: TaskSource, configs: ImageConfigSource) -> TrialPlan:
         """Resolve one task into the plan `open` would run, under this deployment's shape.
@@ -897,7 +904,7 @@ def _is_hostname(target: str) -> bool:
     return all(_LABEL.fullmatch(label) for label in labels)
 
 
-__all__ = ["ConfigError", "FlotillaConfig"]
+__all__ = ["ConfigError", "PlatformConfig"]
 
 
 class OpenSandboxBackend:
@@ -905,7 +912,7 @@ class OpenSandboxBackend:
 
     settings_model: type[BackendSettings] = OpenSandbox
 
-    def check(self, settings: OpenSandbox, cfg: FlotillaConfig) -> list[str]:
+    def check(self, settings: OpenSandbox, cfg: PlatformConfig) -> list[str]:
         problems = []
         if cfg.prepare.management_profile == "management" and not settings.management_extensions:
             problems.append("prepare.management_profile = management requires opensandbox.management_extensions")
@@ -924,14 +931,17 @@ class OpenSandboxBackend:
             problems.append("network.external with CIDRs requires opensandbox.network.sandbox_cidrs")
         return problems
 
-    def capabilities(self, settings: OpenSandbox, cfg: FlotillaConfig, caps: Capabilities) -> Capabilities:
+    def capabilities(self, settings: OpenSandbox, cfg: PlatformConfig, caps: Capabilities) -> Capabilities:
         caps = replace(caps, sandbox_ingress=caps.sandbox_ingress and settings.network.ingress == "sandbox")
         return FilesystemSettings(settings.filesystem_protocol).capabilities(caps)
+
+    def image_configs(self, settings: OpenSandbox, cfg: PlatformConfig) -> ImageConfigSource:
+        return ImageConfigs(credentials=cfg.registry.credentials(), store=cfg.registry.config_cache)
 
     def build(
         self,
         settings: OpenSandbox,
-        cfg: FlotillaConfig,
+        cfg: PlatformConfig,
         *,
         clock: Clock,
         credential: str,

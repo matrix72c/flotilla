@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import re
-import sys
-import types
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from flotilla.config import DatasetBinding, FlotillaConfig
+from flotilla.config import DatasetBinding, PlatformConfig
 from flotilla.platform.base import ExecAttempt, ExecResult, InstanceHandle, ProcessSpec
 from flotilla.registry import ImageConfigs
 from flotilla.runtime.client import Flotilla
-from flotilla.testing.config import importable
+from flotilla.testing.config import toml_file
 from flotilla.testing.planning import APP, FakeConfigs
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as deployment
@@ -23,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def documented_example(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -43,16 +41,15 @@ def documented_example(
         "demo": DatasetBinding(local_root=tmp_path / "tasks", platform_root="/mnt/shared/datasets/demo-v1"),
     }
     cfg = cfg.model_copy(update={"datasets": bindings})
-    # The examples import the spec from a module the reader writes; stand in for exactly that.
-    importable(cfg, name="myproject.deployment", attribute="PLATFORM")
-    monkeypatch.setitem(sys.modules, "myproject", types.ModuleType("myproject"))
+    # The examples load the platform from the file a site would ship; write the one they name.
+    toml_file(cfg, tmp_path / "platform.toml")
     monkeypatch.chdir(tmp_path)
 
     original_init = Flotilla.__init__
 
     def patched(self: Flotilla, *args: Any, **kwargs: Any) -> None:
         original_init(self, *args, **kwargs)
-        self.image_configs = FakeConfigs()  # type: ignore[assignment]
+        self.image_configs = FakeConfigs()
 
     monkeypatch.setattr(Flotilla, "__init__", patched)
     # The examples plan through the deployment, which reads image configs with its own client.
@@ -72,7 +69,7 @@ def documented_example(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("document", ["README.md", "docs/Quick_Start.md"])
 async def test_documented_example_runs(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     document: str,
@@ -89,7 +86,7 @@ async def test_documented_example_runs(
 
 @pytest.mark.asyncio
 async def test_integration_guide_test_example(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree], tmp_path: Path
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], tmp_path: Path
 ) -> None:
     blocks = re.findall(r"```python\n(.*?)```", (ROOT / "docs/Integration_Guide.md").read_text(), re.S)
     [code] = [block for block in blocks if "def test_" in block]

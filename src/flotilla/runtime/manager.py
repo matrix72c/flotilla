@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.core.admission import admission_errors
 from flotilla.core.anchor import Anchor
@@ -71,7 +71,7 @@ class Run:
 
 
 class Manager:
-    def __init__(self, cfg: FlotillaConfig, *, platform: Platform | None = None, clock: Clock | None = None) -> None:
+    def __init__(self, cfg: PlatformConfig, *, platform: Platform | None = None, clock: Clock | None = None) -> None:
         self.cfg = cfg
         self.on_event: Callable[[RuntimeEvent], None] | None = None
         self.clock = clock or SystemClock()

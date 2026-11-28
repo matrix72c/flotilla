@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.dataset import DatasetError
 from flotilla.inspect import inspect_source, sources_of
 from flotilla.models.plan import TaskSource
@@ -22,7 +22,7 @@ def _dataset(root: Path) -> Path:
     return root
 
 
-def _cfg(root: Path, **sections: object) -> FlotillaConfig:
+def _cfg(root: Path, **sections: object) -> PlatformConfig:
     return config(
         datasets={"tb": {"local_root": str(root), "platform_root": "datasets/tb", "input": "datasets"}}, **sections
     )

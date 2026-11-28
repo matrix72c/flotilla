@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from flotilla import Flotilla
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core.process import wait_healthy
 from flotilla.models.plan import ExecContext, Healthcheck, Unit
 from flotilla.platform.base import (
@@ -70,7 +70,7 @@ async def test_busy_is_not_replayed_or_wrapped(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("background", [False, True])
 async def test_public_busy_preserves_environment(
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
     background: bool,
 ) -> None:
@@ -83,7 +83,7 @@ async def test_public_busy_preserves_environment(
 
     async with (
         httpx.AsyncClient(base_url="http://execd.test", transport=httpx.MockTransport(handler)) as client,
-        Flotilla(deployment=cfg) as fleet,
+        Flotilla(config=cfg) as fleet,
     ):
         env = await open_fixture(fleet, FixtureRequest(task(), "busy"))
         execd = Execd(Http(client, SystemClock(), prefix=PREFIX), ExecdSettings())

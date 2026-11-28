@@ -59,30 +59,36 @@ Publish that directory tree to shared storage with your existing tools, and decl
 both sides. Nothing is generated in between, so the directory the platform mounts is the one you
 published.
 
-A deployment is a `FlotillaConfig` your code constructs. Whoever runs your sandbox platform gives you
-its values; put them in a module of your own, next to the rest of your configuration:
+A deployment is a platform's TOML file. Whoever runs your sandbox platform gives you its values; put
+the file next to the rest of your configuration, and the schema tells you what is missing:
 
-```python
-# myproject/deployment.py
-from flotilla.config import DatasetBinding, FlotillaConfig, OpenSandbox, OpenSandboxNetwork, Storage
+```toml
+# platform.toml
+backend = "opensandbox"
 
-PLATFORM = FlotillaConfig(
-    opensandbox=OpenSandbox(
-        endpoint="https://sandbox.example.com",
-        credential_env="SANDBOX_CREDENTIAL",
-        network=OpenSandboxNetwork(sandbox_cidrs=["10.42.0.0/16"]),
-    ),
-    storage=Storage(host_path="/shared"),
-    datasets={"example": DatasetBinding(local_root="/srv/tasks", platform_root="/shared/datasets/example")},
-    reaper={"anchor_image": "registry.example.com/team/anchor@sha256:..."},
-)
+[opensandbox]
+endpoint = "https://sandbox.example.com"
+credential_env = "SANDBOX_CREDENTIAL"
+
+[opensandbox.network]
+sandbox_cidrs = ["10.42.0.0/16"]
+
+[storage]
+host_path = "/shared"
+
+[datasets.example]
+local_root = "/srv/tasks"
+platform_root = "/shared/datasets/example"
+
+[reaper]
+anchor_image = "registry.example.com/team/anchor@sha256:..."
 ```
 
 Measure the deployment's isolation once, before running anything on it. Commands outside your process
-name the spec by where to import it from:
+load the same file:
 
 ```sh
-flotilla probe --deployment myproject.deployment:PLATFORM --env sandbox.env
+flotilla probe --config platform.toml --env sandbox.env
 ```
 
 See [Running published tasks](docs/Native_Tasks.md) for path binding and [Deployment](docs/Deployment.md) for credentials and the anchor.
@@ -90,16 +96,14 @@ See [Running published tasks](docs/Native_Tasks.md) for path binding and [Deploy
 ```python
 import asyncio
 
-from flotilla import Deployment, Flotilla, OpenOptions
-
-from myproject.deployment import PLATFORM
+from flotilla import Deployment, OpenOptions
 
 
 async def main():
-    deployment = Deployment(PLATFORM)
+    deployment = Deployment.from_toml("platform.toml")
     dataset = deployment.datasets()["example"]
     plan = deployment.plan(dataset.source("demo/redis"), OpenOptions(startup_timeout=600, lifetime=300))
-    async with Flotilla(deployment=PLATFORM) as fleet:
+    async with deployment.client() as fleet:
         async with fleet.environment(plan) as env:
             pong = await env.service("cache").exec(["redis-cli", "ping"], timeout=30)
             print(pong.stdout.decode().strip())
@@ -119,7 +123,7 @@ Harbor drives the same lifecycle itself, in place of this loop:
 
 ```sh
 harbor run --env flotilla.integrations.harbor:FlotillaTaskEnvironment \
-  --ek deployment=myproject.deployment:PLATFORM \
+  --ek config=platform.toml \
   --path /srv/tasks/example/ds/demo
 ```
 

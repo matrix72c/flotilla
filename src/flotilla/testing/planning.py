@@ -14,7 +14,7 @@ from flotilla.compose.harbor_source import task_environments
 from flotilla.compose.model import Project
 from flotilla.compose.plan_task import plan_task
 from flotilla.compose.task import HarborTask
-from flotilla.config import FlotillaConfig, ResourceDefaults
+from flotilla.config import PlatformConfig, ResourceDefaults
 from flotilla.models.plan import TaskSource, TrialPlan
 from flotilla.platform.base import Capabilities
 
@@ -106,7 +106,7 @@ def plan_project(project: Project, *, name: str = "t") -> TrialPlan:
 
 def planned_task(
     path: Path,
-    cfg: FlotillaConfig | None = None,
+    cfg: PlatformConfig | None = None,
     *,
     environments: Callable[..., Sequence[HarborTask]] = task_environments,
     **kwargs: Any,
@@ -121,6 +121,6 @@ def planned_task(
     }
 
 
-def planned_environment(path: Path, cfg: FlotillaConfig | None = None, **kwargs: Any) -> TrialPlan:
+def planned_environment(path: Path, cfg: PlatformConfig | None = None, **kwargs: Any) -> TrialPlan:
     """The main environment of `planned_task(path, cfg)`."""
     return planned_task(path, cfg, **kwargs)["main"]

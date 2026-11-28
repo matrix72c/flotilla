@@ -101,7 +101,7 @@ docker push localhost:5000/flotilla/anchor:local
 
 The separate probe-image script is an optional operator example; a pre-provisioned compatible probe image also works. It needs Python socket/DNS tooling. Record each pushed remote manifest digest, not a local image ID. The native Anchor build and self-test need no framework checkout.
 
-## 4. Write the deployment
+## 4. Write the platform file
 
 Find the address range of Docker's default bridge:
 
@@ -110,55 +110,65 @@ docker network inspect bridge --format '{{(index .IPAM.Config 0).Subnet}} {{(ind
 # 172.17.0.0/16 172.17.0.1
 ```
 
-Write `$LOCAL/deployment.py`, replacing the bridge subnet and gateway, the shared path, and the two image digests:
+Write `$LOCAL/platform.toml`, replacing the bridge subnet and gateway, the shared path, and the two image digests:
 
-```python
-from flotilla.config import (
-    FlotillaConfig,
-    Limits,
-    Network,
-    OpenSandbox,
-    OpenSandboxExecd,
-    OpenSandboxNetwork,
-    PlatformFacts,
-    Probe,
-    Reaper,
-    Resource,
-    ResourceDefaults,
-    Security,
-    Storage,
-)
+```toml
+backend = "opensandbox"
 
-PLATFORM = FlotillaConfig(
-    opensandbox=OpenSandbox(
-        endpoint="http://127.0.0.1:8080",
-        credential_env="FLOTILLA_OPENSANDBOX_CREDENTIAL",
-        network=OpenSandboxNetwork(
-            link="cidr",
-            sandbox_cidrs=["172.17.0.0/16"],      # bridge subnet
-            platform_cidrs=["172.17.0.1/32"],     # bridge gateway
-        ),
-        execd=OpenSandboxExecd(protocol="current"),
-    ),
-    storage=Storage(volumes="host", host_path="/path/to/flotilla-local/shared"),
-    network=Network(external=[]),                 # sandboxes get no internet access
-    # A single Docker host cannot provide these; see "What this setup does not provide".
-    security=Security(accept_insecure=["inbound_isolation", "exec_auth", "no_auto_mount"]),
-    reaper=Reaper(anchor_image="localhost:5000/flotilla/anchor@sha256:REPLACE_WITH_ANCHOR_DIGEST"),
-    limits=Limits(trial_concurrency=4, instance_budget=25),
-    resources=ResourceDefaults(default=Resource(cpu="1", memory="1Gi")),
-    platform=PlatformFacts(list_visibility_s=30.0),
-    probe=Probe(
-        image="localhost:5000/flotilla/probe@sha256:REPLACE_WITH_PROBE_DIGEST",
-        # Use these services only if approved and reachable for your deployment; there are no
-        # built-in targets.
-        dns_name="pypi.org",
-        external_targets=[
-            {"host": "pypi.org", "port": 443, "protocol": "tcp", "service": "https"},
-            {"host": "time.cloudflare.com", "port": 123, "protocol": "udp", "service": "ntp"},
-        ],
-    ),
-)
+[opensandbox]
+endpoint = "http://127.0.0.1:8080"
+credential_env = "FLOTILLA_OPENSANDBOX_CREDENTIAL"
+
+[opensandbox.network]
+link = "cidr"
+sandbox_cidrs = ["172.17.0.0/16"]      # bridge subnet
+platform_cidrs = ["172.17.0.1/32"]     # bridge gateway
+
+[opensandbox.execd]
+protocol = "current"
+
+[storage]
+volumes = "host"
+host_path = "/path/to/flotilla-local/shared"
+
+[network]
+external = []                          # sandboxes get no internet access
+
+[security]
+# A single Docker host cannot provide these; see "What this setup does not provide".
+accept_insecure = ["inbound_isolation", "exec_auth", "no_auto_mount"]
+
+[reaper]
+anchor_image = "localhost:5000/flotilla/anchor@sha256:REPLACE_WITH_ANCHOR_DIGEST"
+
+[limits]
+trial_concurrency = 4
+instance_budget = 25
+
+[resources.default]
+cpu = "1"
+memory = "1Gi"
+
+[platform]
+list_visibility_s = 30.0
+
+[probe]
+image = "localhost:5000/flotilla/probe@sha256:REPLACE_WITH_PROBE_DIGEST"
+# Use these services only if approved and reachable for your deployment; there are no
+# built-in targets.
+dns_name = "pypi.org"
+
+[[probe.external_targets]]
+host = "pypi.org"
+port = 443
+protocol = "tcp"
+service = "https"
+
+[[probe.external_targets]]
+host = "time.cloudflare.com"
+port = 123
+protocol = "udp"
+service = "ntp"
 ```
 
 A task's images must be published where the sandboxes can pull from, and named by digest.
@@ -167,13 +177,12 @@ Nothing here declares what the platform can do: every capability is assumed unti
 
 ## 5. Measure the platform's isolation
 
-Every sandbox mounts a small, immutable directory of helper tools at `/.flotilla`. The spec sets no `share=`, so the first probe publishes the built-in release from the anchor image's BusyBox.
+Every sandbox mounts a small, immutable directory of helper tools at `/.flotilla`. The file sets no `[share]`, so the first probe publishes the built-in release from the anchor image's BusyBox.
 
-Commands outside your own process name the spec by where to import it from, so run them with `$LOCAL` on `PYTHONPATH`:
+Commands outside your own process load the same file:
 
 ```sh
-export PYTHONPATH="$LOCAL"
-flotilla probe --deployment deployment:PLATFORM
+flotilla probe --config "$LOCAL/platform.toml"
 ```
 
 The probe creates real sandboxes and measures whether egress policy, inbound isolation, read-only and subdirectory mounts, auto-mounting and exec authentication actually hold. It prints each observation and writes nothing; a nonzero exit means something it measured did not hold. This guide does not predict which will hold on your Docker runtime. Read the gaps before naming any of them in `security.accept_insecure` — a waiver records that you run without the property, and does not provide it.
@@ -207,24 +216,25 @@ Add a verifier script under `task/tests/test.sh` for the task's verification con
 Check the dataset before running anything, which plans each task exactly as `open` would:
 
 ```sh
-flotilla inspect --deployment deployment:PLATFORM
+flotilla inspect --config "$LOCAL/platform.toml"
 ```
 
-Save the README's Python example as `example.py` in `$LOCAL`, pointing at that dataset, then run:
+Save the README's Python example as `example.py` in `$LOCAL`, pointing at that dataset, then run it from `$LOCAL`, where `platform.toml` is:
 
 ```sh
+cd "$LOCAL"
 python example.py
 # PONG
 ```
 
-Continue with the [quick start](Quick_Start.md), which uses this spec.
+Continue with the [quick start](Quick_Start.md), which uses the same file.
 
 ## Clean up
 
 A Flotilla client deletes what it created when it exits normally. `flotilla gc` collects what a crashed client left behind. It waits a few minutes between two observations so it never collects a live client:
 
 ```sh
-flotilla gc --deployment deployment:PLATFORM
+flotilla gc --config "$LOCAL/platform.toml"
 docker ps -a --filter name=sandbox-     # should list nothing
 ```
 

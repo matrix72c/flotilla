@@ -17,13 +17,13 @@ from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.paths import TrialPaths
 
 from flotilla import Flotilla
-from flotilla.config import DatasetBinding, FlotillaConfig
+from flotilla.config import DatasetBinding, PlatformConfig
 from flotilla.core import labels
 from flotilla.integrations import harbor as harbor_integration
 from flotilla.integrations.harbor import FlotillaTaskEnvironment, shutdown
 from flotilla.models.plan import TaskSource
 from flotilla.platform.base import InstanceSpec
-from flotilla.testing.config import importable
+from flotilla.testing.config import toml_file
 from flotilla.testing.planning import DATASET_ROOT, FakeConfigs
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as runtime_deployment
@@ -32,7 +32,7 @@ from flotilla.testing.task import TaskHarness, prepared_source, write_task
 deployment = runtime_deployment
 
 IMAGE = "example.invalid/unit@sha256:" + "c" * 64
-World = tuple[str, TaskSource, TaskHarness]
+World = tuple[Path, TaskSource, TaskHarness]
 
 
 @pytest.fixture(autouse=True)
@@ -42,7 +42,7 @@ def offline_image_configs(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def patched(self: Flotilla, *args: Any, **kwargs: Any) -> None:
         original(self, *args, **kwargs)
-        self.image_configs = FakeConfigs()  # type: ignore[assignment]
+        self.image_configs = FakeConfigs()
 
     monkeypatch.setattr(Flotilla, "__init__", patched)
 
@@ -56,14 +56,14 @@ def fresh_fleets() -> Iterator[None]:
 
 def world(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
     name: str,
     *,
     verifier: bool = False,
     shared_verifier: bool = False,
 ) -> World:
-    """Write and publish one task, then declare its dataset in an importable deployment."""
+    """Write and publish one task, then declare its dataset in a platform TOML file."""
     cfg, platform, tree = deployment
     harness = TaskHarness(platform, monkeypatch)
     source = prepared_source(
@@ -72,11 +72,11 @@ def world(
     bound = cfg.model_copy(
         update={"datasets": {name: DatasetBinding(local_root=tmp_path / name, platform_root=name, input=DATASET_ROOT)}}
     )
-    return importable(bound), source, harness
+    return toml_file(bound, tmp_path / "platform.toml"), source, harness
 
 
 def environment(
-    target: str,
+    target: Path,
     source: TaskSource,
     trial: Path,
     session_id: str,
@@ -91,7 +91,7 @@ def environment(
         session_id=session_id,
         trial_paths=TrialPaths(trial),
         task_env_config=EnvironmentConfig(docker_image=IMAGE),
-        deployment=target,
+        config=target,
         **kwargs,
     )
 
@@ -108,7 +108,7 @@ def volume_of(spec: InstanceSpec, mount_path: str) -> Any:
 @pytest.mark.asyncio
 async def test_shared_grading_runs_on_the_uploaded_tests(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target, source, harness = world(tmp_path, deployment, monkeypatch, "tb1", shared_verifier=True)
@@ -146,7 +146,7 @@ async def test_shared_grading_runs_on_the_uploaded_tests(
 @pytest.mark.asyncio
 async def test_separate_verifier_instance_opens_its_own_environment(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Harbor's separate mode: both instances own an environment, and each releases its own."""
@@ -187,7 +187,7 @@ async def test_separate_verifier_instance_opens_its_own_environment(
 @pytest.mark.asyncio
 async def test_verifier_instance_resolves_its_own_task(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A regrade or cross-process verifier needs no agent instance this process ever opened."""
@@ -209,7 +209,7 @@ async def test_verifier_instance_resolves_its_own_task(
 @pytest.mark.asyncio
 async def test_stop_releases_an_ungraded_environment(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verifier disabled or agent failure: no grading, and stop still releases the environment."""
@@ -229,7 +229,7 @@ async def test_stop_releases_an_ungraded_environment(
 @pytest.mark.asyncio
 async def test_task_without_verification_stops_clean(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target, source, harness = world(tmp_path, deployment, monkeypatch, "tb5")
@@ -245,7 +245,7 @@ async def test_task_without_verification_stops_clean(
 @pytest.mark.asyncio
 async def test_verifier_instance_for_a_shared_task_is_rejected(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Grading in the agent environment has no separate verifier instance to hand it to."""
@@ -263,7 +263,7 @@ async def test_verifier_instance_for_a_shared_task_is_rejected(
 @pytest.mark.asyncio
 async def test_agent_instance_plans_the_first_environment(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The session id picks the role: without the verifier infix an instance gets main."""
@@ -281,7 +281,7 @@ async def test_agent_instance_plans_the_first_environment(
 @pytest.mark.asyncio
 async def test_cpu_and_memory_overrides_fold_into_the_trial(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target, source, harness = world(tmp_path, deployment, monkeypatch, "tb8", shared_verifier=True)
@@ -299,26 +299,26 @@ async def test_cpu_and_memory_overrides_fold_into_the_trial(
 @pytest.mark.asyncio
 async def test_task_outside_declared_datasets_is_rejected(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A task Harbor copied to its workspace, or a hub/git task, never opens."""
     target, _, harness = world(tmp_path, deployment, monkeypatch, "tb9")
     rogue = write_task(tmp_path / "outside")
     agent = environment(target, TaskSource(local=rogue / "ds/task-a"), tmp_path / "trial", "rogue__env")
-    with pytest.raises(ValueError, match="under no dataset the deployment declares"):
+    with pytest.raises(ValueError, match="under no dataset the platform config declares"):
         await agent.start()
     await shutdown()
     assert harness.platform.instances() == []
 
 
-def test_missing_deployment_option_names_the_flag(
+def test_missing_config_option_names_the_flag(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, source, _ = world(tmp_path, deployment, monkeypatch, "tb10")
-    with pytest.raises(ValueError, match="deployment option is required"):
+    with pytest.raises(ValueError, match="config option is required"):
         FlotillaTaskEnvironment(
             environment_dir=source.local / "environment",
             environment_name="task",
@@ -328,14 +328,14 @@ def test_missing_deployment_option_names_the_flag(
         )
 
 
-def test_preflight_loads_the_deployment_and_names_bad_options(
+def test_preflight_loads_the_platform_and_names_bad_options(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target, _, _ = world(tmp_path, deployment, monkeypatch, "tb11")
-    FlotillaTaskEnvironment.preflight({"deployment": target})
+    FlotillaTaskEnvironment.preflight({"config": str(target)})
     with pytest.raises(ValueError, match="Unknown option"):
-        FlotillaTaskEnvironment.preflight({"deployment": target, "bogus": 1})
-    with pytest.raises(ValueError, match="cannot import"):
-        FlotillaTaskEnvironment.preflight({"deployment": "no.such.module:DEPLOYMENT"})
+        FlotillaTaskEnvironment.preflight({"config": str(target), "bogus": 1})
+    with pytest.raises(ValueError, match="cannot read"):
+        FlotillaTaskEnvironment.preflight({"config": str(tmp_path / "absent.toml")})

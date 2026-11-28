@@ -13,14 +13,14 @@ from flotilla import Flotilla
 from flotilla.cli import main
 from flotilla.compose.harbor_source import task_environments
 from flotilla.compose.task import TaskError
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.integrations.harbor import FlotillaEnvironment
 from flotilla.models.plan import TaskSource
 from flotilla.platform.base import ExecResult, FlotillaError, ProcessSpec
 from flotilla.runtime.environment import Environment
 from flotilla.runtime.types import OpenOptions
-from flotilla.testing.config import config_data, importable
+from flotilla.testing.config import config_data, toml_file
 from flotilla.testing.planning import planned_task
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as runtime_deployment
@@ -50,10 +50,10 @@ def test_scan_checks_verifier_context_and_continues_after_invalid_harbor_input(
         task_environments(tasks / "bad-config")
     output = tmp_path / "scan.jsonl"
 
-    cfg = FlotillaConfig.from_mapping(config_data())
-    deployment = importable(cfg)
+    cfg = PlatformConfig.from_mapping(config_data())
+    deployment = toml_file(cfg, tmp_path / "platform.toml")
     monkeypatch.setattr("flotilla.registry.ImageConfigs.image_config", lambda self, pinned: {})
-    assert main(["inspect", str(tasks / "valid"), "--deployment", deployment, "--out", str(output)]) == 0
+    assert main(["inspect", str(tasks / "valid"), "--config", str(deployment), "--out", str(output)]) == 0
     # `inspect` plans every environment the task declares, so a rejected verifier fails the task.
     from flotilla.inspect import inspect_source
     from flotilla.registry import ImageConfigs
@@ -96,7 +96,7 @@ def test_harbor_resolves_each_role_from_its_own_directory(tmp_path: Path, monkey
 
 async def view(
     tmp_path: Path,
-    cfg: FlotillaConfig,
+    cfg: PlatformConfig,
     fleet: Flotilla,
     *,
     environment: str = "environment",
@@ -124,12 +124,12 @@ async def view(
 
 @pytest.mark.asyncio
 async def test_harbor_views_each_role_from_its_own_plan(
-    tmp_path: Path, deployment: tuple[FlotillaConfig, FakePlatform, SharedTree]
+    tmp_path: Path, deployment: tuple[PlatformConfig, FakePlatform, SharedTree]
 ) -> None:
     cfg, _, _ = deployment
     source(tmp_path, '[environment]\ndocker_image="r.io/main:1"\n[verifier]\nenvironment_mode="separate"\n')
     (tmp_path / "dataset/task/tests/docker-compose.yaml").write_text("services:\n  main:\n    image: r.io/verifier:1\n")
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         # The image reference reaches the sandbox as the task wrote it; nothing resolves it here.
         for directory, image in (("environment", "r.io/main:1"), ("tests", "r.io/verifier:1")):
             env, handle = await view(tmp_path, cfg, fleet, environment=directory)
@@ -140,11 +140,11 @@ async def test_harbor_views_each_role_from_its_own_plan(
 
 @pytest.mark.asyncio
 async def test_harbor_requires_a_view_and_rejects_owning_misuse(
-    tmp_path: Path, deployment: tuple[FlotillaConfig, FakePlatform, SharedTree]
+    tmp_path: Path, deployment: tuple[PlatformConfig, FakePlatform, SharedTree]
 ) -> None:
     cfg, platform, _ = deployment
     path = source(tmp_path)
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env, _ = await view(tmp_path, cfg, fleet)
         with pytest.raises(ValueError, match="force_build is unsupported"):
             await env.start(force_build=True)
@@ -173,10 +173,10 @@ async def test_harbor_requires_a_view_and_rejects_owning_misuse(
 
 @pytest.mark.asyncio
 async def test_harbor_borrowed_stop_leaves_the_owner_running(
-    tmp_path: Path, deployment: tuple[FlotillaConfig, FakePlatform, SharedTree]
+    tmp_path: Path, deployment: tuple[PlatformConfig, FakePlatform, SharedTree]
 ) -> None:
     cfg, _, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env, handle = await view(tmp_path, cfg, fleet)
         await env.stop()
         await handle.check()  # stopping a borrowed view leaves the owner's environment running
@@ -186,7 +186,7 @@ async def test_harbor_borrowed_stop_leaves_the_owner_running(
 @pytest.mark.parametrize("extra", [False, True])
 def test_harbor_advertises_no_network_only_for_declared_dns(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     extra: bool,
 ) -> None:
     cfg, _, _ = deployment
@@ -210,7 +210,7 @@ def test_harbor_advertises_no_network_only_for_declared_dns(
 @pytest.mark.asyncio
 async def test_harbor_disable_internet_is_fixed_at_open_with_dns_exception(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     cfg = cfg.model_copy(
@@ -222,7 +222,7 @@ async def test_harbor_disable_internet_is_fixed_at_open_with_dns_exception(
         }
     )
     platform.caps = cfg.platform_capabilities()
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env, handle = await view(tmp_path, cfg, fleet, options=OpenOptions(disable_internet=True))
         info = await handle.info()
         assert platform.spec_of(info.services[0].instance_id).external.mode == "none"
@@ -233,10 +233,10 @@ async def test_harbor_disable_internet_is_fixed_at_open_with_dns_exception(
 @pytest.mark.asyncio
 async def test_harbor_environment_contract(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, _, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env, handle = await view(tmp_path, cfg, fleet)
         assert env.capabilities.docker_compose
         await env.start()
@@ -253,7 +253,7 @@ async def test_harbor_environment_contract(
 @pytest.mark.asyncio
 async def test_harbor_prepares_role_logs_once_and_records_the_environment(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     original = platform.exec_handler
@@ -265,7 +265,7 @@ async def test_harbor_prepares_role_logs_once_and_records_the_environment(
         return original(iid, proc)
 
     platform.set_exec_handler(execute)
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env, handle = await view(tmp_path, cfg, fleet)
         await env.start()
         await env.start()  # idempotent start must not reset agent outputs
@@ -284,7 +284,7 @@ async def test_harbor_prepares_role_logs_once_and_records_the_environment(
 @pytest.mark.asyncio
 async def test_harbor_log_initialization_failure_leaves_the_handle_to_its_owner(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
     original = platform.exec_handler
@@ -295,7 +295,7 @@ async def test_harbor_log_initialization_failure_leaves_the_handle_to_its_owner(
         return original(iid, proc)
 
     platform.set_exec_handler(execute)
-    fleet = Flotilla(deployment=cfg)
+    fleet = Flotilla(config=cfg)
     try:
         env, handle = await view(tmp_path, cfg, fleet)
         with pytest.raises(RuntimeError, match="initialize Harbor log"):
@@ -311,10 +311,10 @@ async def test_harbor_log_initialization_failure_leaves_the_handle_to_its_owner(
 @pytest.mark.asyncio
 async def test_harbor_reward_read_does_not_hide_lost_environment(
     tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(deployment=cfg) as fleet:
+    async with Flotilla(config=cfg) as fleet:
         env, handle = await view(tmp_path, cfg, fleet)
         await env.start()
         await handle.agent.write_file("/tmp/reward", b"0")

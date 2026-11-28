@@ -1,6 +1,6 @@
-"""One consumer entry point for a deployment.
+"""One consumer entry point for a platform.
 
-Consumers load a deployment once and ask it for everything platform-side: the platform
+Consumers load a platform once and ask it for everything platform-side: the platform
 credential, clients, task planning, declared datasets, setup budgets, capacity peaks, dataset
 validation and read-only runtime layer mounts. They never read the configuration's internal
 tables (backend sections, timeout names, storage settings).
@@ -17,18 +17,18 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 from flotilla.core.anchor import Anchor
 from flotilla.dataset import Dataset, platform_key
 from flotilla.environment import read_env_file
 from flotilla.models.plan import TaskSource, TrialPlan
 from flotilla.platform.base import SharedVolume
-from flotilla.registry import ImageConfigs
 from flotilla.resources import memory
 from flotilla.runtime.client import Flotilla, with_options
 from flotilla.runtime.types import CleanupError, OpenOptions, RuntimeEvent
 
 if TYPE_CHECKING:
+    from flotilla.compose.plan_task import ImageConfigSource
     from flotilla.compose.task import HarborTask
 
 # Phases that bring one environment from creation to started services (seconds, summed worst case).
@@ -85,24 +85,24 @@ OptionsFactory = Callable[[str, TrialPlan], OpenOptions]
 
 
 class Deployment:
-    def __init__(self, config: FlotillaConfig) -> None:
+    def __init__(self, config: PlatformConfig) -> None:
         self._config = config
-        self._image_configs: ImageConfigs | None = None
+        self._image_configs: ImageConfigSource | None = None
 
     @classmethod
-    def load(cls, target: str, *, credentials: str | Path | None = None) -> Deployment:
-        """Import a deployment spec named `package.module:attribute`; optionally bind its credential.
+    def from_toml(cls, path: str | Path, *, credentials: str | Path | None = None) -> Deployment:
+        """Load a platform from its TOML file; optionally bind its credential.
 
-        A consumer holding the spec already passes it to `Deployment(spec)`. This is for a process
-        that only has its name, which is also what `flotilla gc` takes.
+        A consumer holding the config already passes it to `Deployment(config)`. This is for a
+        process that only has a file path, which is also what `flotilla gc` takes.
         """
-        deployment = cls(FlotillaConfig.load(target))
+        deployment = cls(PlatformConfig.from_toml(path))
         if credentials is not None:
             deployment.bind_credentials(credentials)
         return deployment
 
     @property
-    def config(self) -> FlotillaConfig:
+    def config(self) -> PlatformConfig:
         """An independent copy, for callers that need a setting not exposed here."""
         return self._config.model_copy(deep=True)
 
@@ -135,20 +135,17 @@ class Deployment:
         return self._config.resolve_datasets()
 
     def client(self, *, on_event: Callable[[RuntimeEvent], None] | None = None) -> Flotilla:
-        return Flotilla(deployment=self._config, on_event=on_event)
+        return Flotilla(config=self._config, on_event=on_event)
 
     @property
-    def image_configs(self) -> ImageConfigs:
+    def image_configs(self) -> ImageConfigSource:
         """Image configs by digest, for as long as this deployment object lives.
 
         A digest names one config forever, so the only cost of a second task naming the same
         image is a dict lookup. One cache shared by every plan this deployment resolves.
         """
         if self._image_configs is None:
-            self._image_configs = ImageConfigs(
-                credentials=self._config.registry.credentials(),
-                store=self._config.registry.config_cache,
-            )
+            self._image_configs = self._config.image_configs()
         return self._image_configs
 
     def plan_environment(self, task: HarborTask, source: TaskSource, options: OpenOptions | None = None) -> TrialPlan:

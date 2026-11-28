@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
-from flotilla.config import FlotillaConfig
+from flotilla.config import PlatformConfig
 
 SHA = "0" * 64
 
@@ -26,24 +28,41 @@ def config_data(**sections: Any) -> dict[str, Any]:
     return data
 
 
-def config(**sections: Any) -> FlotillaConfig:
-    return FlotillaConfig.from_mapping(config_data(**sections))
+def config(**sections: Any) -> PlatformConfig:
+    return PlatformConfig.from_mapping(config_data(**sections))
 
 
-def importable(spec: FlotillaConfig, name: str = "", attribute: str = "DEPLOYMENT") -> str:
-    """Publish `spec` as an importable module attribute and return its `module:attribute` target.
+def toml_file(spec: PlatformConfig, path: Path) -> Path:
+    """Write `spec` as a TOML file and return its path: a stand-in for a site's platform file.
 
-    A deployment is named by where to import it from, so anything taking that name -- the CLI,
-    `Deployment.load`, a Harbor task source -- needs a spec some module actually holds. This puts
-    one in a synthetic module instead of writing a file. Not for production: nothing unregisters
-    the module, so it lives as long as the process.
+    Anything that loads a platform in its own process -- the CLI, `Deployment.from_toml`, a Harbor
+    task source -- takes a file, so a test holding a config it built needs one written out. The
+    emitter covers exactly what a config model dumps to and uses inline tables throughout; a key
+    holding None is skipped, which reads back as unset.
     """
-    import sys
-    import types
-    import uuid
+    path.write_text(_dump(spec.model_dump(mode="json")) + "\n", encoding="utf-8")
+    return path
 
-    module_name = name or f"flotilla_test_deployment_{uuid.uuid4().hex[:12]}"
-    module = sys.modules.get(module_name) or types.ModuleType(module_name)
-    setattr(module, attribute, spec)
-    sys.modules[module_name] = module
-    return f"{module_name}:{attribute}"
+
+def _dump(data: dict[str, Any]) -> str:
+    return "\n".join(f"{_key(name)} = {_value(value)}" for name, value in data.items() if value is not None)
+
+
+def _key(name: str) -> str:
+    return json.dumps(name)
+
+
+def _value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, int | float):
+        return repr(value)
+    if isinstance(value, dict):
+        return (
+            "{" + ", ".join(f"{_key(name)} = {_value(item)}" for name, item in value.items() if item is not None) + "}"
+        )
+    if isinstance(value, list):
+        return "[" + ", ".join(_value(item) for item in value) + "]"
+    raise AssertionError(f"cannot write {type(value).__name__} as TOML")
