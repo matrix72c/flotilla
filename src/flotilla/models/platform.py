@@ -41,7 +41,7 @@ class ErrorCategory(StrEnum):
 
 
 # Trial stage labels.
-Stage = Literal["prepare", "create", "address", "wire", "hosts", "start", "run"]
+Stage = Literal["prepare", "create", "address", "wire", "hosts", "upload", "start", "run"]
 
 
 class InstanceStatus(StrEnum):

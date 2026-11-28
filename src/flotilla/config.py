@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import posixpath
 import re
 import tomllib
 from collections.abc import Awaitable, Callable, Mapping
@@ -22,6 +23,7 @@ from flotilla.core.runtime import MonitorSettings
 from flotilla.core.trial import TrialSettings
 from flotilla.platform.base import (
     DEVICES,
+    RESERVED_MOUNTS,
     WORK_ROOT,
     Capabilities,
     Clock,
@@ -31,6 +33,7 @@ from flotilla.platform.base import (
     Resources,
     SharedVolume,
     check_root_name,
+    overlaps,
 )
 from flotilla.platform.network import cluster_dns_address
 from flotilla.platform.opensandbox import ExecdSettings, NetworkSettings, StorageSettings
@@ -260,6 +263,7 @@ class Timeouts(_Model):
     address: PositiveFloat = 30.0
     wire: PositiveFloat = 60.0
     hosts: PositiveFloat = 30.0
+    upload: PositiveFloat = 300.0
     prepare: PositiveFloat = 600.0
     start_max: PositiveFloat = 1800.0
     close: PositiveFloat = 60.0
@@ -282,6 +286,25 @@ class Timeouts(_Model):
 
 class Process(_Model):
     poll_interval: PositiveFloat = 2.0
+
+
+class Transfer(_Model):
+    """Client-side transfer settings: where a sandbox keeps its transfer scratch.
+
+    A read-only-root sandbox ignores `scratch_dir` and keeps its scratch on the runtime mount,
+    the one writable directory it has.
+    """
+
+    scratch_dir: str = "/tmp"
+
+    @field_validator("scratch_dir")
+    @classmethod
+    def _scratch_dir(cls, value: str) -> str:
+        if not value.startswith("/") or value.startswith("//") or posixpath.normpath(value) != value:
+            raise ValueError("transfer.scratch_dir must be a canonical absolute path")
+        if any(overlaps(value, reserved) for reserved in RESERVED_MOUNTS):
+            raise ValueError(f"transfer.scratch_dir must not overlap {RESERVED_MOUNTS}")
+        return value
 
 
 class Reaper(_Model):
@@ -503,6 +526,7 @@ class PlatformConfig(_Model):
     limits: Limits = Limits()
     timeouts: Timeouts = Timeouts()
     process: Process = Process()
+    transfer: Transfer = Transfer()
     reaper: Reaper = Reaper()
     resources: ResourceDefaults = ResourceDefaults()
 
@@ -841,6 +865,8 @@ class PlatformConfig(_Model):
             address_timeout_s=t.address,
             wire_timeout_s=t.wire,
             hosts_timeout_s=t.hosts,
+            upload_timeout_s=t.upload,
+            scratch_dir=self.transfer.scratch_dir,
             prepare_timeout_s=t.prepare,
             start_max_s=t.start_max,
             process_poll_s=self.process.poll_interval,

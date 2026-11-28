@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from flotilla.compose.task import HarborTask
 
 # Phases that bring one environment from creation to started services (seconds, summed worst case).
-_SETUP_PHASES = ("create", "address", "wire", "hosts", "prepare", "start_max")
+_SETUP_PHASES = ("create", "address", "wire", "hosts", "upload", "prepare", "start_max")
 
 
 def memory_gib(value: str) -> float:

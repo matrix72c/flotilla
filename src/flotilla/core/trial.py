@@ -44,6 +44,8 @@ class TrialSettings:
     address_timeout_s: float = 30.0
     wire_timeout_s: float = 60.0
     hosts_timeout_s: float = 30.0
+    upload_timeout_s: float = 300.0
+    scratch_dir: str = "/tmp"  # in-sandbox transfer scratch; a read-only root uses the runtime mount
     prepare_timeout_s: float = 600.0
     start_slack_s: float = 120.0
     start_max_s: float = 1800.0

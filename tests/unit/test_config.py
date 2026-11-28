@@ -377,6 +377,15 @@ def test_ingress_extension_is_explicit_and_requires_sandbox_id_linking() -> None
     assert not PlatformConfig.from_mapping(config_data()).platform_capabilities().sandbox_ingress
 
 
+def test_transfer_scratch_is_a_writable_directory_outside_the_reserved_mounts() -> None:
+    assert config().transfer.scratch_dir == "/tmp"
+    assert config(transfer={"scratch_dir": "/var/tmp"}).transfer.scratch_dir == "/var/tmp"
+    with pytest.raises(ValueError, match="canonical absolute path"):
+        config(transfer={"scratch_dir": "tmp"})
+    with pytest.raises(ValueError, match="overlap"):
+        config(transfer={"scratch_dir": "/.flotilla"})
+
+
 def test_the_filesystem_protocol_decides_the_filesystem_capabilities() -> None:
     """Read-only rootfs and tmpfs ride on a lifecycle extension, so the upstream dialect lacks them."""
     upstream = config().platform_capabilities()
