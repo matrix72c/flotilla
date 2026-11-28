@@ -119,3 +119,6 @@ def datasets(
             root=root,
         )
     return out
+
+
+__all__ = ["Dataset", "DatasetError", "datasets", "platform_key"]

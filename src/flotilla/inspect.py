@@ -20,8 +20,8 @@ from flotilla.compose.plan_task import ImageConfigSource, PlanError
 from flotilla.compose.task import TaskError, find_tasks
 from flotilla.config import FlotillaConfig
 from flotilla.core.admission import admission_errors
+from flotilla.dataset import Dataset, DatasetError
 from flotilla.models.plan import TaskSource
-from flotilla.native.dataset import Dataset, DatasetError
 from flotilla.registry import RegistryError
 from flotilla.scan import scan
 

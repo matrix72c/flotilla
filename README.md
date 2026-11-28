@@ -90,32 +90,30 @@ See [Running published tasks](docs/Native_Tasks.md) for path binding and [Deploy
 ```python
 import asyncio
 
-from flotilla import Flotilla, OpenOptions
-from flotilla.native import NativeAttempt
+from flotilla import Deployment, Flotilla, OpenOptions
 
 from myproject.deployment import PLATFORM
 
 
 async def main():
-    dataset = PLATFORM.resolve_datasets()["example"]
+    deployment = Deployment(PLATFORM)
+    dataset = deployment.datasets()["example"]
+    plan = deployment.plan(dataset.source("demo/redis"), OpenOptions(startup_timeout=600, lifetime=300))
     async with Flotilla(deployment=PLATFORM) as fleet:
-        attempt = await NativeAttempt.create(fleet, dataset.source("demo/redis"))
-        try:
-            env = await attempt.open("main", OpenOptions(startup_timeout=600, lifetime=300))
+        async with fleet.environment(plan) as env:
             pong = await env.service("cache").exec(["redis-cli", "ping"], timeout=30)
             print(pong.stdout.decode().strip())
-        finally:
-            await attempt.close()
     assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
 
 
 asyncio.run(main())
 ```
 
-`NativeAttempt` resolves the task directory into one plan per role, creates attempt-private writable
-state and opens those roles. The task's own files are mounted read-only, straight from where they are
-published; only a writable volume is materialized per attempt. Hidden tests are staged only for
-verification.
+`Deployment.plan` resolves the task directory into the trial `open` runs, as a local computation,
+so a caller can check a whole dataset before spending a sandbox on any of it. `fleet.environment`
+opens the plan and releases it on exit. The task's own files are mounted read-only, straight from
+where they are published. Grading is the caller's loop: hidden tests are uploaded and run by the
+verifier, and harbor's own trial machinery drives that order.
 
 Harbor drives the same lifecycle itself, in place of this loop:
 
@@ -158,7 +156,7 @@ Then pick a path:
 |---|---|
 | One Linux machine with Docker, and want to try it | [Local quick start](docs/Local_Quick_Start.md): run OpenSandbox and Flotilla on one machine |
 | Deployment values from whoever runs your sandbox platform | [Quick start](docs/Quick_Start.md): write a task and run it from Python |
-| Harbor tasks such as Terminal-Bench | [Running published tasks](docs/Native_Tasks.md): run a published Harbor-format dataset with `NativeAttempt`, or drive it with `harbor run` itself |
+| Harbor tasks such as Terminal-Bench | [Running published tasks](docs/Native_Tasks.md): run a published Harbor-format dataset from Python, or drive it with `harbor run` itself |
 | A sandbox platform to set up for your team | [Deployment guide](docs/Deployment.md) |
 
 ## Documentation
@@ -166,7 +164,7 @@ Then pick a path:
 **Using Flotilla**
 
 - [Quick start](docs/Quick_Start.md): write a multi-service task and run it.
-- [Running published tasks](docs/Native_Tasks.md): task layout, datasets, the two grading phases, and `flotilla inspect`.
+- [Running published tasks](docs/Native_Tasks.md): task layout, datasets, grading, and `flotilla inspect`.
 - [Runtime API](docs/Runtime_API.md): execution, files, background processes, timeouts, cancellation, and errors.
 - [Compose support](docs/Compose_Support.md): which Compose keys are supported, approximated, or rejected.
 
@@ -178,7 +176,7 @@ Then pick a path:
 
 **Extending Flotilla**
 
-- [SDK surface](docs/SDK.md): what may be imported from `flotilla`, `flotilla.native`, `flotilla.integrations.harbor`, and `flotilla.testing`, and the stability commitments.
+- [SDK surface](docs/SDK.md): what may be imported from `flotilla`, `flotilla.dataset`, `flotilla.integrations.harbor`, and `flotilla.testing`, and the stability commitments.
 - [Integration guide](docs/Integration_Guide.md): use Flotilla from an evaluation runner or RL framework, or run harbor trials directly.
 - [Writing a backend](docs/Writing_a_Backend.md): support another sandbox platform.
 - [Architecture](docs/Architecture.md): internals and terminology.

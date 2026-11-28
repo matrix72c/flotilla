@@ -44,10 +44,8 @@ if TYPE_CHECKING:
     # Modules, not packages: importing this file must not pull the Compose parser in at runtime.
     from flotilla.compose.plan_task import ImageConfigSource
     from flotilla.compose.task import HarborTask
+    from flotilla.dataset import Dataset
     from flotilla.models.plan import TaskSource, TrialPlan
-
-    # The module, not the package: finding a dataset must not pull the Harbor adapters in.
-    from flotilla.native.dataset import Dataset
 
 #: Anchor renewal retry interval (`AnchorSettings.retry_interval_s`); the renew interval cannot be shorter.
 ANCHOR_RETRY_S = AnchorSettings(image="x").retry_interval_s
@@ -644,7 +642,7 @@ class FlotillaConfig(_Model):
 
     def resolve_datasets(self) -> dict[str, Dataset]:
         """The declared datasets, each resolved against the storage root it lives on."""
-        from flotilla.native.dataset import datasets as resolve
+        from flotilla.dataset import datasets as resolve
 
         bindings = {}
         for name, binding in self.datasets.items():
@@ -658,8 +656,8 @@ class FlotillaConfig(_Model):
     def plan_for(self, task: HarborTask, source: TaskSource, configs: ImageConfigSource) -> TrialPlan:
         """Resolve one task into the plan `open` would run, under this deployment's shape.
 
-        The one place a task directory becomes a trial plan: `Deployment.plan_environment`,
-        `NativeAttempt.resolve` and `flotilla inspect` all land here, so a task that plans for one
+        The one place a task directory becomes a trial plan: `Deployment.plan_environment`, the
+        harbor adapter and `flotilla inspect` all land here, so a task that plans for one
         plans for all of them. What one run decides -- resource overrides, external and workspace
         mounts -- is not folded in; `flotilla.runtime.client.with_options` applies it, both to a
         plan resolved here and inside `open`.

@@ -55,22 +55,20 @@ declares both the client path and the platform path, because neither side can in
 import asyncio
 from pathlib import Path
 
-from flotilla import Flotilla, OpenOptions
-from flotilla.native import NativeAttempt
+from flotilla import Deployment, Flotilla, OpenOptions
 
 from myproject.deployment import PLATFORM
 
 
 async def main():
-    dataset = PLATFORM.resolve_datasets()["demo"]
+    deployment = Deployment(PLATFORM)
+    dataset = deployment.datasets()["demo"]
     async with Flotilla(deployment=PLATFORM) as fleet:
         for key in dataset.tasks():
-            async with await NativeAttempt.create(fleet, dataset.source(key)) as attempt:
-                env = await attempt.open("main", OpenOptions(startup_timeout=900, lifetime=600))
+            plan = deployment.plan(dataset.source(key), OpenOptions(startup_timeout=900, lifetime=600))
+            async with fleet.environment(plan) as env:
                 result = await env.agent.exec(["id"], timeout=30)
                 print(result.stdout.decode())
-                verification = await attempt.verify()
-                print(verification)
     assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
 
 
@@ -79,13 +77,14 @@ asyncio.run(main())
 
 `dataset.tasks()` lists every task directory below the root, in a stable order; `dataset.source(key)`
 names one of them on both sides. Your own selection decides which keys to run and how often, so
-duplicates stay duplicate attempts.
+duplicates stay duplicate runs.
 
-The attempt starts services according to the task's dependency and healthcheck rules, using the
+The environment starts services according to the task's dependency and healthcheck rules, using the
 resolved application UID/GID/env/cwd. The task's own files are mounted read-only from where they are
-published, and only a writable volume is materialized per attempt. Hidden tests are staged only for
-verification; separate verifier roles and declared handoffs use the same lifecycle. Closing waits for
-confirmed cleanup. Infrastructure and cleanup failures are not task scores.
+published. Grading is the caller's loop -- hidden tests are uploaded and run by the verifier -- and
+harbor's own trial machinery drives that order; see [running harbor
+trials](Integration_Guide.md#running-harbor-trials). Closing waits for confirmed cleanup.
+Infrastructure and cleanup failures are not task scores.
 
 ## Commands and files
 

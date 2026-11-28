@@ -17,9 +17,9 @@ from pathlib import Path
 import pytest
 
 from flotilla.config import Storage
+from flotilla.dataset import Dataset, DatasetError, datasets, platform_key
 from flotilla.models.plan import ExecContext, Mount, TrialPlan, TrialVolume, Unit
-from flotilla.models.verification import check_against_plans
-from flotilla.native import Artifact, Dataset, DatasetError, Verification, datasets, platform_key
+from flotilla.models.verification import Artifact, Verification, check_against_plans
 from flotilla.platform.base import Resources
 
 IMAGE = "example.invalid/runtime@sha256:" + "a" * 64
@@ -233,7 +233,7 @@ def test_the_installed_package_needs_neither_harbor_nor_a_deployment(tmp_path: P
     assert module.__file__ is not None
     source = Path(module.__file__).parents[1]
     code = (
-        "import sys, flotilla.native.dataset;"
+        "import sys, flotilla.dataset;"
         "bad = sorted(m for m in sys.modules if m.startswith("
         "('flotilla.integrations', 'flotilla.inspect', 'flotilla.anchor_build', 'harbor')));"
         "print(bad); sys.exit(1 if bad else 0)"

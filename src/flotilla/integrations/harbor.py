@@ -1,17 +1,15 @@
 """Harbor environments over Flotilla: a borrowed view, and the task environment that owns one.
 
-Task executions enter through `NativeAttempt`, which owns the workspace and both
-roles. `FlotillaEnvironment.view(handle, ...)` borrows one live handle for
+Each environment instance a Harbor trial creates resolves the task itself and
+opens the one environment its role needs: the agent instance opens main, a
+separate verifier instance opens the verifier. Nothing crosses between the
+instances, so whichever one stops releases exactly what it opened and Harbor's
+own trial loop owns every other part of the handoff.
+
+`FlotillaEnvironment.view(handle, ...)` borrows one live handle for
 Harbor-agent I/O -- exec, uploads, downloads and service stops -- without taking
 lifecycle ownership: resources and network policy were fixed when the owner
 opened the handle, and releasing it is the owner's business.
-
-`FlotillaTaskEnvironment` is that owner, driven by Harbor's own trial loop:
-`harbor run --env flotilla.integrations.harbor:FlotillaTaskEnvironment --ek
-deployment=<module:attribute> --path <task under a declared dataset>`. The two
-environment instances Harbor creates for one trial -- the agent's and a separate
-verifier's -- find the same attempt through a registry keyed by the trial
-directory, and the handoff between them is the attempt's own agent-phase gate.
 """
 
 from __future__ import annotations
@@ -23,7 +21,7 @@ import json
 import logging
 import shutil
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +38,10 @@ from pydantic import Field
 
 from flotilla import Flotilla
 from flotilla._io import owned_io
+from flotilla.compose.harbor_source import task_environments
+from flotilla.compose.task import HarborTask
 from flotilla.config import FlotillaConfig
 from flotilla.models.plan import TaskSource, TrialPlan
-from flotilla.native import NativeAttempt
 from flotilla.runtime.environment import Environment, Service
 from flotilla.runtime.types import OpenOptions
 
@@ -393,20 +392,8 @@ _VIEW_PARAMETERS = frozenset(
 
 _module_logger = logging.getLogger(__name__)
 
-#: One trial's attempt while any of its Harbor environment instances lives, keyed by trial dir.
-_registrations: dict[Path, _TrialRegistration] = {}
 _fleets: dict[str, Flotilla] = {}
-_configs: dict[str, FlotillaConfig] = {}
 _exit_registered = False
-
-
-@dataclass
-class _TrialRegistration:
-    """The attempt a trial runs on, plus the fleet it was created under."""
-
-    attempt: NativeAttempt
-    fleet: Flotilla
-    target: str
 
 
 class FlotillaTaskOptions(EnvironmentOptions):  # type: ignore[misc]
@@ -421,17 +408,11 @@ class FlotillaTaskOptions(EnvironmentOptions):  # type: ignore[misc]
 
 
 async def shutdown() -> None:
-    """Close every attempt and fleet this process opened through the task environment.
+    """Close every fleet this process opened through the task environment.
 
     Harbor's CLI can rely on interpreter exit; a process embedding harbor calls this to
     release the fleet's platform resources deterministically.
     """
-    for key, registration in list(_registrations.items()):
-        try:
-            await registration.attempt.close()
-        except Exception:
-            _module_logger.exception("closing the attempt for %s failed", key)
-        _registrations.pop(key, None)
     for target, fleet in list(_fleets.items()):
         try:
             report = await fleet.close()
@@ -455,16 +436,12 @@ def _shutdown_at_exit() -> None:
 
 
 def _config_for(target: str) -> FlotillaConfig:
-    """Load a deployment once per process; both instances of a trial share the spec."""
-    cfg = _configs.get(target)
-    if cfg is None:
-        cfg = FlotillaConfig.load(target)
-        _configs[target] = cfg
-    return cfg
+    """Load a deployment by its `module:attribute` name; each instance resolves its own copy."""
+    return FlotillaConfig.load(target)
 
 
 def _fleet_for(target: str) -> Flotilla:
-    """One fleet per deployment for the whole process, started by the first attempt."""
+    """One fleet per deployment for the whole process, started by the first instance that opens."""
     global _exit_registered
     fleet = _fleets.get(target)
     if fleet is None:
@@ -479,8 +456,8 @@ def _fleet_for(target: str) -> Flotilla:
 def _task_source(cfg: FlotillaConfig, task_root: Path) -> TaskSource:
     """Match the directory Harbor resolved a task from against the declared datasets.
 
-    Harbor hands the environment a local directory; the attempt needs the dataset-relative
-    key the platform stages from, which only the deployment's declared mapping supplies.
+    Harbor hands the environment a local directory; a plan needs the dataset-relative key
+    the platform stages from, which only the deployment's declared mapping supplies.
     """
     root = task_root.resolve()
     for dataset in cfg.resolve_datasets().values():
@@ -499,14 +476,34 @@ def _task_source(cfg: FlotillaConfig, task_root: Path) -> TaskSource:
     )
 
 
-class FlotillaTaskEnvironment(FlotillaEnvironment):
-    """The environment a Harbor trial runs on, owning the attempt underneath it.
+def _role_environment(fleet: Flotilla, source: TaskSource, task_root: Path, *, verifier: bool) -> TrialPlan:
+    """Resolve the one environment this instance's role runs: main, or the separate verifier.
 
-    One process holds one fleet per deployment and one attempt per trial. The agent instance
-    creates the attempt and opens the main role; a shared verifier -- grading inside the agent
-    environment -- enters grading through its tests upload, which staging supersedes; a separate
-    verifier instance stages and opens the grading role itself. Whichever instance is last
-    closes the attempt.
+    Harbor names each instance's role in its session id, and the task's own declaration says
+    whether a second environment exists to open. Multi-step tasks declaring more than one
+    verifier environment are refused the same way the two-role contract always was.
+    """
+    cfg = fleet.config
+    environments = task_environments(task_root, compose_environment=cfg.runtime_params)
+    if len(environments) > 2:
+        raise ValueError("a task has at most two environments: the agent's and a separate verifier's")
+    if verifier and len(environments) < 2:
+        raise ValueError(
+            "the task grades in the agent environment: a separate Harbor verifier needs "
+            "tests/docker-compose.yaml or [verifier].environment.docker_image, or declare "
+            '[verifier] environment_mode = "shared"'
+        )
+    task: HarborTask = environments[1 if verifier else 0]
+    return cfg.plan_for(task, source, fleet.image_configs)
+
+
+class FlotillaTaskEnvironment(FlotillaEnvironment):
+    """The environment a Harbor trial runs on, owning the environment underneath it.
+
+    Each instance resolves the task from its own directory and opens its own role on the
+    process's fleet: the agent instance opens main, a separate verifier instance opens the
+    verifier. `stop` releases what this instance opened, nothing else; Harbor's trial loop
+    owns the order and the transfers between the two.
     """
 
     options_model = FlotillaTaskOptions
@@ -535,8 +532,6 @@ class FlotillaTaskEnvironment(FlotillaEnvironment):
         # flotilla trial -- the fold below carries the override into `OpenOptions` instead.
         self._fold_cpus, self._fold_memory_mb = self._split_resource_overrides(kwargs)
         self._declared_policy = kwargs.get("network_policy")
-        self._registration: _TrialRegistration | None = None
-        self._grading_entered = False
         self._verifier_instance = False
         super().__init__(*args, cfg=_config_for(deployment), **kwargs)
         self._verifier_instance = _VERIFIER_SESSION_INFIX in self.session_id
@@ -578,105 +573,19 @@ class FlotillaTaskEnvironment(FlotillaEnvironment):
         self._check_resources()
         if force_build:
             raise ValueError("force_build is unsupported: images come from the platform workspace compiler")
-        if self._verifier_instance:
-            await self._start_verifier_instance()
-        else:
-            await self._start_agent_instance()
+        fleet = _fleet_for(self.options.deployment)
+        source = _task_source(fleet.config, self.environment_dir.parent)
+        plan = _role_environment(fleet, source, self.environment_dir.parent, verifier=self._verifier_instance)
+        self._environment = await fleet.open(plan, self._open_options(plan))
         if not self._initialized:
             await self.initialize()
             self._initialized = True
 
-    async def _start_agent_instance(self) -> None:
-        key = self.trial_paths.trial_dir
-        if key in _registrations:
-            raise RuntimeError(f"a flotilla attempt is already registered for trial {key}")
-        target = self.options.deployment
-        fleet = _fleet_for(target)
-        source = _task_source(fleet.config, self.environment_dir.parent)
-        task = NativeAttempt.resolve(fleet, source)
-        attempt = await NativeAttempt.create(fleet, task)
-        try:
-            self._environment = await attempt.open("main", self._open_options(task.plans["main"]))
-        except BaseException as primary:
-            try:
-                await attempt.close()
-            except BaseException as cleanup:
-                primary.add_note(f"attempt cleanup after a failed open failed: {cleanup!r}")
-            raise
-        _registrations[key] = self._registration = _TrialRegistration(attempt, fleet, target)
-
-    async def _start_verifier_instance(self) -> None:
-        registration = _registrations.get(self.trial_paths.trial_dir)
-        if registration is None:
-            raise RuntimeError(
-                f"no flotilla attempt is registered for trial {self.trial_paths.trial_dir}: "
-                "verification runs on a trial this process opened, so regrades and grading in "
-                "another process are unsupported"
-            )
-        attempt = registration.attempt
-        verification = attempt.task.verification
-        if verification is None:
-            raise ValueError("the task declares no verification interface, so there is nothing to grade")
-        if verification.role != "verifier":
-            raise ValueError(
-                "the task grades in the agent environment: a separate Harbor verifier needs "
-                "tests/docker-compose.yaml or [verifier].environment.docker_image, or declare "
-                '[verifier] environment_mode = "shared"'
-            )
-        # Idempotent: the agent instance's stop ended the phase and released main already.
-        await attempt.end_agent_phase()
-        await attempt.stage_verification()
-        self._environment = await attempt.open_verification_role(
-            self._open_options(attempt.task.plans[verification.role])
-        )
-        self._registration = registration
-
     async def stop(self, delete: bool = True) -> None:
-        registration, self._registration = self._registration, None
-        self._environment = None
-        if registration is None:
-            return
-        attempt = registration.attempt
-        verification = attempt.task.verification
-        if self._verifier_instance or verification is None or verification.role == "main" or self._grading_entered:
-            # Grading ran in main, finished here, or never runs: this instance ends the attempt.
-            await attempt.close()
-            _registrations.pop(self.trial_paths.trial_dir, None)
-        else:
-            # A separate verifier instance follows this one: release the agent's environment
-            # now and keep the workspace for grading to read.
-            await attempt.end_agent_phase()
-
-    async def upload_dir(self, source_dir: Path | str, target_dir: str) -> None:
-        if self._grading_upload(target_dir):
-            # Harbor's shared verifier uploads the tests it is about to run; the same published
-            # tests are already staged for grading, so this upload is the handoff itself.
-            await self._enter_grading()
-            return
-        await super().upload_dir(source_dir, target_dir)
-
-    def _grading_upload(self, target_dir: str) -> bool:
-        registration = self._registration
-        if self._verifier_instance or registration is None or self._grading_entered:
-            return False
-        if registration.attempt.task.verification is None:
-            return False
-        return target_dir == str(EnvironmentPaths.for_os(self.os).tests_dir)
-
-    async def _enter_grading(self) -> None:
-        registration = self._registration
-        assert registration is not None
-        attempt = registration.attempt
-        verification = attempt.task.verification
-        assert verification is not None
-        await attempt.end_agent_phase()
-        await attempt.stage_verification()
-        # Role "main" returns the environment the agent used; role "verifier" opens the separate
-        # grading environment the agent phase released its budget for.
-        self._environment = await attempt.open_verification_role(
-            self._open_options(attempt.task.plans[verification.role])
-        )
-        self._grading_entered = True
+        """Release this instance's environment. Harbor decides the order; `delete` is a no-op here."""
+        environment, self._environment = self._environment, None
+        if environment is not None:
+            await environment.release()
 
 
 __all__ = ["FlotillaEnvironment", "FlotillaTaskEnvironment", "FlotillaTaskOptions", "shutdown"]

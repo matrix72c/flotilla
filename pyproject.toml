@@ -160,7 +160,7 @@ forbidden_modules = [
   "flotilla.inspect",
   "flotilla.testing",
   "flotilla.deployment",
-  "flotilla.native",
+  "flotilla.dataset",
 ]
 
 [[tool.importlinter.contracts]]
@@ -192,7 +192,7 @@ forbidden_modules = [
   "flotilla.inspect",
   "flotilla.testing",
   "flotilla.deployment",
-  "flotilla.native",
+  "flotilla.dataset",
   "flotilla.registry",
   "flotilla.environment",
 ]
@@ -221,7 +221,6 @@ forbidden_modules = [
   "flotilla.platform",
   "flotilla.core",
   "flotilla.runtime",
-  "flotilla.native",
   "flotilla.backends",
   "flotilla.scan",
   "flotilla.share",
@@ -234,6 +233,7 @@ forbidden_modules = [
   "flotilla.inspect",
   "flotilla.testing",
   "flotilla.deployment",
+  "flotilla.dataset",
   "flotilla.registry",
   "flotilla.environment",
 ]
@@ -250,7 +250,7 @@ source_modules = [
   "flotilla.share",
   "flotilla.capabilities",
   "flotilla.config",
-  "flotilla.native",
+  "flotilla.dataset",
 ]
 forbidden_modules = [
   "flotilla.integrations",
@@ -266,24 +266,14 @@ type = "forbidden"
 source_modules = ["flotilla.runtime"]
 forbidden_modules = ["flotilla.integrations", "flotilla.cli", "flotilla.probe", "flotilla.testing", "flotilla.deployment"]
 
-# The runtime opens and manages environments; it does not resolve task directories or grade
-# attempts, which is what compose and native are for. Config is allowed between them and plans
-# lazily, so only direct imports are checked here.
+# The runtime opens and manages environments; it does not resolve task directories, which is
+# what compose is for. Config is allowed between them and plans lazily, so only direct imports
+# are checked here.
 [[tool.importlinter.contracts]]
 name = "runtime does not plan or grade tasks"
 type = "forbidden"
 source_modules = ["flotilla.runtime"]
-forbidden_modules = ["flotilla.compose", "flotilla.native"]
-allow_indirect_imports = true
-
-# The attempt layer composes the runtime and compose; everything platform-side goes through the
-# runtime's manager, everything shared through models. The runtime itself sits below core and
-# config, so only direct imports are checked here.
-[[tool.importlinter.contracts]]
-name = "native drives the runtime, not the platform"
-type = "forbidden"
-source_modules = ["flotilla.native"]
-forbidden_modules = ["flotilla.platform", "flotilla.core"]
+forbidden_modules = ["flotilla.compose"]
 allow_indirect_imports = true
 
 # The runtime creates sandboxes; checking a dataset against a deployment is a separate job.

@@ -6,7 +6,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -15,7 +15,6 @@ from flotilla import Flotilla, OpenOptions
 from flotilla.config import FlotillaConfig
 from flotilla.deployment import Deployment, RuntimeLayers, memory_gib
 from flotilla.models.plan import ExecContext, TaskSource, TrialPlan, Unit
-from flotilla.native.runtime import NativeAttempt
 from flotilla.platform.base import Resources
 from flotilla.testing.config import importable
 from flotilla.testing.planning import FakeConfigs
@@ -88,6 +87,7 @@ def offline_registry(monkeypatch: pytest.MonkeyPatch) -> None:
         self.image_configs = FakeConfigs()  # type: ignore[assignment]
 
     monkeypatch.setattr(Flotilla, "__init__", patched)
+    monkeypatch.setattr(Deployment, "image_configs", property(lambda self: FakeConfigs()))
 
 
 @pytest.fixture
@@ -213,29 +213,18 @@ def test_runtime_layers_require_a_section(tmp_path: Path) -> None:
         Deployment.load(path).runtime_layers()
 
 
-class FakeAttempt:
-    """Real resolution, fake sandboxes: the point is which roles `validate` opens, not that it can."""
+def _recording_open(opened: list[str]) -> Any:
+    """Real planning, fake opens: the point is which environments `validate` opens, not that it can."""
 
-    opened: ClassVar[list[str]] = []
-    resolve: ClassVar[Any] = NativeAttempt.resolve
+    async def fake_open(fleet: Flotilla, plan: TrialPlan, options: OpenOptions | None = None) -> Any:
+        opened.append(plan.task)
 
-    @classmethod
-    async def create(cls, fleet: Any, source: Any, options: Any = None) -> FakeAttempt:
-        return cls()
-
-    async def open(self, role: str, options: Any) -> Any:
-        FakeAttempt.opened.append(role)
-
-        async def check() -> None:
+        async def noop() -> None:
             return None
 
-        return SimpleNamespace(check=check)
+        return SimpleNamespace(check=noop, release=noop)
 
-    async def release(self, role: str) -> None:
-        return None
-
-    async def close(self) -> None:
-        return None
+    return fake_open
 
 
 async def _clean_close(self: Any, timeout: float | None = None) -> Any:
@@ -246,9 +235,9 @@ async def _clean_close(self: Any, timeout: float | None = None) -> Any:
 async def test_validate_reports_tasks_and_never_opens_the_verifier(
     published: tuple[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("flotilla.native.runtime.NativeAttempt", FakeAttempt)
+    opened: list[str] = []
+    monkeypatch.setattr(Flotilla, "open", _recording_open(opened))
     monkeypatch.setattr(Flotilla, "close", _clean_close)
-    FakeAttempt.opened = []
     seen: list[str] = []
 
     def options(role: str, plan: TrialPlan) -> Any:
@@ -263,22 +252,22 @@ async def test_validate_reports_tasks_and_never_opens_the_verifier(
     assert [r.passed for r in results] == [True, False, True]
     assert results[0].task == "datasets/rel/ds/task-a"
     assert results[0].roles == [{"role": "main", "uid": 0, "gid": 0}]
-    assert len(results[0].environments) == 2  # both roles are still sized for admission
+    assert len(results[0].environments) == 2  # both environments are still sized for admission
     assert results[1].error is not None
-    assert FakeAttempt.opened == ["main", "main"] and seen == ["main", "main"]
+    assert opened == ["task-a", "task-a"] and seen == ["main", "main"]
 
 
 @pytest.mark.asyncio
 async def test_validate_starts_main_when_it_is_also_the_verifier(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("flotilla.native.runtime.NativeAttempt", FakeAttempt)
+    opened: list[str] = []
+    monkeypatch.setattr(Flotilla, "open", _recording_open(opened))
     monkeypatch.setattr(Flotilla, "close", _clean_close)
-    FakeAttempt.opened = []
     path = write_deployment(build_dataset(tmp_path / "data", shared=True))
     deployment = Deployment.load(path)
     (result,) = await deployment.validate([deployment.datasets()["rel"].source("ds/task-a")], sandboxes=True)
-    assert result.passed and FakeAttempt.opened == ["main"]
+    assert result.passed and opened == ["task-a"]
 
 
 def test_dataset_peak_keeps_duplicates_and_is_local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -286,10 +275,10 @@ def test_dataset_peak_keeps_duplicates_and_is_local(tmp_path: Path, monkeypatch:
     hot = build_dataset(tmp_path / "hot", services=3, cpu="2")
     path = write_deployment(ordinary, datasets={"hot": hot})
 
-    def forbidden(*args: Any, **kwargs: Any) -> None:
-        pytest.fail("capacity inspection must not create attempts")
+    async def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("capacity inspection must not open environments")
 
-    monkeypatch.setattr("flotilla.native.runtime.NativeAttempt.create", forbidden)
+    monkeypatch.setattr(Flotilla, "open", forbidden)
     deployment = Deployment.load(path)
     declared = deployment.datasets()
     sources = [declared["rel"].source("ds/task-a")] * 2 + [declared["hot"].source("ds/task-a")]

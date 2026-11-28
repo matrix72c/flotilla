@@ -1,9 +1,9 @@
-"""The owning task environment, driven the way Harbor's single-step trial drives it.
+"""The owning task environment, driven the way Harbor's trial drives it.
 
 Each test builds the world Harbor would see: a deployment naming a published dataset, a task
-under that dataset, and the two environment instances a trial creates. The calls follow
-Harbor's own order -- agent phase, artifact collection, grading, stop -- so the environment's
-registry, handoff, and cleanup are exercised on the paths the real caller takes.
+under that dataset, and the environment instances a trial creates. The calls follow Harbor's
+own order -- agent phase, artifact collection, grading, stop -- so each instance's task
+resolution, transfers, and cleanup are exercised on the paths the real caller takes.
 """
 
 from __future__ import annotations
@@ -23,16 +23,16 @@ from flotilla.integrations import harbor as harbor_integration
 from flotilla.integrations.harbor import FlotillaTaskEnvironment, shutdown
 from flotilla.models.plan import TaskSource
 from flotilla.platform.base import InstanceSpec
-from flotilla.testing.attempt import AttemptHarness, prepared_source, write_task
 from flotilla.testing.config import importable
 from flotilla.testing.planning import DATASET_ROOT, FakeConfigs
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as runtime_deployment
+from flotilla.testing.task import TaskHarness, prepared_source, write_task
 
 deployment = runtime_deployment
 
 IMAGE = "example.invalid/unit@sha256:" + "c" * 64
-World = tuple[str, TaskSource, AttemptHarness]
+World = tuple[str, TaskSource, TaskHarness]
 
 
 @pytest.fixture(autouse=True)
@@ -48,14 +48,10 @@ def offline_image_configs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def fresh_registry() -> Iterator[None]:
-    harbor_integration._registrations.clear()
+def fresh_fleets() -> Iterator[None]:
     harbor_integration._fleets.clear()
-    harbor_integration._configs.clear()
     yield
-    harbor_integration._registrations.clear()
     harbor_integration._fleets.clear()
-    harbor_integration._configs.clear()
 
 
 def world(
@@ -69,7 +65,7 @@ def world(
 ) -> World:
     """Write and publish one task, then declare its dataset in an importable deployment."""
     cfg, platform, tree = deployment
-    harness = AttemptHarness(platform, tree, monkeypatch)
+    harness = TaskHarness(platform, monkeypatch)
     source = prepared_source(
         tmp_path, platform, tree, name=name, image=IMAGE, verifier=verifier, shared_verifier=shared_verifier
     )
@@ -109,16 +105,8 @@ def volume_of(spec: InstanceSpec, mount_path: str) -> Any:
     return matches[0] if matches else None
 
 
-def leave_answer(harness: AttemptHarness) -> bytes:
-    """The agent's graded artifact, on the writable mount the task gave it."""
-    answer = f"{harness.workspace_key}/artifacts/agent/answer.txt"
-    harness.tree.files.add(answer)
-    harness.platform.tree_contents[answer] = b"agent-owned-answer"
-    return b"agent-owned-answer"
-
-
 @pytest.mark.asyncio
-async def test_shared_grading_enters_through_the_tests_upload(
+async def test_shared_grading_runs_on_the_uploaded_tests(
     tmp_path: Path,
     deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
@@ -127,24 +115,17 @@ async def test_shared_grading_enters_through_the_tests_upload(
     trial = tmp_path / "trial"
     agent = environment(target, source, trial, "tb1__env")
     await agent.start()
-    registration = harbor_integration._registrations[trial]
-    assert registration is not None
-    harness.workspace_key = registration.attempt.workspace.key
-    answer = leave_answer(harness)
+    (agent_iid,) = units(harness.platform)
+    answer = harness.leave_answer(agent_iid)
     await agent.exec("true")
 
-    # The tests mount is live from the start, but its content stays hidden while the agent works.
-    main = harness.platform.spec_of(units(harness.platform)[0])
-    tests = volume_of(main, "/tests")
-    assert tests is not None and tests.read_only
-    assert harness.platform.tree_contents.get(f"{harness.workspace_key}/tests/test.sh") is None
-
-    # Harbor's shared verifier, in the order verify() issues it.
+    # Harbor's shared verifier, in the order _run_shared_verifier issues it: clean the reward
+    # paths, upload the tests, run them, read the reward back.
     await agent.exec("rm -f -- /logs/verifier/reward.txt /logs/verifier/reward.json", user="root")
     tests_copy = tmp_path / "tests-copy"
     tests_copy.mkdir()
     (tests_copy / "test.sh").write_text("#!/bin/sh\nexit 0\n")
-    await agent.upload_dir(tests_copy, "/tests")  # the handoff: staging supersedes the copy
+    await agent.upload_dir(tests_copy, "/tests")  # the real transfer channel, not a mount
     await agent.exec("chmod +x /tests/test.sh", user="root")
     with agent.with_default_user("root"):
         await agent.exec("/tests/test.sh > /logs/verifier/test-stdout.txt 2>&1")
@@ -152,70 +133,95 @@ async def test_shared_grading_enters_through_the_tests_upload(
     await agent.download_dir("/logs/verifier", downloaded)
     assert (downloaded / "reward.txt").read_bytes() == b"reward:" + answer
 
-    # Staging put the published tests on the hidden mount; the upload itself was superseded.
-    assert harness.platform.tree_contents[f"{harness.workspace_key}/tests/test.sh"] is not None
+    # The upload landed in the sandbox, and grading read the artifact the agent left.
+    assert harness.files[(agent_iid, "/tests/test.sh")] is not None
     (spec,) = harness.verification_specs
     assert spec.argv[2].startswith("/tests/test.sh")
 
     await agent.stop()
-    assert trial not in harbor_integration._registrations
     await shutdown()
     assert harness.platform.instances() == []
 
 
 @pytest.mark.asyncio
-async def test_separate_verifier_instance_stages_and_closes(
+async def test_separate_verifier_instance_opens_its_own_environment(
     tmp_path: Path,
     deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Harbor's separate mode: both instances own an environment, and each releases its own."""
     target, source, harness = world(tmp_path, deployment, monkeypatch, "tb2", verifier=True)
     trial = tmp_path / "trial"
     agent = environment(target, source, trial, "tb2__env")
     await agent.start()
-    registration = harbor_integration._registrations[trial]
-    assert registration is not None
-    harness.workspace_key = registration.attempt.workspace.key
-    answer = leave_answer(harness)
+    (agent_iid,) = units(harness.platform)
+    answer = harness.leave_answer(agent_iid)
     await agent.exec("true")
 
-    # Separate mode: harbor stops main for sidecar evidence, then retires the agent environment.
-    await agent.stop_service("main")
-    await agent.stop()
-    assert trial in harbor_integration._registrations  # the attempt waits for its verifier
-
+    # Harbor collects the artifacts while the agent environment is still open, then opens the
+    # verifier environment beside it.
+    artifacts = tmp_path / "collected"
+    await agent.download_dir("/logs/artifacts", artifacts)
     verifier = environment(target, source, trial, "tb2__verifier__trial", environment_dir="tests")
     await verifier.start()
-    # Bundled tests: no upload; grading runs from the staged mount in the verifier environment.
+    verifier_iid = next(iid for iid in units(harness.platform) if iid != agent_iid)
+
+    # The re-materialized artifacts are uploaded to their original source path.
     await verifier.exec("rm -f -- /logs/verifier/reward.txt /logs/verifier/reward.json", user="root")
+    await verifier.upload_dir(artifacts, "/logs/artifacts")
     with verifier.with_default_user("root"):
         await verifier.exec("/tests/test.sh > /logs/verifier/test-stdout.txt 2>&1")
     downloaded = tmp_path / "verifier-logs"
     await verifier.download_dir("/logs/verifier", downloaded)
     assert (downloaded / "reward.txt").read_bytes() == b"reward:" + answer
+    assert harness.files[(verifier_iid, "/logs/artifacts/answer.txt")] == answer
 
+    # Harbor stops the verifier environment first, the agent's only afterwards.
     await verifier.stop()
-    assert trial not in harbor_integration._registrations
+    assert agent_iid in units(harness.platform) and verifier_iid not in units(harness.platform)
+    await agent.stop()
     await shutdown()
     assert harness.platform.instances() == []
 
 
 @pytest.mark.asyncio
-async def test_stop_closes_an_ungraded_attempt(
+async def test_verifier_instance_resolves_its_own_task(
     tmp_path: Path,
     deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verifier disabled or agent failure: no upload, no grading, and stop still cleans up."""
-    target, source, harness = world(tmp_path, deployment, monkeypatch, "tb3", shared_verifier=True)
+    """A regrade or cross-process verifier needs no agent instance this process ever opened."""
+    target, source, harness = world(tmp_path, deployment, monkeypatch, "tb3", verifier=True)
+    verifier = environment(target, source, tmp_path / "trial", "tb3__verifier__trial", environment_dir="tests")
+    await verifier.start()
+    (verifier_iid,) = units(harness.platform)
+    harness.leave_answer(verifier_iid)
+    with verifier.with_default_user("root"):
+        await verifier.exec("/tests/test.sh > /logs/verifier/test-stdout.txt 2>&1")
+    downloaded = tmp_path / "verifier-logs"
+    await verifier.download_dir("/logs/verifier", downloaded)
+    assert (downloaded / "reward.txt").read_bytes() == b"reward:agent-owned-answer"
+    await verifier.stop()
+    await shutdown()
+    assert harness.platform.instances() == []
+
+
+@pytest.mark.asyncio
+async def test_stop_releases_an_ungraded_environment(
+    tmp_path: Path,
+    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifier disabled or agent failure: no grading, and stop still releases the environment."""
+    target, source, harness = world(tmp_path, deployment, monkeypatch, "tb4", shared_verifier=True)
     trial = tmp_path / "trial"
-    agent = environment(target, source, trial, "tb3__env")
+    agent = environment(target, source, trial, "tb4__env")
     await agent.start()
-    harness.workspace_key = harbor_integration._registrations[trial].attempt.workspace.key
-    leave_answer(harness)
+    (agent_iid,) = units(harness.platform)
+    harness.leave_answer(agent_iid)
     await agent.exec("true")
     await agent.stop()
-    assert trial not in harbor_integration._registrations
+    assert units(harness.platform) == []
     await shutdown()
     assert harness.platform.instances() == []
 
@@ -226,30 +232,14 @@ async def test_task_without_verification_stops_clean(
     deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target, source, harness = world(tmp_path, deployment, monkeypatch, "tb4")
+    target, source, harness = world(tmp_path, deployment, monkeypatch, "tb5")
     trial = tmp_path / "trial"
-    agent = environment(target, source, trial, "tb4__env")
+    agent = environment(target, source, trial, "tb5__env")
     await agent.start()
     await agent.exec("true")
     await agent.stop()
-    assert trial not in harbor_integration._registrations
     await shutdown()
     assert harness.platform.instances() == []
-
-
-@pytest.mark.asyncio
-async def test_verifier_without_a_registered_attempt_is_rejected(
-    tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A regrade or a cross-process verifier finds no attempt this process opened."""
-    target, source, _ = world(tmp_path, deployment, monkeypatch, "tb5", verifier=True)
-    verifier = environment(target, source, tmp_path / "trial", "tb5__verifier__trial", environment_dir="tests")
-    with pytest.raises(RuntimeError, match="no flotilla attempt is registered"):
-        await verifier.start()
-    await verifier.stop()  # harbor stops the environment even when start failed
-    await shutdown()
 
 
 @pytest.mark.asyncio
@@ -271,33 +261,19 @@ async def test_verifier_instance_for_a_shared_task_is_rejected(
 
 
 @pytest.mark.asyncio
-async def test_task_outside_declared_datasets_is_rejected(
+async def test_agent_instance_plans_the_first_environment(
     tmp_path: Path,
     deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A task Harbor copied to its workspace, or a hub/git task, never grades."""
-    target, _, harness = world(tmp_path, deployment, monkeypatch, "tb7")
-    rogue = write_task(tmp_path / "outside")
-    agent = environment(target, TaskSource(local=rogue / "ds/task-a"), tmp_path / "trial", "rogue__env")
-    with pytest.raises(ValueError, match="under no dataset the deployment declares"):
-        await agent.start()
-    await shutdown()
-    assert harness.platform.instances() == []
-
-
-@pytest.mark.asyncio
-async def test_second_agent_instance_for_one_trial_is_rejected(
-    tmp_path: Path,
-    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target, source, _ = world(tmp_path, deployment, monkeypatch, "tb8", shared_verifier=True)
-    trial = tmp_path / "trial"
-    agent = environment(target, source, trial, "tb8__env")
+    """The session id picks the role: without the verifier infix an instance gets main."""
+    target, source, harness = world(tmp_path, deployment, monkeypatch, "tb7", verifier=True)
+    agent = environment(target, source, tmp_path / "trial", "tb7__env")
     await agent.start()
-    with pytest.raises(RuntimeError, match="already registered"):
-        await environment(target, source, trial, "tb8__env-again").start()
+    (agent_iid,) = units(harness.platform)
+    spec = harness.platform.spec_of(agent_iid)
+    # Main runs the task's own Compose project: the input bind is its giveaway.
+    assert volume_of(spec, "/input") is not None
     await agent.stop()
     await shutdown()
 
@@ -308,16 +284,32 @@ async def test_cpu_and_memory_overrides_fold_into_the_trial(
     deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target, source, harness = world(tmp_path, deployment, monkeypatch, "tb9", shared_verifier=True)
-    agent = environment(target, source, tmp_path / "trial", "tb9__env", override_cpus=2, override_memory_mb=2048)
+    target, source, harness = world(tmp_path, deployment, monkeypatch, "tb8", shared_verifier=True)
+    agent = environment(target, source, tmp_path / "trial", "tb8__env", override_cpus=2, override_memory_mb=2048)
     await agent.start()
     spec = harness.platform.spec_of(units(harness.platform)[0])
     assert spec.resources.cpu == "2"
     assert spec.resources.memory == "2048Mi"  # canonical form of 2048MiB
     with pytest.raises(ValueError, match="override_storage_mb is unsupported"):
-        environment(target, source, tmp_path / "trial", "tb9__env2", override_storage_mb=1024)
+        environment(target, source, tmp_path / "trial", "tb8__env2", override_storage_mb=1024)
     await agent.stop()
     await shutdown()
+
+
+@pytest.mark.asyncio
+async def test_task_outside_declared_datasets_is_rejected(
+    tmp_path: Path,
+    deployment: tuple[FlotillaConfig, FakePlatform, SharedTree],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task Harbor copied to its workspace, or a hub/git task, never opens."""
+    target, _, harness = world(tmp_path, deployment, monkeypatch, "tb9")
+    rogue = write_task(tmp_path / "outside")
+    agent = environment(target, TaskSource(local=rogue / "ds/task-a"), tmp_path / "trial", "rogue__env")
+    with pytest.raises(ValueError, match="under no dataset the deployment declares"):
+        await agent.start()
+    await shutdown()
+    assert harness.platform.instances() == []
 
 
 def test_missing_deployment_option_names_the_flag(

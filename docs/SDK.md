@@ -1,8 +1,8 @@
 # SDK surface
 
 What a consumer, and an extension package built on Flotilla, may import -- and what each side
-may rely on. The surface is `import flotilla` for the runtime, `flotilla.native` for graded
-attempts, `flotilla.integrations.harbor` for running harbor trials, and `flotilla.testing` for
+may rely on. The surface is `import flotilla` for the runtime, `flotilla.dataset` for published
+datasets, `flotilla.integrations.harbor` for running harbor trials, and `flotilla.testing` for
 contract tests. Modules below those are internal: the import contracts in `pyproject.toml` pin
 the layer graph, not module layouts, so deep imports move without notice.
 
@@ -35,30 +35,23 @@ the layer graph, not module layouts, so deep imports move without notice.
 | `ResourceReservation` | The admission budget of one environment, locally computed |
 | `RuntimeEvent` | One diagnostic event, delivered best-effort to `on_event` |
 
-## Imported from `flotilla.native`
+## Imported from `flotilla.dataset`
 
 | Symbol | What it is |
 |---|---|
-| `NativeAttempt` | One private attempt at a graded task, in two phases: the agent's, then grading |
-| `VerificationResult` | The grading outcome: exit code, output, collected outputs |
 | `Dataset` | A directory of task directories, as the client and the platform see it |
 | `DatasetError` | A dataset root is unusable: not a directory, not on declared storage, no tasks |
 | `datasets` | Resolve the deployment's declared datasets against their storage roots |
 | `platform_key` | Map a host path or PVC identity to a storage key; never guess a prefix |
-| `Artifact` | An output directory the agent writes, handed to grading afterwards |
-| `Verification` | How an attempt is graded: what runs, where, which outputs are collected |
-
-`NativeAttempt` and `VerificationResult` import lazily, so metadata-only use (datasets,
-artifacts, verification shapes) does not load the scheduler.
 
 ## Imported from `flotilla.integrations.harbor`
 
 | Symbol | What it is |
 |---|---|
-| `FlotillaTaskEnvironment` | The environment a harbor trial runs on: owns the `NativeAttempt`, both grading modes, and the per-process fleet |
+| `FlotillaTaskEnvironment` | The environment a harbor trial runs on: resolves its own task and role, opens and releases its own environment, and the per-process fleet |
 | `FlotillaTaskOptions` | Its `--ek` options: `deployment` as `module:attribute` |
 | `FlotillaEnvironment` | A borrowed view over one live handle: exec, file transfer, service stops |
-| `shutdown` | Close every attempt and fleet this process opened; harbor's CLI may rely on exit instead |
+| `shutdown` | Close every fleet this process opened; harbor's CLI may rely on exit instead |
 
 The module is not re-exported at the top level -- `import flotilla` stays harbor-free -- and
 its names import harbor itself, which is a required dependency of the distribution.
@@ -67,8 +60,8 @@ its names import harbor itself, which is a required dependency of the distributi
 
 Contract-test doubles for downstreams, shipped in the wheel behind the `testing` extra:
 fake clocks, a fake registry (`FakeConfigs`), task-tree planning fixtures, a fake platform
-(`FakePlatform`, `SharedTree`), and an attempt harness (`AttemptHarness`, `prepared_source`)
-that drives a real `NativeAttempt` -- both grading phases included -- on that platform. The
+(`FakePlatform`, `SharedTree`), and a task harness (`TaskHarness`, `prepared_source`)
+that drives a real task environment -- transfers and grading included -- on that platform. The
 runtime never imports it. See [the integration guide](Integration_Guide.md).
 
 ## Stability
@@ -80,19 +73,18 @@ an extension can plan around:
 - The tables above. Names are added without notice; a removal or a signature change is a
   changelog entry, and every table is checked against its package's `__all__` by a unit
   test, so the doc and the surface cannot drift apart silently.
-- The grading phase contract: `open` during the agent phase, then `end_agent_phase`,
-  `stage_verification`, `open_verification_role` in that order, each once, with `verify` the
-  default composition. An extension that drives the steps itself today keeps working when
-  the internals change.
-- The layer graph: `models` at the bottom, `compose` offline, the runtime free of compose and
-  native, native above both. The import contracts enforce it in CI, so an extension importing
-  from a layer finds the same layer below it in every version.
+- The harbor adapter's ownership contract: each environment instance resolves its own task and
+  role and releases exactly what it opened; grading is the caller's loop, in harbor's own order.
+  An extension that drives a trial through harbor keeps working when the internals change.
+- The layer graph: `models` at the bottom, `compose` offline, the runtime free of compose. The
+  import contracts enforce it in CI, so an extension importing from a layer finds the same
+  layer below it in every version.
 
 ## Errors: whose fault, and what to do
 
-Grading returns an outcome; infrastructure fails by raising. A `VerificationResult.exit_code`
+Grading returns an outcome; infrastructure fails by raising. A grading command's exit code
 is the task's own result -- including nonzero -- and never an exception. Everything that
-raises instead is about running the attempt, and an extension mapping retries onto its own
+raises instead is about running the environment, and an extension mapping retries onto its own
 protocol has two attributes to read: `FlotillaError.category` and `FlotillaError.retryable`.
 
 | Situation | Raised type | Category | Retry |

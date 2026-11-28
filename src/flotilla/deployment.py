@@ -19,9 +19,9 @@ from typing import TYPE_CHECKING, Any
 
 from flotilla.config import FlotillaConfig
 from flotilla.core.anchor import Anchor
+from flotilla.dataset import Dataset, platform_key
 from flotilla.environment import read_env_file
 from flotilla.models.plan import TaskSource, TrialPlan
-from flotilla.native.dataset import Dataset, platform_key
 from flotilla.platform.base import SharedVolume
 from flotilla.registry import ImageConfigs
 from flotilla.resources import memory
@@ -154,9 +154,9 @@ class Deployment:
     def plan_environment(self, task: HarborTask, source: TaskSource, options: OpenOptions | None = None) -> TrialPlan:
         """Resolve a task directory already read into the trial `open` would create, creating nothing.
 
-        A graded task is read once and planned once per role: `NativeAttempt.resolve` does that
-        and lands each environment here. Read the task through `plan` instead when there is only
-        one environment to plan.
+        A graded task is read once and planned once per environment: `validate` and the harbor
+        adapter land each environment here. Read the task through `plan` instead when there is
+        only one environment to plan.
         """
         plan = self._config.plan_for(task, source, self.image_configs)
         return with_options(plan, options or OpenOptions())
@@ -215,17 +215,28 @@ class Deployment:
         resource = self.client().client_reservation().resources["anchor"]
         return {"cpu": float(resource["cpu"]), "memory_gib": memory_gib(resource["memory"])}
 
-    def dataset_peak(self, sources: Iterable[TaskSource]) -> DatasetPeak:
-        """Largest single-role demand across tasks; a local calculation needing only the registry."""
-        from flotilla.native.runtime import NativeAttempt
+    def _environments_of(self, source: TaskSource) -> list[HarborTask]:
+        """The task's environments in `main`, `verifier` order, refusing more than the two roles.
 
+        Reading the directory is local, so callers use this to size or validate a whole dataset
+        before spending a sandbox on any of it.
+        """
+        from flotilla.compose.harbor_source import task_environments
+
+        environments = task_environments(source.local, compose_environment=self._config.runtime_params)
+        if len(environments) > 2:
+            raise ValueError("a task has at most two environments: the agent's and a separate verifier's")
+        return environments
+
+    def dataset_peak(self, sources: Iterable[TaskSource]) -> DatasetPeak:
+        """Largest single-environment demand across tasks; a local calculation needing only the registry."""
         fleet = self.client()
         peak: dict[str, float] = {}
         records = 0
         for source in sources:
             records += 1
-            # A separate verification role releases main before acquiring its own resources.
-            for plan in NativeAttempt.resolve(fleet, source).plans.values():
+            for environment in self._environments_of(source):
+                plan = self.plan_environment(environment, source)
                 reservation = fleet.reservation(plan)
                 resources = reservation.resources.values()
                 cpu = sum(float(r["cpu"]) for r in resources)
@@ -288,45 +299,37 @@ class Deployment:
     async def validate(
         self, sources: Iterable[TaskSource], *, sandboxes: bool = False, options: OptionsFactory | None = None
     ) -> list[TaskValidation]:
-        """Validate every task; optionally start each non-verifier role once.
+        """Validate every task; optionally start each non-verifier environment once.
 
         Each failure is recorded on its task rather than raised, so one malformed task does not
         hide the rest of the dataset. `options` supplies per-role open options in sandbox mode.
+        A separate verifier environment is opened only through grading after a run; a shared
+        verifier is main itself, which must still start here.
         """
-        # Keep `import flotilla` light: the attempt lifecycle loads only when validating.
-        from flotilla.native.runtime import NativeAttempt
-
         fleet = self.client()
         results: list[TaskValidation] = []
         try:
             for source in sources:
                 result = TaskValidation(task=source.key or str(source.local))
                 results.append(result)
-                attempt = None
                 try:
-                    resolved = NativeAttempt.resolve(fleet, source)
-                    attempt = await NativeAttempt.create(fleet, resolved)
-                    verification = resolved.verification
-                    verifier = verification.role if verification is not None else None
-                    for role, plan in resolved.plans.items():
+                    environments = self._environments_of(source)
+                    roles = ["main"] if len(environments) == 1 else ["main", "verifier"]
+                    for role, environment in zip(roles, environments, strict=True):
+                        plan = self.plan_environment(environment, source)
                         result.environments.append(asdict(fleet.reservation(plan)))
-                        # A separate verifier role only opens through verify() after a run;
-                        # a shared verifier is main itself, which must still start here.
-                        if not sandboxes or (role == verifier and role != "main"):
+                        if not sandboxes or role == "verifier":
                             continue
-                        handle = await attempt.open(role, options(role, plan) if options else OpenOptions())
+                        handle = await fleet.open(plan, options(role, plan) if options else OpenOptions())
                         try:
                             context = plan.units[plan.agent].context
                             result.roles.append({"role": role, "uid": context.uid, "gid": context.gid})
                             await handle.check()
                         finally:
-                            await attempt.release(role)
+                            await handle.release()
                     result.passed = True
                 except Exception as exc:
                     result.error = f"{type(exc).__name__}: {exc}"
-                finally:
-                    if attempt is not None:
-                        await attempt.close()
         finally:
             report = await fleet.close()
             if not report.clean:
