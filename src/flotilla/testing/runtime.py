@@ -48,7 +48,7 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Platfor
     platform.initial_files["/etc/hosts"] = b"127.0.0.1 localhost\n"
     tree = SharedTree(platform)
     tree.dirs.update({"", "share", "share/releases", "share/releases/test", "share/releases/test/bin"})
-    # Each declared read-only input root must exist before the client starts; a dataset lives on one.
+    # Each declared read-only input root must exist before the client starts.
     tree.dirs.update(SharedTree.input_key(name) for name in cfg.inputs)
     for path, content in [("share/releases/test/RELEASE.json", blob), ("share/releases/test/bin/busybox", busybox)]:
         tree.files.add(path)
@@ -73,7 +73,7 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Platfor
 def task() -> TrialPlan:
     return TrialPlan(
         task="test",
-        task_files=None,
+        task_dir=Path("/task"),
         agent_service="main",
         units={
             "main": Unit(

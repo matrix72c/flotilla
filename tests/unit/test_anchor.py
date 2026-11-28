@@ -610,8 +610,6 @@ async def test_stat_retry_wait_stops_on_cancellation_or_deactivation(
         "execute",
         "mkdir",
         "remove",
-        "copy_tree",
-        "copy_contents",
         "listdir",
         "chmod",
         "chown",
@@ -631,8 +629,6 @@ async def test_non_stat_operations_never_replay_transport_failures(
         "execute": (("helper",),),
         "mkdir": ("dest",),
         "remove": ("dest",),
-        "copy_tree": ("source", "dest"),
-        "copy_contents": ("source", "dest"),
         "listdir": ("source",),
         "chmod": ("dest", 0o755),
         "chown": ("dest", 1, 1),
@@ -858,14 +854,8 @@ async def test_named_input_roots_are_mounted_read_only_and_only_read(
 
     platform.set_exec_handler(handler)
     assert anchor.path("releases/r", root="datasets") == "/flotilla-inputs/datasets/releases/r"
-    await anchor.copy_tree("releases/r/src", "launches/L1/t/w", stage="prepare", src_root="datasets")
-    await anchor.copy_contents("releases/r/tests", "launches/L1/a/tests", stage="prepare", src_root="datasets")
     assert await anchor.exists("", stage="prepare", root="runtimes")
     assert seen == [
-        ("mkdir", "-p", "--", "/flotilla-root/launches/L1/t"),
-        ("cp", "-a", "--", "/flotilla-inputs/datasets/releases/r/src", "/flotilla-root/launches/L1/t/w"),
-        ("mkdir", "-p", "--", "/flotilla-root/launches/L1/a/tests"),
-        ("cp", "-a", "--", "/flotilla-inputs/datasets/releases/r/tests/.", "/flotilla-root/launches/L1/a/tests"),
         ("ls", "-d", "--", "/flotilla-inputs/runtimes"),
     ]
 

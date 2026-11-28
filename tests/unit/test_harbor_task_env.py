@@ -1,9 +1,9 @@
 """The owning task environment, driven the way Harbor's trial drives it.
 
-Each test builds the world Harbor would see: a deployment naming a published dataset, a task
-under that dataset, and the environment instances a trial creates. The calls follow Harbor's
-own order -- agent phase, artifact collection, grading, stop -- so each instance's task
-resolution, transfers, and cleanup are exercised on the paths the real caller takes.
+Each test builds the world Harbor would see: a deployment, a task directory named by the run,
+and the environment instances a trial creates. The calls follow Harbor's own order -- agent
+phase, artifact collection, grading, stop -- so each instance's task resolution, transfers,
+and cleanup are exercised on the paths the real caller takes.
 """
 
 from __future__ import annotations
@@ -17,22 +17,20 @@ from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.paths import TrialPaths
 
 from flotilla import Flotilla
-from flotilla.config import DatasetBinding, PlatformConfig
+from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.integrations import harbor as harbor_integration
 from flotilla.integrations.harbor import FlotillaTaskEnvironment, shutdown
-from flotilla.models.plan import TaskSource
-from flotilla.platform.base import InstanceSpec
 from flotilla.testing.config import toml_file
-from flotilla.testing.planning import DATASET_ROOT, FakeConfigs
+from flotilla.testing.planning import FakeConfigs
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as runtime_deployment
-from flotilla.testing.task import TaskHarness, prepared_source, write_task
+from flotilla.testing.task import TaskHarness, prepared_source
 
 deployment = runtime_deployment
 
 IMAGE = "example.invalid/unit@sha256:" + "c" * 64
-World = tuple[Path, TaskSource, TaskHarness]
+World = tuple[Path, Path, TaskHarness]
 
 
 @pytest.fixture(autouse=True)
@@ -63,21 +61,16 @@ def world(
     verifier: bool = False,
     shared_verifier: bool = False,
 ) -> World:
-    """Write and publish one task, then declare its dataset in a platform TOML file."""
-    cfg, platform, tree = deployment
+    """Write one task and the platform file a run's `--ek config` names."""
+    cfg, platform, _tree = deployment
     harness = TaskHarness(platform, monkeypatch)
-    source = prepared_source(
-        tmp_path, platform, tree, name=name, image=IMAGE, verifier=verifier, shared_verifier=shared_verifier
-    )
-    bound = cfg.model_copy(
-        update={"datasets": {name: DatasetBinding(local_root=tmp_path / name, platform_root=name, input=DATASET_ROOT)}}
-    )
-    return toml_file(bound, tmp_path / "platform.toml"), source, harness
+    source = prepared_source(tmp_path, name=name, image=IMAGE, verifier=verifier, shared_verifier=shared_verifier)
+    return toml_file(cfg, tmp_path / "platform.toml"), source, harness
 
 
 def environment(
     target: Path,
-    source: TaskSource,
+    task_dir: Path,
     trial: Path,
     session_id: str,
     *,
@@ -86,7 +79,7 @@ def environment(
 ) -> FlotillaTaskEnvironment:
     """Build one environment instance the way Harbor's factory would."""
     return FlotillaTaskEnvironment(
-        environment_dir=source.local / environment_dir,
+        environment_dir=task_dir / environment_dir,
         environment_name="task",
         session_id=session_id,
         trial_paths=TrialPaths(trial),
@@ -98,11 +91,6 @@ def environment(
 
 def units(platform: FakePlatform) -> list[str]:
     return [iid for iid in platform.iids() if platform.spec_of(iid).labels.get(labels.ROLE) == labels.ROLE_UNIT]
-
-
-def volume_of(spec: InstanceSpec, mount_path: str) -> Any:
-    matches = [v for v in spec.volumes if v.mount_path == mount_path]
-    return matches[0] if matches else None
 
 
 @pytest.mark.asyncio
@@ -271,9 +259,8 @@ async def test_agent_instance_plans_the_first_environment(
     agent = environment(target, source, tmp_path / "trial", "tb7__env")
     await agent.start()
     (agent_iid,) = units(harness.platform)
-    spec = harness.platform.spec_of(agent_iid)
-    # Main runs the task's own Compose project: the input bind is its giveaway.
-    assert volume_of(spec, "/input") is not None
+    # Main runs the task's own Compose project: its read-only input is uploaded into the sandbox.
+    assert harness.files[(agent_iid, "/input/data.txt")] == b"static input"
     await agent.stop()
     await shutdown()
 
@@ -296,22 +283,6 @@ async def test_cpu_and_memory_overrides_fold_into_the_trial(
     await shutdown()
 
 
-@pytest.mark.asyncio
-async def test_task_outside_declared_datasets_is_rejected(
-    tmp_path: Path,
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A task Harbor copied to its workspace, or a hub/git task, never opens."""
-    target, _, harness = world(tmp_path, deployment, monkeypatch, "tb9")
-    rogue = write_task(tmp_path / "outside")
-    agent = environment(target, TaskSource(local=rogue / "ds/task-a"), tmp_path / "trial", "rogue__env")
-    with pytest.raises(ValueError, match="under no dataset the platform config declares"):
-        await agent.start()
-    await shutdown()
-    assert harness.platform.instances() == []
-
-
 def test_missing_config_option_names_the_flag(
     tmp_path: Path,
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
@@ -320,7 +291,7 @@ def test_missing_config_option_names_the_flag(
     _, source, _ = world(tmp_path, deployment, monkeypatch, "tb10")
     with pytest.raises(ValueError, match="config option is required"):
         FlotillaTaskEnvironment(
-            environment_dir=source.local / "environment",
+            environment_dir=source / "environment",
             environment_name="task",
             session_id="tb10__env",
             trial_paths=TrialPaths(tmp_path / "trial"),

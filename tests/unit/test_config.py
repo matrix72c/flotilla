@@ -491,31 +491,22 @@ def test_legacy_probe_target_defaults_to_echo() -> None:
     assert cfg.probe_settings().targets[0].service == "echo"
 
 
-def test_datasets_default_to_the_work_root(tmp_path: Path) -> None:
-    cfg = config(inputs={}, datasets={"tb": {"local_root": str(tmp_path), "platform_root": "datasets/tb"}})
-    assert cfg.inputs == {} and cfg.datasets["tb"].input is None
-    assert cfg.storage_settings_for("work") == cfg.storage_settings()
-    assert cfg.anchor_settings().inputs == ()
+def test_datasets_are_declared_by_runs_not_specs() -> None:
+    with pytest.raises(ValidationError, match=r"\[datasets\] was removed"):
+        config(datasets={"tb": {"local_root": "/r", "platform_root": "datasets/tb"}})
 
 
-def test_named_inputs_bind_datasets_and_the_anchor(tmp_path: Path) -> None:
+def test_named_inputs_bind_the_anchor(tmp_path: Path) -> None:
     cfg = config(
         storage={"host_path": "@user", "root_subpath": "work"},
         inputs={
             "datasets": {"host_path": "@user:owner", "root_subpath": "datasets"},
             "runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"},
         },
-        datasets={
-            "tb": {"local_root": str(tmp_path), "platform_root": "tb/r1", "input": "datasets"},
-            "local": {"local_root": str(tmp_path), "platform_root": "sets/r2"},
-        },
     )
     assert cfg.storage_settings().root == "host:@user/work"
     assert cfg.storage_settings_for("datasets").root == "host:@user:owner/datasets"
     assert set(cfg.input_settings()) == {"datasets", "runtimes"}
-    # Each dataset resolves against the storage root it was declared on, the work root by default.
-    resolved = cfg.resolve_datasets()
-    assert {name: ds.root for name, ds in resolved.items()} == {"tb": "datasets", "local": "work"}
     assert cfg.anchor_settings().inputs == ("datasets", "runtimes")
     assert cfg.anchor_settings(workspace=True).inputs == ("datasets", "runtimes")
 
@@ -525,7 +516,6 @@ def test_named_inputs_bind_datasets_and_the_anchor(tmp_path: Path) -> None:
     [
         ({"inputs": {"work": {"host_path": "@user"}}}, "work"),
         ({"inputs": {"Bad": {"host_path": "@user"}}}, "name"),
-        ({"datasets": {"tb": {"local_root": "/r", "platform_root": "tb/r1", "input": "missing"}}}, "missing"),
         (
             {
                 "agent_runtime": {
@@ -570,8 +560,6 @@ def test_agent_runtime_is_typed_and_layer_agnostic(tmp_path: Path) -> None:
 
 def test_a_client_side_path_must_be_absolute() -> None:
     """A spec outlives the directory it was written in, so a relative path has no anchor left."""
-    with pytest.raises(ValidationError, match=r"datasets\.tb"):
-        config(datasets={"tb": {"local_root": "data/tb", "platform_root": "datasets/tb"}})
     with pytest.raises(ValidationError, match=r"agent_runtime\.layers\.node"):
         config(
             inputs={"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}},

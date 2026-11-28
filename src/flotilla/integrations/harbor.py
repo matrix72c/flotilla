@@ -41,7 +41,7 @@ from flotilla._io import owned_io
 from flotilla.compose.harbor_source import task_environments
 from flotilla.compose.task import HarborTask
 from flotilla.config import PlatformConfig
-from flotilla.models.plan import TaskSource, TrialPlan
+from flotilla.models.plan import TrialPlan
 from flotilla.runtime.environment import Environment, Service
 from flotilla.runtime.types import OpenOptions
 
@@ -453,30 +453,7 @@ def _fleet_for(path: str) -> Flotilla:
     return fleet
 
 
-def _task_source(cfg: PlatformConfig, task_root: Path) -> TaskSource:
-    """Match the directory Harbor resolved a task from against the declared datasets.
-
-    Harbor hands the environment a local directory; a plan needs the dataset-relative key
-    the platform stages from, which only the platform config's declared mapping supplies.
-    """
-    root = task_root.resolve()
-    for dataset in cfg.resolve_datasets().values():
-        local = dataset.local.resolve()
-        if root == local:
-            continue
-        try:
-            relative = root.relative_to(local)
-        except ValueError:
-            continue
-        return dataset.source(relative.as_posix())
-    raise ValueError(
-        f"task directory {task_root} is under no dataset the platform config declares: flotilla grades "
-        "published datasets only. Run harbor with --path on a checkout of a declared dataset; "
-        "hub and git tasks are copied out of one."
-    )
-
-
-def _role_environment(fleet: Flotilla, source: TaskSource, task_root: Path, *, verifier: bool) -> TrialPlan:
+def _role_environment(fleet: Flotilla, task_root: Path, *, verifier: bool) -> TrialPlan:
     """Resolve the one environment this instance's role runs: main, or the separate verifier.
 
     Harbor names each instance's role in its session id, and the task's own declaration says
@@ -494,7 +471,7 @@ def _role_environment(fleet: Flotilla, source: TaskSource, task_root: Path, *, v
             '[verifier] environment_mode = "shared"'
         )
     task: HarborTask = environments[1 if verifier else 0]
-    return cfg.plan_for(task, source, fleet.image_configs)
+    return cfg.plan_for(task, task_root, fleet.image_configs)
 
 
 class FlotillaTaskEnvironment(FlotillaEnvironment):
@@ -554,8 +531,8 @@ class FlotillaTaskEnvironment(FlotillaEnvironment):
         super().preflight(kwargs)
         options = cls.parse_options(kwargs)
         if options is not None:
-            # Fail a bad platform file or an unusable dataset declaration before queueing.
-            _config_for(options.config).resolve_datasets()
+            # Fail a bad platform file before queueing.
+            _config_for(options.config)
 
     def _open_options(self, plan: TrialPlan) -> OpenOptions:
         override: dict[str, str] = {}
@@ -573,8 +550,7 @@ class FlotillaTaskEnvironment(FlotillaEnvironment):
         if force_build:
             raise ValueError("force_build is unsupported: images come from the platform workspace compiler")
         fleet = _fleet_for(self.options.config)
-        source = _task_source(fleet.config, self.environment_dir.parent)
-        plan = _role_environment(fleet, source, self.environment_dir.parent, verifier=self._verifier_instance)
+        plan = _role_environment(fleet, self.environment_dir.parent, verifier=self._verifier_instance)
         self._environment = await fleet.open(plan, self._open_options(plan))
         if not self._initialized:
             await self.initialize()

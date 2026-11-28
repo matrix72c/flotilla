@@ -34,7 +34,7 @@ CONFIG_HELP = "platform configuration file (TOML)"
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="flotilla", description="inspect published tasks and operate a deployment's sandbox storage"
+        prog="flotilla", description="inspect task directories and operate a deployment's sandbox storage"
     )
     sub = parser.add_subparsers(dest="command", required=True)
     command = sub.add_parser(
@@ -42,8 +42,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     command.add_argument(
         "tasks",
-        nargs="*",
-        help="declared dataset names, or local task directories; omitted means every declared dataset",
+        nargs="+",
+        help="local task directories, or roots holding them",
     )
     command.add_argument("--config", required=True, type=Path, help=CONFIG_HELP)
     command.add_argument("--out", type=Path, help="write the full JSON report here as well as to stdout")
@@ -107,7 +107,7 @@ def _inspect(args: argparse.Namespace) -> int:
     from flotilla.inspect import inspect_source, sources_of
 
     cfg = PlatformConfig.from_toml(args.config)
-    sources = sources_of(cfg, args.tasks)
+    sources = sources_of(args.tasks)
     configs = cfg.image_configs()
     reports = [inspect_source(cfg, source, configs) for source in sources]
     failed = [report for report in reports if not report.planned]

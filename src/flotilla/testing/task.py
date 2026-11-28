@@ -11,7 +11,6 @@ no network.
 from __future__ import annotations
 
 import io
-import shutil
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -19,11 +18,9 @@ from typing import Any
 import pytest
 
 from flotilla.core import labels
-from flotilla.dataset import Dataset
-from flotilla.models.plan import TaskSource
 from flotilla.platform.base import ExecResult, InstanceHandle, ProcessSpec
-from flotilla.testing.planning import APP, DATASET_ROOT
-from flotilla.testing.platform import FakePlatform, SharedTree
+from flotilla.testing.planning import APP
+from flotilla.testing.platform import FakePlatform
 
 #: The grading command `flotilla.compose.verification` derives for a task that ships `tests/`.
 VERIFY_COMMAND = ("bash", "/tests/test.sh")
@@ -36,12 +33,12 @@ REWARD_PATH = "/logs/verifier/reward.txt"
 
 
 def write_task(base: Path, *, image: str = APP, verifier: bool = True, shared_verifier: bool = False) -> Path:
-    """Write one published task directory: a read-only bind input, an instruction, hidden tests.
+    """Write one task directory: a read-only bind input, an instruction, hidden tests.
 
     `verifier` gives the task a separate verifier environment, so grading runs in a second
     environment; `shared_verifier` ships the tests without one, so grading runs in main.
     Neither flag writes tests at all, which leaves a task with no grading contract.
-    Returns the dataset root, with the task at `ds/task-a` below it.
+    Returns the base directory, with the task at `ds/task-a` below it.
     """
     task = base / "ds" / "task-a"
     files = task / "environment" / "input"
@@ -65,39 +62,19 @@ def write_task(base: Path, *, image: str = APP, verifier: bool = True, shared_ve
 
 def prepared_source(
     tmp: Path,
-    platform: FakePlatform,
-    tree: SharedTree,
     *,
     name: str,
     image: str = APP,
     verifier: bool = True,
     shared_verifier: bool = False,
-) -> TaskSource:
-    """Write one task under `tmp`, publish it on the fake shared tree, and name its source.
+) -> Path:
+    """Write one task under `tmp` and return its directory: what a run is handed.
 
-    The published copy is separate from the client-side directory, because the two sides of a
-    dataset are separate in production too: the client reads the task through the client path
-    while the platform mounts what it sees.
+    The client reads the task directory itself -- uploads and volume sources both come from
+    it -- so there is nothing to stage anywhere else.
     """
     root = write_task(tmp / name, image=image, verifier=verifier, shared_verifier=shared_verifier)
-    platform_copy = tmp / f"platform-copy-{name}"
-    shutil.copytree(root, platform_copy, symlinks=True)
-    stage_dataset(platform, tree, tree.input_key(DATASET_ROOT, name), platform_copy)
-    return Dataset(root, name, root=DATASET_ROOT).source("ds/task-a")
-
-
-def stage_dataset(platform: FakePlatform, tree: SharedTree, key: str, root: Path) -> None:
-    """Place a dataset copy on the fake shared storage as tree entries for mount operations."""
-    for path in sorted(root.rglob("*")):
-        entry = f"{key}/{path.relative_to(root).as_posix()}"
-        info = path.lstat()
-        if path.is_dir():
-            tree.dirs.add(entry)
-        else:
-            tree.files.add(entry)
-            platform.tree_contents[entry] = path.read_bytes()
-            tree.modes[entry] = oct(info.st_mode & 0o777)
-        tree.owners[entry] = f"{info.st_uid}:{info.st_gid}"
+    return root / "ds" / "task-a"
 
 
 class TaskHarness:
@@ -114,6 +91,7 @@ class TaskHarness:
     def __init__(self, platform: FakePlatform, monkeypatch: pytest.MonkeyPatch) -> None:
         self.platform = platform
         self.files: dict[tuple[str, str], bytes] = {}
+        self.dirs: set[tuple[str, str]] = set()
         self.verification_specs: list[ProcessSpec] = []
         original_exec, original_read = platform.exec, platform.read_file
 
@@ -131,12 +109,6 @@ class TaskHarness:
 
         monkeypatch.setattr(platform, "exec", execute)
         monkeypatch.setattr(platform, "read_file", read)
-
-    def stage_dataset(self, key: str, root: Path) -> None:
-        """Place a dataset copy on this harness's shared tree."""
-        tree = self.platform.shared_tree
-        assert tree is not None
-        stage_dataset(self.platform, tree, key, root)
 
     def write(self, iid: str, path: str, data: bytes) -> None:
         """Place a file in one sandbox's modeled tree, as its own process would."""
@@ -213,10 +185,14 @@ class TaskHarness:
     def _extract(self, iid: str, data: bytes, target: str) -> None:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
             for member in archive:
-                assert member.isfile(), f"unexpected archive member: {member.name}"
+                assert member.isdir() or member.isfile(), f"unexpected archive member: {member.name}"
+                path = f"{target.rstrip('/')}/{member.name}"
+                if member.isdir():
+                    self.dirs.add((iid, path))
+                    continue
                 stream = archive.extractfile(member)
                 assert stream is not None
-                self.files[(iid, f"{target.rstrip('/')}/{member.name}")] = stream.read()
+                self.files[(iid, path)] = stream.read()
 
 
-__all__ = ["VERIFY_COMMAND", "TaskHarness", "prepared_source", "stage_dataset", "write_task"]
+__all__ = ["VERIFY_COMMAND", "TaskHarness", "prepared_source", "write_task"]

@@ -160,7 +160,6 @@ forbidden_modules = [
   "flotilla.inspect",
   "flotilla.testing",
   "flotilla.deployment",
-  "flotilla.dataset",
 ]
 
 [[tool.importlinter.contracts]]
@@ -192,7 +191,6 @@ forbidden_modules = [
   "flotilla.inspect",
   "flotilla.testing",
   "flotilla.deployment",
-  "flotilla.dataset",
   "flotilla.registry",
   "flotilla.environment",
 ]
@@ -233,7 +231,6 @@ forbidden_modules = [
   "flotilla.inspect",
   "flotilla.testing",
   "flotilla.deployment",
-  "flotilla.dataset",
   "flotilla.registry",
   "flotilla.environment",
 ]
@@ -250,7 +247,6 @@ source_modules = [
   "flotilla.share",
   "flotilla.capabilities",
   "flotilla.config",
-  "flotilla.dataset",
 ]
 forbidden_modules = [
   "flotilla.integrations",
@@ -276,7 +272,7 @@ source_modules = ["flotilla.runtime"]
 forbidden_modules = ["flotilla.compose"]
 allow_indirect_imports = true
 
-# The runtime creates sandboxes; checking a dataset against a deployment is a separate job.
+# The runtime creates sandboxes; checking task directories against a deployment is a separate job.
 [[tool.importlinter.contracts]]
 name = "runtime does not inspect or scan"
 type = "forbidden"

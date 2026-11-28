@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -76,7 +77,7 @@ async def _ready(
 
 def _plan(**units: Unit) -> TrialPlan:
     units = units or {"main": _unit(), "db": _unit()}
-    return TrialPlan(task="t", task_files=None, units=units, agent_service=next(iter(units)))
+    return TrialPlan(task="t", task_dir=Path("/task"), units=units, agent_service=next(iter(units)))
 
 
 # ───────────────────────────── Liveness confirmation ─────────────────────────────

@@ -1,4 +1,4 @@
-"""Check a dataset without creating anything: plan every task and report what fails.
+"""Check a set of tasks without creating anything: plan every task and report what fails.
 
 Planning is the same code `open` runs -- every environment definition the task declares, the
 deployment's agent overlay, and the same admission list the manager enforces -- so a task that
@@ -20,8 +20,6 @@ from flotilla.compose.plan_task import ImageConfigSource, PlanError
 from flotilla.compose.task import TaskError, find_tasks
 from flotilla.config import PlatformConfig
 from flotilla.core.admission import admission_errors
-from flotilla.dataset import Dataset, DatasetError
-from flotilla.models.plan import TaskSource
 from flotilla.registry import RegistryError
 from flotilla.scan import scan
 
@@ -51,12 +49,12 @@ class TaskReport:
         return data
 
 
-def inspect_source(cfg: PlatformConfig, source: TaskSource, configs: ImageConfigSource) -> TaskReport:
-    """Plan one task against this deployment. Never raises: a bad task is a report, not an exception."""
-    key = source.key or str(source.local)
+def inspect_source(cfg: PlatformConfig, task_dir: Path, configs: ImageConfigSource) -> TaskReport:
+    """Plan one task directory against this deployment. Never raises: a bad task is a report, not an exception."""
+    key = str(task_dir)
     caps = cfg.platform_capabilities()
     try:
-        definitions = task_environments(source.local, compose_environment=cfg.runtime_params)
+        definitions = task_environments(task_dir, compose_environment=cfg.runtime_params)
     except (TaskError, ValueError, OSError) as exc:
         return TaskReport(task=key, planned=False, error=f"{type(exc).__name__}: {exc}")
 
@@ -76,7 +74,7 @@ def inspect_source(cfg: PlatformConfig, source: TaskSource, configs: ImageConfig
             continue  # a task already known not to open costs no registry read
         # Only now does anything leave the machine: one registry read per image not already cached.
         try:
-            plan = cfg.plan_for(definition, source, configs)
+            plan = cfg.plan_for(definition, task_dir, configs)
         except (PlanError, RegistryError, ValueError, OSError) as exc:
             return TaskReport(
                 task=key,
@@ -91,42 +89,23 @@ def inspect_source(cfg: PlatformConfig, source: TaskSource, configs: ImageConfig
     return report if rejected else TaskReport(task=key, planned=True, services=services, warnings=tuple(warnings))
 
 
-def sources_of(cfg: PlatformConfig, targets: list[str]) -> list[TaskSource]:
-    """What to inspect: a declared dataset by name, or task directories under local paths.
+def sources_of(targets: list[str]) -> list[Path]:
+    """What to inspect: the task directories below each target, which may itself be one task.
 
-    A dataset name is the form that matters, because that is what a run is given and it carries the
-    platform key a plan has to be checked against. A path is for a dataset not declared yet; those
-    tasks are planned with no platform key, so a plan's storage rules are not exercised.
+    A run is pointed at a task directory or at a root holding many, and this walks the same
+    shape: every directory with a `task.toml` below a target is a task, and a target naming
+    none is an error rather than a silent no-op.
     """
     if not targets:
-        declared = cfg.resolve_datasets()
-        if not declared:
-            raise DatasetError("the deployment declares no datasets; name a task directory instead")
-        return [source for dataset in declared.values() for source in _dataset_sources(dataset)]
-    sources: list[TaskSource] = []
+        raise ValueError("name a task directory or a root holding task directories to inspect")
+    sources: list[Path] = []
     for target in targets:
-        if dataset := cfg.datasets.get(target):
-            resolved = Dataset.from_platform_root(
-                dataset.local_root,
-                dataset.platform_root,
-                storage=cfg.storage_settings_for(dataset.input or "work"),
-                root=dataset.input or "work",
-            )
-            sources.extend(_dataset_sources(resolved))
-            continue
         path = Path(target).expanduser().absolute()
-        if not path.is_dir():
-            raise DatasetError(f"{target} is neither a declared dataset nor a directory")
         found = sorted(find_tasks([path]))
         if not found:
-            raise DatasetError(f"no task directory below {path}")
-        # No platform key: a dataset not declared yet has none, so a plan's storage rules go unchecked.
-        sources.extend(TaskSource(local=p) for p in found)
+            raise ValueError(f"no task directory below {target}")
+        sources.extend(found)
     return sources
-
-
-def _dataset_sources(dataset: Dataset) -> list[TaskSource]:
-    return [dataset.source(key) for key in dataset.tasks()]
 
 
 __all__ = ["TaskReport", "inspect_source", "sources_of"]

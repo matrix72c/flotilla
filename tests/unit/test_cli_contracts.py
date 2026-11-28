@@ -9,7 +9,6 @@ from flotilla.anchor_build import AnchorBuildOptions, AnchorBuildResult
 from flotilla.capabilities import ISOLATION_PROPERTIES, UNMEASURED, IsolationEvidence
 from flotilla.cli import _build_parser, main
 from flotilla.config import ConfigError, PlatformConfig
-from flotilla.dataset import DatasetError
 from flotilla.environment import load_env_file
 from flotilla.testing.config import config
 from flotilla.testing.reports import evidence, no, ok
@@ -21,18 +20,17 @@ def test_probe_cleanup_is_required() -> None:
         config().check_isolation(evidence(cleanup=no()))
 
 
-def test_a_spec_opens_no_dataset(tmp_path: Path) -> None:
-    """Building a spec touches no dataset: one naming a missing directory still validates."""
+def test_a_spec_touches_no_local_directory(tmp_path: Path) -> None:
+    """Building a spec never reads a task directory: a layer root that does not exist still loads."""
     absent = tmp_path / "not-created"
     data = config().model_dump(mode="json")
-    data["datasets"] = {"future": {"local_root": str(absent), "platform_root": "datasets/future"}}
-    data["agent_runtime"] = {"layers": {"lagent": {"local_root": str(absent), "platform_root": "runtimes/l1"}}}
+    data["inputs"] = {"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}}
+    data["agent_runtime"] = {
+        "input": "runtimes",
+        "layers": {"lagent": {"local_root": str(absent), "platform_root": "runtimes/l1"}},
+    }
     cfg = PlatformConfig.from_mapping(data)
-    assert cfg.datasets["future"].local_root == absent
     assert cfg.agent_runtime is not None and cfg.agent_runtime.layers["lagent"].local_root == absent
-    # Resolving it is what fails, and only then.
-    with pytest.raises(DatasetError, match="not a directory"):
-        cfg.resolve_datasets()
 
 
 def test_env_is_literal_and_errors_never_echo_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -6,8 +6,8 @@ Commands outside the calling process -- `flotilla probe`, `gc`, `share`, `inspec
 
 This page names each field as a bracketed path, the shape the TOML file itself takes:
 `[opensandbox.network]` is the network table of `[opensandbox]`, and
-`[datasets.<name>]` one entry of the `datasets` mapping. Durations are in seconds. A client-side path
-must be absolute: a spec outlives the directory it was written in. Validation errors show field paths without echoing input values.
+`[agent_runtime.layers.<name>]` one entry of the layers mapping. Durations are in seconds. A
+client-side path must be absolute: a spec outlives the directory it was written in. Validation errors show field paths without echoing input values.
 
 ## Fields
 
@@ -67,21 +67,9 @@ Filesystem checks run when the explicitly selected backend protocol can express 
 
 ### `[inputs.<name>]` (optional)
 
-Same keys as `[storage]`. Each section declares a named read-only root for published datasets or external read-only payloads such as an Agent runtime, for example an owner's storage shared read-only with this deployment. Names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters; `work` is reserved for `[storage]`. A dataset or runtime layer binding selects its root with `input`; other consumers name the root on their mounts. Task instances mount files from an input root read-only; the Anchor mounts every input root read-only at `/flotilla-inputs/<name>` and only reads from it (copy sources, hidden tests). Nothing is written, cleaned or garbage-collected there, and Flotilla checks at startup that each input root exists.
+Same keys as `[storage]`. Each section declares a named read-only root for external read-only payloads such as an Agent runtime, for example an owner's storage shared read-only with this deployment. Names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters; `work` is reserved for `[storage]`. A runtime layer binding selects its root with `input`; other consumers name the root on their mounts. Task instances mount files from an input root read-only when a caller passes layer mounts. Nothing is written, cleaned or garbage-collected there, and Flotilla checks at startup that each input root exists.
 
 `publish_release` always writes the work root of the deployment it is given; release and runtime upload is outside Flotilla. Run `flotilla probe` again after changing these sections.
-
-### `[datasets.<name>]`
-
-Where one published dataset is, on both sides. Loading a deployment opens nothing, so a config may name a dataset that does not exist yet; resolving it checks the root.
-
-| Key | Meaning |
-|---|---|
-| `local_root` | Local dataset directory, a directory of task directories; must be an absolute path |
-| `input` | Optional `[inputs.<name>]` holding the dataset; omitted means the work root `[storage]` |
-| `platform_root` | Dataset location on its root: a relative storage key, an absolute host root confined beneath an absolute `host_path`/`root_subpath`, or explicit `pvc:<claim>/<root_subpath>/<key>` for PVC. Platform-identifier host paths require relative keys |
-
-The binding name is a configuration label, not a guessed task identity. `launches/` and `share/` are refused: those are Flotilla's own state, not task data. A dataset is read-only to Flotilla, which never writes to one; do not mutate one running jobs are reading. See [Running published tasks](Native_Tasks.md).
 
 ### `[agent_runtime]` (optional)
 
@@ -183,11 +171,20 @@ Per-stage startup deadlines. The whole startup, from admission to ready, is also
 | `address` | `30` | Resolving sandbox addresses |
 | `wire` | `60` | Applying peer network links |
 | `hosts` | `30` | Writing `/etc/hosts` entries |
+| `upload` | `300` | Uploading a unit's declared task files into its sandbox |
 | `start_max` | `1800` | Upper bound for starting services and waiting for health gates |
 | `close` | `60` | Default timeout for `fleet.drain()` and `fleet.close()` |
 | `client_start` | `300` | Starting the client's anchor and checking the pinned share release, once per client before its first open. The check downloads `RELEASE.json`, compares its sha256 and confirms `bin/busybox` |
 
 `[process].poll_interval` (default `2`) sets how often background process status is polled.
+
+### `[transfer]` (optional)
+
+Client-side transfer settings.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `scratch_dir` | `"/tmp"` | Scratch directory inside a sandbox for directory transfers in both directions: a canonical absolute path that overlaps no reserved mount. A read-only-root sandbox ignores it and keeps its scratch on the runtime mount, the one writable directory it has |
 
 ### `[resources]`
 

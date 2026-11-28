@@ -1,9 +1,9 @@
 """One consumer entry point for a platform.
 
 Consumers load a platform once and ask it for everything platform-side: the platform
-credential, clients, task planning, declared datasets, setup budgets, capacity peaks, dataset
-validation and read-only runtime layer mounts. They never read the configuration's internal
-tables (backend sections, timeout names, storage settings).
+credential, clients, task planning, setup budgets, capacity peaks, task validation and
+read-only runtime layer mounts. They never read the configuration's internal tables
+(backend sections, timeout names, storage settings).
 """
 
 from __future__ import annotations
@@ -17,11 +17,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from flotilla.config import PlatformConfig
+from flotilla.config import PlatformConfig, platform_key
 from flotilla.core.anchor import Anchor
-from flotilla.dataset import Dataset, platform_key
 from flotilla.environment import read_env_file
-from flotilla.models.plan import TaskSource, TrialPlan
+from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import SharedVolume
 from flotilla.resources import memory
 from flotilla.runtime.client import Flotilla, with_options
@@ -59,7 +58,7 @@ class RuntimeLayers:
 
 @dataclass(frozen=True)
 class DatasetPeak:
-    """Independent per-role maxima over a dataset; conservative for mixed tasks."""
+    """Independent per-role maxima over a set of task directories; conservative for mixed tasks."""
 
     records: int
     services: int = 0
@@ -130,10 +129,6 @@ class Deployment:
             raise ValueError(f"environment variable {name} conflicts with the credential file")
         os.environ[name] = value
 
-    def datasets(self) -> dict[str, Dataset]:
-        """The deployment's declared datasets by name, each on `work` or a named input root."""
-        return self._config.resolve_datasets()
-
     def client(self, *, on_event: Callable[[RuntimeEvent], None] | None = None) -> Flotilla:
         return Flotilla(config=self._config, on_event=on_event)
 
@@ -148,29 +143,29 @@ class Deployment:
             self._image_configs = self._config.image_configs()
         return self._image_configs
 
-    def plan_environment(self, task: HarborTask, source: TaskSource, options: OpenOptions | None = None) -> TrialPlan:
+    def plan_environment(self, task: HarborTask, task_dir: Path, options: OpenOptions | None = None) -> TrialPlan:
         """Resolve a task directory already read into the trial `open` would create, creating nothing.
 
         A graded task is read once and planned once per environment: `validate` and the harbor
         adapter land each environment here. Read the task through `plan` instead when there is
         only one environment to plan.
         """
-        plan = self._config.plan_for(task, source, self.image_configs)
+        plan = self._config.plan_for(task, task_dir, self.image_configs)
         return with_options(plan, options or OpenOptions())
 
-    def plan(self, source: TaskSource, options: OpenOptions | None = None) -> TrialPlan:
+    def plan(self, task_dir: Path, options: OpenOptions | None = None) -> TrialPlan:
         """Read one task directory and resolve it into the trial `open` would create.
 
-        Local and synchronous, so a caller can plan and check a whole dataset before spending a
-        sandbox on any of it, and so the cost of planning is visible rather than hidden inside an
-        await. `options` is the same `OpenOptions` `open` takes; fold the run's own choices into
-        the plan here, or hand them to `open` alongside it.
+        Local and synchronous, so a caller can plan and check a whole set of tasks before
+        spending a sandbox on any of it, and so the cost of planning is visible rather than
+        hidden inside an await. `options` is the same `OpenOptions` `open` takes; fold the run's
+        own choices into the plan here, or hand them to `open` alongside it.
         """
         from flotilla.compose.task import load_task
 
         options = options or OpenOptions()
         parameters = {**self._config.runtime_params, **options.parameters}
-        return self.plan_environment(load_task(source.local, compose_environment=parameters), source, options)
+        return self.plan_environment(load_task(task_dir, compose_environment=parameters), task_dir, options)
 
     @asynccontextmanager
     async def management_anchor(self) -> AsyncIterator[Anchor]:
@@ -212,28 +207,28 @@ class Deployment:
         resource = self.client().client_reservation().resources["anchor"]
         return {"cpu": float(resource["cpu"]), "memory_gib": memory_gib(resource["memory"])}
 
-    def _environments_of(self, source: TaskSource) -> list[HarborTask]:
+    def _environments_of(self, task_dir: Path) -> list[HarborTask]:
         """The task's environments in `main`, `verifier` order, refusing more than the two roles.
 
-        Reading the directory is local, so callers use this to size or validate a whole dataset
-        before spending a sandbox on any of it.
+        Reading the directory is local, so callers use this to size or validate a whole set of
+        tasks before spending a sandbox on any of it.
         """
         from flotilla.compose.harbor_source import task_environments
 
-        environments = task_environments(source.local, compose_environment=self._config.runtime_params)
+        environments = task_environments(task_dir, compose_environment=self._config.runtime_params)
         if len(environments) > 2:
             raise ValueError("a task has at most two environments: the agent's and a separate verifier's")
         return environments
 
-    def dataset_peak(self, sources: Iterable[TaskSource]) -> DatasetPeak:
-        """Largest single-environment demand across tasks; a local calculation needing only the registry."""
+    def dataset_peak(self, paths: Iterable[Path]) -> DatasetPeak:
+        """Largest single-environment demand across task directories; a local calculation needing only the registry."""
         fleet = self.client()
         peak: dict[str, float] = {}
         records = 0
-        for source in sources:
+        for task_dir in paths:
             records += 1
-            for environment in self._environments_of(source):
-                plan = self.plan_environment(environment, source)
+            for environment in self._environments_of(task_dir):
+                plan = self.plan_environment(environment, task_dir)
                 reservation = fleet.reservation(plan)
                 resources = reservation.resources.values()
                 cpu = sum(float(r["cpu"]) for r in resources)
@@ -294,26 +289,26 @@ class Deployment:
         return OpenOptions(external_mounts={plan.agent: volumes}, **options)
 
     async def validate(
-        self, sources: Iterable[TaskSource], *, sandboxes: bool = False, options: OptionsFactory | None = None
+        self, paths: Iterable[Path], *, sandboxes: bool = False, options: OptionsFactory | None = None
     ) -> list[TaskValidation]:
         """Validate every task; optionally start each non-verifier environment once.
 
         Each failure is recorded on its task rather than raised, so one malformed task does not
-        hide the rest of the dataset. `options` supplies per-role open options in sandbox mode.
+        hide the rest of the set. `options` supplies per-role open options in sandbox mode.
         A separate verifier environment is opened only through grading after a run; a shared
         verifier is main itself, which must still start here.
         """
         fleet = self.client()
         results: list[TaskValidation] = []
         try:
-            for source in sources:
-                result = TaskValidation(task=source.key or str(source.local))
+            for task_dir in paths:
+                result = TaskValidation(task=str(task_dir))
                 results.append(result)
                 try:
-                    environments = self._environments_of(source)
+                    environments = self._environments_of(task_dir)
                     roles = ["main"] if len(environments) == 1 else ["main", "verifier"]
                     for role, environment in zip(roles, environments, strict=True):
-                        plan = self.plan_environment(environment, source)
+                        plan = self.plan_environment(environment, task_dir)
                         result.environments.append(asdict(fleet.reservation(plan)))
                         if not sandboxes or role == "verifier":
                             continue

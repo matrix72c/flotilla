@@ -39,7 +39,7 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
     cfg = PlatformConfig.from_toml(config).model_copy(update={"network": Network()})
     task = TrialPlan(
         task="foreground-contract",
-        task_files=None,
+        task_dir=Path("/task"),
         agent_service="main",
         units={
             name: Unit(

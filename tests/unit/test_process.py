@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -89,7 +90,7 @@ async def _handles(platform: FakePlatform, script: Script, plan: TrialPlan) -> d
 
 def _plan(units: dict[str, Unit], depends_on: dict[str, dict[str, Dependency]] | None = None) -> TrialPlan:
     agent = "main" if "main" in units else next(iter(units))
-    plan = TrialPlan(task="t", task_files=None, units=units, depends_on=depends_on or {}, agent_service=agent)
+    plan = TrialPlan(task="t", task_dir=Path("/task"), units=units, depends_on=depends_on or {}, agent_service=agent)
     plan.validate()
     return plan
 

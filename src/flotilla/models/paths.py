@@ -23,3 +23,8 @@ def absolute_path(value: str) -> str:
         raise ValueError("expected canonical absolute path")
     relative_path(value[1:])
     return value
+
+
+#: Names reserved at the top of the storage roots on shared storage: the runtime's own
+#: directories, so no platform root or workspace may claim them.
+RESERVED = frozenset({"launches", "share"})

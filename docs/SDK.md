@@ -1,22 +1,21 @@
 # SDK surface
 
 What a consumer, and an extension package built on Flotilla, may import -- and what each side
-may rely on. The surface is `import flotilla` for the runtime, `flotilla.dataset` for published
-datasets, `flotilla.integrations.harbor` for running harbor trials, and `flotilla.testing` for
-contract tests. Modules below those are internal: the import contracts in `pyproject.toml` pin
+may rely on. The surface is `import flotilla` for the runtime, `flotilla.integrations.harbor` for
+running harbor trials, and `flotilla.testing` for contract tests. Modules below those are
+internal: the import contracts in `pyproject.toml` pin
 the layer graph, not module layouts, so deep imports move without notice.
 
 ## Imported from `flotilla`
 
 | Symbol | What it is |
 |---|---|
-| `Deployment` | Consumer entry point: planning, datasets, clients, validation, capacity, runtime layers |
+| `Deployment` | Consumer entry point: planning, clients, validation, capacity, runtime layers |
 | `Flotilla` | The runtime client: one per process, owns renewal, monitoring, cleanup |
 | `OpenOptions` | What one run decides: timeouts, resources, mounts, exec environment |
 | `Environment` | One running task: a group of sandboxes, one per service |
 | `Service` | One service of an environment: exec, file transfer, health |
 | `Process` | A background process started on a service |
-| `TaskSource` | Where one task's files are, on the client and on the platform |
 | `TrialPlan` | What a task resolves to: everything one trial runs, in memory |
 | `DatasetPeak` | Per-role maxima over a dataset, for sizing concurrency |
 | `TaskValidation` | One task's validation outcome; failures reported, not raised |
@@ -34,15 +33,6 @@ the layer graph, not module layouts, so deep imports move without notice.
 | `CleanupReport` | What a close released and what it could not |
 | `ResourceReservation` | The admission budget of one environment, locally computed |
 | `RuntimeEvent` | One diagnostic event, delivered best-effort to `on_event` |
-
-## Imported from `flotilla.dataset`
-
-| Symbol | What it is |
-|---|---|
-| `Dataset` | A directory of task directories, as the client and the platform see it |
-| `DatasetError` | A dataset root is unusable: not a directory, not on declared storage, no tasks |
-| `datasets` | Resolve the deployment's declared datasets against their storage roots |
-| `platform_key` | Map a host path or PVC identity to a storage key; never guess a prefix |
 
 ## Imported from `flotilla.integrations.harbor`
 
@@ -96,7 +86,7 @@ protocol has two attributes to read: `FlotillaError.category` and `FlotillaError
 | The admission queue's budget runs out | `AdmissionTimeout` | -- | Yes, when capacity frees; queueing does not eat `startup_timeout` |
 | Cleanup cannot confirm deletion | `CleanupError` | -- | Close again or `flotilla gc`; the report says what is left |
 | Grading exceeds its timeout | `TimeoutError` | -- | Policy choice; a longer `verifier.timeout_sec` or a discard |
-| The task's data is malformed | `PlanError`, `TaskError`, `DatasetError`, `ValueError` at planning time | -- | Fix the task; the same task fails the same way every time |
+| The task's data is malformed | `PlanError`, `TaskError`, `ValueError` at planning time | -- | Fix the task; the same task fails the same way every time |
 
 `retryable` means the caller may try again, not that a command with side effects may be
 replayed: `ExecOutcomeUnknown` is deliberately `retryable=False`, and nothing in the runtime

@@ -10,8 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from flotilla.core.anchor import Anchor
 from flotilla.core.waiting import finish_past_cancel
-from flotilla.models.dataset import RESERVED
-from flotilla.models.paths import relative_path
+from flotilla.models.paths import RESERVED, relative_path
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine

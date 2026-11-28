@@ -2,8 +2,8 @@
 
 The claim that this produces the same trial as the release path is made by
 `tests/contract/plan_equivalence.py`. What is stated here is what `plan_task` decides on its own:
-which tasks it refuses, and the two things that changed shape when the release went away —
-`task_files` pointing at the dataset, and a bind volume copied from where it lies.
+which tasks it refuses, and the shape of the two reference kinds — the directories the client
+uploads into each sandbox, and the shared volumes a trial owns when references share live storage.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import pytest
 from flotilla.compose.plan_task import NO_OVERLAY, AgentOverlay, PlanError, plan_task
 from flotilla.compose.task import load_task
 from flotilla.config import ResourceDefaults
-from flotilla.models.plan import TaskSource
+from flotilla.models.plan import Upload
 from flotilla.platform.base import Resources
 
 APP = "r.io/ns/app@sha256:" + "a" * 64
@@ -52,59 +52,209 @@ def task_dir(root: Path, *, toml: str = "", compose: str | None = None, files: M
     return path
 
 
-def plan(path: Path, *, configs: Configs | None = None, key: str | None = "tasks/task", **kwargs: Any) -> Any:
+def plan(path: Path, *, configs: Configs | None = None, **kwargs: Any) -> Any:
     task = load_task(path)
     return plan_task(
         task,
-        TaskSource(local=path, key=key),
+        path,
         configs=configs or Configs(),
         resources=POLICY.for_services(task.name, {n: s.resources for n, s in task.project.services.items()}),
         **kwargs,
     )
 
 
-def test_task_files_point_at_the_dataset_directory(tmp_path: Path) -> None:
-    """Nothing is staged, so the mount source is the task directory the platform already has."""
-    result = plan(task_dir(tmp_path), key="datasets/vulhub/task")
-    assert result.task_files == "datasets/vulhub/task"
-    assert result.task_files_root == "work"
+def test_the_plan_carries_the_task_directory_the_run_named(tmp_path: Path) -> None:
+    """Uploads and volume sources are read from the task directory, so the plan carries it."""
+    result = plan(task_dir(tmp_path))
+    assert result.task_dir == tmp_path / "task"
 
 
-def test_a_read_only_bind_is_mounted_where_it_lies(tmp_path: Path) -> None:
-    """Nothing is copied: the mount names the bind source inside the published task directory."""
+def test_a_read_only_bind_is_an_upload(tmp_path: Path) -> None:
+    """One reference, read-only: the same bytes per sandbox, with no live sharing to preserve."""
     path = task_dir(
         tmp_path,
         compose="services:\n  main:\n    volumes:\n      - ./conf:/etc/app:ro\n",
         files={"environment/conf/app.conf": "x\n"},
     )
-    result = plan(path, key="datasets/vulhub/task")
+    result = plan(path)
     assert result.volumes == ()
-    assert [(m.scope, m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [
-        ("task", "environment/conf", "/etc/app", True)
-    ]
+    assert result.units["main"].mounts == ()
+    assert result.units["main"].uploads == (Upload(Path("environment/conf"), "/etc/app"),)
 
 
-def test_a_writable_bind_becomes_the_trials_own_copy(tmp_path: Path) -> None:
-    """A writer makes the group the trial's, so it is copied out of the task directory first."""
+def test_a_writable_bind_one_reference_is_an_upload(tmp_path: Path) -> None:
+    """A single writer needs no shared storage either: the unit gets its own uploaded copy."""
     path = task_dir(
         tmp_path,
         compose="services:\n  main:\n    volumes:\n      - ./conf:/etc/app\n",
         files={"environment/conf/app.conf": "x\n"},
     )
     result = plan(path)
+    assert result.volumes == ()
+    assert result.units["main"].mounts == ()
+    assert result.units["main"].uploads == (Upload(Path("environment/conf"), "/etc/app"),)
+
+
+def test_a_bind_two_references_share_is_the_trials_own_copy(tmp_path: Path) -> None:
+    """Two references with a writer keep one backing object, seeded from the task directory."""
+    path = task_dir(
+        tmp_path,
+        compose=f"""services:
+  main:
+    volumes:
+      - ./conf:/etc/app
+  peer:
+    image: {PEER}
+    command: ["/bin/true"]
+    volumes:
+      - ./conf:/peer/conf:ro
+""",
+        files={"environment/conf/app.conf": "x\n"},
+    )
+    result = plan(path)
     assert [(v.key, v.copy_from) for v in result.volumes] == [("binds/0", "environment/conf")]
-    assert [(m.scope, m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [
-        ("trial", "binds/0", "/etc/app", False)
+    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", False)]
+    assert [(m.key, m.target, m.read_only) for m in result.units["peer"].mounts] == [("binds/0", "/peer/conf", True)]
+    assert result.units["main"].uploads == ()
+    assert result.units["peer"].uploads == ()
+
+
+def test_a_subpath_reference_mounts_inside_the_shared_root(tmp_path: Path) -> None:
+    """A deeper bind source is a mount of the ancestor group's subpath, not its own object."""
+    path = task_dir(
+        tmp_path,
+        compose=f"""services:
+  main:
+    volumes:
+      - ./conf:/etc/app
+  peer:
+    image: {PEER}
+    command: ["/bin/true"]
+    volumes:
+      - ./conf/nested:/peer/nested
+""",
+        files={"environment/conf/nested/data.txt": "x\n"},
+    )
+    result = plan(path)
+    assert [(v.key, v.copy_from) for v in result.volumes] == [("binds/0", "environment/conf")]
+    assert [(m.key, m.target, m.read_only) for m in result.units["peer"].mounts] == [
+        ("binds/0/nested", "/peer/nested", False)
     ]
 
 
-def test_a_named_volume_starts_empty(tmp_path: Path) -> None:
+def test_a_named_volume_one_reference_is_an_empty_upload(tmp_path: Path) -> None:
     path = task_dir(
         tmp_path,
         compose='services:\n  main:\n    volumes:\n      - "state:/var/state"\nvolumes:\n  state: {}\n',
     )
     result = plan(path)
+    assert result.volumes == ()
+    assert result.units["main"].uploads == (Upload(None, "/var/state"),)
+
+
+def test_a_named_volume_two_references_stays_shared_storage(tmp_path: Path) -> None:
+    path = task_dir(
+        tmp_path,
+        compose=f"""services:
+  main:
+    volumes:
+      - "state:/var/state"
+  peer:
+    image: {PEER}
+    command: ["/bin/true"]
+    volumes:
+      - "state:/peer/state"
+volumes:
+  state: {{}}
+""",
+    )
+    result = plan(path)
     assert [(v.key, v.copy_from) for v in result.volumes] == [("state", None)]
+    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("state", "/var/state", False)]
+
+
+def test_a_read_only_root_service_mounts_instead_of_uploading(tmp_path: Path) -> None:
+    """A read-only root filesystem cannot receive an upload, so its references stay trial mounts."""
+    path = task_dir(
+        tmp_path,
+        compose="services:\n  main:\n    read_only: true\n    volumes:\n      - ./conf:/etc/app:ro\n",
+        files={"environment/conf/app.conf": "x\n"},
+    )
+    result = plan(path)
+    assert [(v.key, v.copy_from) for v in result.volumes] == [("binds/0", "environment/conf")]
+    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", True)]
+    assert result.units["main"].uploads == ()
+
+
+def test_a_writable_bind_on_a_read_only_root_service_is_trial_storage(tmp_path: Path) -> None:
+    path = task_dir(
+        tmp_path,
+        compose="services:\n  main:\n    read_only: true\n    volumes:\n      - ./conf:/etc/app\n",
+        files={"environment/conf/app.conf": "x\n"},
+    )
+    result = plan(path)
+    assert [(v.key, v.copy_from) for v in result.volumes] == [("binds/0", "environment/conf")]
+    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", False)]
+    assert result.units["main"].uploads == ()
+
+
+def test_a_read_only_group_with_one_locked_service_mounts_for_every_reference(tmp_path: Path) -> None:
+    """Sharing the group with a locked service routes the whole group to shared storage."""
+    path = task_dir(
+        tmp_path,
+        compose=f"""services:
+  main:
+    volumes:
+      - ./conf:/etc/app:ro
+  peer:
+    image: {PEER}
+    command: ["/bin/true"]
+    read_only: true
+    volumes:
+      - ./conf:/peer/conf:ro
+""",
+        files={"environment/conf/app.conf": "x\n"},
+    )
+    result = plan(path)
+    assert [(v.key, v.copy_from) for v in result.volumes] == [("binds/0", "environment/conf")]
+    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", True)]
+    assert [(m.key, m.target, m.read_only) for m in result.units["peer"].mounts] == [("binds/0", "/peer/conf", True)]
+    assert result.units["main"].uploads == ()
+    assert result.units["peer"].uploads == ()
+
+
+def test_a_named_volume_on_a_read_only_root_service_is_trial_storage(tmp_path: Path) -> None:
+    compose = (
+        'services:\n  main:\n    read_only: true\n    volumes:\n      - "state:/var/state"\nvolumes:\n  state: {}\n'
+    )
+    path = task_dir(tmp_path, compose=compose)
+    result = plan(path)
+    assert [(v.key, v.copy_from) for v in result.volumes] == [("state", None)]
+    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("state", "/var/state", False)]
+    assert result.units["main"].uploads == ()
+
+
+def test_a_missing_upload_source_is_refused(tmp_path: Path) -> None:
+    """The client reads the source directory itself, so it must exist where the plan is made."""
+    path = task_dir(tmp_path, compose="services:\n  main:\n    volumes:\n      - ./conf:/etc/app:ro\n")
+    with pytest.raises(PlanError, match="is not a directory the client can read"):
+        plan(path)
+
+
+def test_a_missing_volume_source_is_refused(tmp_path: Path) -> None:
+    compose = f"""services:
+  main:
+    volumes:
+      - ./conf:/etc/app
+  peer:
+    image: {PEER}
+    command: ["/bin/true"]
+    volumes:
+      - ./conf:/peer/conf
+"""
+    path = task_dir(tmp_path, compose=compose)
+    with pytest.raises(PlanError, match="is not a directory the client can read"):
+        plan(path)
 
 
 def test_an_image_is_read_once_however_many_services_share_it(tmp_path: Path) -> None:
@@ -147,7 +297,7 @@ def test_a_numeric_compose_user_runs_as_itself(tmp_path: Path) -> None:
 def test_missing_resources_are_refused_rather_than_defaulted(tmp_path: Path) -> None:
     task = load_task(task_dir(tmp_path))
     with pytest.raises(PlanError, match="no resources resolved"):
-        plan_task(task, TaskSource(local=tmp_path / "task"), configs=Configs(), resources={})
+        plan_task(task, tmp_path / "task", configs=Configs(), resources={})
 
 
 def test_an_unsized_tmpfs_takes_its_size_from_the_resolved_memory(tmp_path: Path) -> None:
@@ -155,7 +305,7 @@ def test_an_unsized_tmpfs_takes_its_size_from_the_resolved_memory(tmp_path: Path
     task = load_task(path)
     result = plan_task(
         task,
-        TaskSource(local=path, key="tasks/task"),
+        path,
         configs=Configs(),
         resources={"main": Resources(cpu="1", memory="4Gi")},
     )
@@ -186,17 +336,11 @@ def test_an_overlay_on_an_unknown_service_is_refused(tmp_path: Path) -> None:
         plan(path, overlay=AgentOverlay(env={"X": "1"}, services=frozenset({"absent"})))
 
 
-def test_a_task_with_no_files_needs_no_key(tmp_path: Path) -> None:
-    """A task whose services mount nothing has nothing to point at."""
-    result = plan(task_dir(tmp_path), key=None)
-    assert result.task_files is None
+def test_a_task_with_no_mounts_has_no_uploads(tmp_path: Path) -> None:
+    """A task whose services mount nothing uploads nothing."""
+    result = plan(task_dir(tmp_path))
+    assert result.units["main"].uploads == ()
     assert result.volumes == ()
-
-
-@pytest.mark.parametrize("key", ["/absolute", "../escape", "a/../b", ""])
-def test_a_task_key_that_is_not_a_canonical_relative_path_is_refused(key: str) -> None:
-    with pytest.raises(ValueError, match="canonical relative path"):
-        TaskSource(local=Path("/tmp"), key=key)
 
 
 def test_external_units_are_the_services_on_a_non_internal_network(tmp_path: Path) -> None:

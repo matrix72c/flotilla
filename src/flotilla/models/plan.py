@@ -9,28 +9,10 @@ from pathlib import Path
 from typing import Literal
 
 from flotilla.models.filesystem import RESERVED_MOUNTS, TmpfsMount, overlaps, validate_mounts
-from flotilla.models.platform import Resources, SharedVolume, StorageRoot, TaskDevice
+from flotilla.models.platform import Resources, SharedVolume, TaskDevice
 
 Condition = Literal["service_started", "service_healthy", "service_completed_successfully"]
 RestartPolicy = Literal["no", "always", "unless-stopped", "on-failure"]
-
-
-@dataclass(frozen=True)
-class TaskSource:
-    """Where a task's files are, on the client and on the platform's shared storage.
-
-    `local` is read to resolve the task. `key` is the same directory as the platform sees it,
-    which is what a sandbox mounts. Keeping both means flotilla never has to assume the two
-    filesystems are mounted at the same path, and never has to copy the task to make them agree.
-    """
-
-    local: Path
-    key: str | None = None
-    root: StorageRoot = "work"
-
-    def __post_init__(self) -> None:
-        if self.key is not None and (not self.key or self.key.startswith("/") or ".." in self.key.split("/")):
-            raise ValueError(f"task files key must be a canonical relative path: {self.key!r}")
 
 
 @dataclass(frozen=True)
@@ -65,18 +47,28 @@ class Healthcheck:
 
 @dataclass(frozen=True)
 class Mount:
-    """A shared-storage mount of a unit.
-
-    `scope="task"`: `key` is relative to the published task files directory (`tasks/<build_key>/...`), shared by all
-    trials, read-only.
-    `scope="trial"`: `key` is relative to this trial's directory (`launches/<launch>/<trial>/...`), set up by prepare.
-    share is mounted into every unit by the orchestration core, not here.
+    """A shared-storage mount of a unit: `key` is relative to this trial's directory
+    (`launches/<launch>/<trial>/...`) and set up by prepare. A unit with one reference to a
+    bind source gets an in-sandbox `Upload` instead of a mount. share is mounted into every
+    unit by the orchestration core, not here.
     """
 
-    scope: Literal["task", "trial"]
     key: str
     target: str
     read_only: bool
+
+
+@dataclass(frozen=True)
+class Upload:
+    """A directory the client writes into the sandbox itself before the unit starts.
+
+    `source` is the directory to copy, relative to the task directory on the client; `None`
+    means an empty directory. One reference to a bind source -- read-only or this unit's own
+    writable copy -- needs no shared storage, so nothing is mounted for it.
+    """
+
+    source: Path | None
+    target: str
 
 
 @dataclass(frozen=True)
@@ -92,6 +84,7 @@ class Unit:
     healthcheck: Healthcheck | None = None
     restart: RestartPolicy = "no"
     mounts: tuple[Mount, ...] = ()
+    uploads: tuple[Upload, ...] = ()
     privileged: bool = False
     readonly_rootfs: bool = False
     tmpfs_mounts: tuple[TmpfsMount, ...] = ()
@@ -123,15 +116,16 @@ class Dependency:
 
 @dataclass(frozen=True)
 class TrialVolume:
-    """A shared volume directory of this trial (a bind source group with multiple references and a writer).
+    """A shared volume directory of this trial (references that share live storage).
 
-    prepare creates it at `launches/<launch>/<trial>/<key>`: with `copy_from`, copies from the task files
-    (preserving ownership and mode); otherwise creates an empty directory and chowns it to `owner`.
+    prepare creates it at `launches/<launch>/<trial>/<key>`: with `copy_from`, the client packs the
+    source directory (relative to the task directory) and the anchor extracts it there; otherwise it
+    creates an empty directory and chowns it to `owner`.
     """
 
     key: str
     owner: tuple[int, int] | None = None
-    copy_from: str | None = None  # source directory relative to the task files directory
+    copy_from: str | None = None  # source directory relative to the task directory
 
 
 @dataclass(frozen=True)
@@ -139,7 +133,7 @@ class TrialPlan:
     """All inputs of a trial. Unit names are Compose service names (replicas get their own) and `link` member names."""
 
     task: str  # task slug, written to the `flotilla/task` label (truncated)
-    task_files: str | None  # the task's files directory (relative to the shared root); None if the task has no files
+    task_dir: Path  # the task's directory on the client, where uploads and volume sources are read
     units: Mapping[str, Unit]
     #: The unit the agent works in, and the default target of anything addressed to "the task".
     #: Unset means the only unit there is; a trial with several units has to name one. Read it
@@ -153,8 +147,6 @@ class TrialPlan:
     external_mounts: Mapping[str, tuple[SharedVolume, ...]] = field(default_factory=dict)
     # Workspace lifetime spans multiple environments; only its owner may delete it.
     workspace_root: str | None = None
-    # Storage root that `task_files` is relative to: validated native releases live on the read-only input root.
-    task_files_root: StorageRoot = "work"
     workspace_mounts: Mapping[str, tuple[SharedVolume, ...]] = field(default_factory=dict)
 
     @property
@@ -200,17 +192,36 @@ class TrialPlan:
                 if d.condition == "service_completed_successfully" and self.units[dep].command is None:
                     raise ValueError(f"{dependent} waits for {dep} to complete, but {dep} has no main process")
         _require_acyclic(self.depends_on)
-        if self.task_files is not None:
-            _require_key(self.task_files, "task_files")
         keys = [v.key for v in self.volumes]
         for key in keys:
             _require_key(key, "trial volume key")
             if key == "_runtime" or key.startswith("_runtime/"):
                 raise ValueError("trial volume key _runtime is reserved for framework scratch space")
+        for volume in self.volumes:
+            if volume.copy_from is not None and (
+                not volume.copy_from or volume.copy_from.startswith("/") or ".." in volume.copy_from.split("/")
+            ):
+                raise ValueError(f"volume source must be a path inside the task directory: {volume.copy_from!r}")
         if len(keys) != len(set(keys)):
             raise ValueError("duplicate trial volume key")
         for name, unit in self.units.items():
             occupied = [m.target for m in unit.mounts] + [m.mount_path for m in unit.tmpfs_mounts]
+            for upload in unit.uploads:
+                if upload.source is not None:
+                    _require_relative(upload.source, f"upload source of {name}")
+                path = upload.target
+                if (
+                    not path.startswith("/")
+                    or path.startswith("//")
+                    or posixpath.normpath(path) != path
+                    or any(ord(c) < 32 for c in path)
+                ):
+                    raise ValueError(f"{name}: upload target must be a canonical absolute directory")
+                if any(overlaps(path, reserved) for reserved in RESERVED_MOUNTS):
+                    raise ValueError(f"{name}: upload target {path} conflicts with a reserved mount")
+                if any(overlaps(path, other) for other in occupied):
+                    raise ValueError(f"{name}: upload target {path} conflicts with another mount")
+                occupied.append(path)
             if unit.shm_size_bytes is not None:
                 occupied.append("/dev/shm")
             for mount in self.workspace_mounts.get(name, ()):
@@ -244,23 +255,18 @@ class TrialPlan:
                 _require_key(m.key, f"mount {m.target} of {name}")
                 if m.key == "_runtime" or m.key.startswith("_runtime/"):
                     raise ValueError("mount key _runtime is reserved for framework scratch space")
-                if m.scope == "trial" and not any(m.key == k or m.key.startswith(k + "/") for k in keys):
+                if not any(m.key == k or m.key.startswith(k + "/") for k in keys):
                     raise ValueError(f"{name} mounts undeclared trial volume {m.key}")
-                if m.scope == "task":
-                    if self.task_files is None:
-                        raise ValueError(f"{name} mounts task files, but the task has no published task files")
-                    if not m.read_only:
-                        raise ValueError(
-                            f"{name} mounts task files {m.key} read-write: task files are read-only and shared"
-                        )
             if unit.restart != "no" and unit.command is None:
                 raise ValueError(f"{name} has no main process but declares a restart policy")
             if unit.healthcheck is not None and unit.command is None:
                 raise ValueError(f"{name} has no main process but declares a healthcheck")
-        if any(v.copy_from is not None for v in self.volumes) and self.task_files is None:
-            raise ValueError(
-                "trial volumes need a source from the task files, but the task has no published task files"
-            )
+
+
+def _require_relative(path: Path, what: str) -> None:
+    parts = path.parts
+    if not parts or any(p in ("", ".", "..", "/") for p in parts) or path.is_absolute():
+        raise ValueError(f"{what} must be a relative path inside the task directory: {str(path)!r}")
 
 
 def _require_key(key: str, what: str) -> None:

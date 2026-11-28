@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from flotilla._version import __version__
 from flotilla.deployment import DatasetPeak, Deployment, RuntimeLayers, TaskValidation
-from flotilla.models.plan import TaskSource, TrialPlan
+from flotilla.models.plan import TrialPlan
 from flotilla.models.platform import (
     CommandBusy,
     ErrorCategory,
@@ -48,7 +48,6 @@ __all__ = [
     "RuntimeLayers",
     "Service",
     "ServiceInfo",
-    "TaskSource",
     "TaskValidation",
     "TrialPlan",
     "__version__",

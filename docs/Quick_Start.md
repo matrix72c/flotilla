@@ -1,9 +1,9 @@
 # Quick start
 
-This tutorial publishes a directory of Harbor tasks to shared storage, declares where it is, and runs
-one task using the installed Flotilla package. It assumes deployment values from whoever runs your
-sandbox platform and platform credentials. See [Compose support](Compose_Support.md) for which
-Compose keys are supported.
+This tutorial writes a directory of Harbor tasks, names one task to run, and runs it using the
+installed Flotilla package. It assumes deployment values from whoever runs your sandbox platform
+and platform credentials. See [Compose support](Compose_Support.md) for which Compose keys are
+supported.
 
 ## 1. Write the platform file
 
@@ -28,10 +28,6 @@ sandbox_cidrs = ["10.42.0.0/16"]
 [storage]
 host_path = "/shared"
 
-[datasets.demo]
-local_root = "/srv/tasks"
-platform_root = "/shared/datasets/demo-v1"
-
 [reaper]
 anchor_image = "registry.example.com/team/anchor@sha256:..."
 ```
@@ -48,28 +44,29 @@ flotilla probe --config platform.toml --env sandbox.env
 The probe measures whether the restrictions a deployment can lack silently actually hold, and requires
 confirmed cleanup. Run it once per deployment, before running any task on it.
 
-## 3. Publish the dataset
+## 3. Point the run at your tasks
 
-A dataset is a directory of task directories. Copy it to shared storage with your existing tools,
-preserving contents and file metadata; the directory the platform mounts is the one you published.
-Every image must be named by digest (`repo@sha256:...`) and declare a root `USER`. `datasets` above
-declares both the client path and the platform path, because neither side can infer the other. See
-[Running published tasks](Native_Tasks.md) for the task layout and binding rules.
+A dataset is a directory of task directories; keep it wherever the client can read it. Nothing is
+published or staged: the run names a task directory, and Flotilla uploads what each service needs
+into its sandbox. Every image must be named by digest (`repo@sha256:...`) and declare a root `USER`.
+See [Running tasks](Native_Tasks.md) for the task layout and binding rules.
 
 ## 4. Execute
 
 ```python
 import asyncio
+from pathlib import Path
 
 from flotilla import Deployment, OpenOptions
 
 
 async def main():
     deployment = Deployment.from_toml("platform.toml")
-    dataset = deployment.datasets()["demo"]
+    tasks = Path("tasks")
+    roots = sorted(path.parent for path in tasks.rglob("task.toml"))
     async with deployment.client() as fleet:
-        for key in dataset.tasks():
-            plan = deployment.plan(dataset.source(key), OpenOptions(startup_timeout=900, lifetime=600))
+        for task_dir in roots:
+            plan = deployment.plan(task_dir, OpenOptions(startup_timeout=900, lifetime=600))
             async with fleet.environment(plan) as env:
                 result = await env.agent.exec(["id"], timeout=30)
                 print(result.stdout.decode())
@@ -79,14 +76,12 @@ async def main():
 asyncio.run(main())
 ```
 
-`dataset.tasks()` lists every task directory below the root, in a stable order; `dataset.source(key)`
-names one of them on both sides. Your own selection decides which keys to run and how often, so
-duplicates stay duplicate runs.
+Your own selection decides which task directories to run and how often, so duplicates stay duplicate
+runs. The task files each service declares are uploaded before its services start.
 
 The environment starts services according to the task's dependency and healthcheck rules, using the
-resolved application UID/GID/env/cwd. The task's own files are mounted read-only from where they are
-published. Grading is the caller's loop -- hidden tests are uploaded and run by the verifier -- and
-harbor's own trial machinery drives that order; see [running harbor
+resolved application UID/GID/env/cwd. Grading is the caller's loop -- hidden tests are uploaded and
+run by the verifier -- and harbor's own trial machinery drives that order; see [running harbor
 trials](Integration_Guide.md#running-harbor-trials). Closing waits for confirmed cleanup.
 Infrastructure and cleanup failures are not task scores.
 
@@ -105,7 +100,7 @@ timeouts, cancellation, background processes and `ExecOutcomeUnknown`.
 
 ## Next steps
 
-- [Running published tasks](Native_Tasks.md): task layout, datasets, grading phases and `flotilla inspect`.
+- [Running tasks](Native_Tasks.md): task layout, task files, grading phases and `flotilla inspect`.
 - [Integration guide](Integration_Guide.md): use Flotilla from an evaluation runner or RL framework.
 - [Configuration](Configuration.md): every field of the platform file.
 - [Compose support](Compose_Support.md): which Compose keys are supported.

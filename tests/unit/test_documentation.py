@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from flotilla.config import DatasetBinding, PlatformConfig
+from flotilla.config import PlatformConfig
 from flotilla.platform.base import ExecAttempt, ExecResult, InstanceHandle, ProcessSpec
 from flotilla.registry import ImageConfigs
 from flotilla.runtime.client import Flotilla
@@ -36,11 +36,6 @@ def documented_example(
     (task / "environment/docker-compose.yaml").write_text(
         f'services:\n  main: {{}}\n  cache:\n    image: {APP}\n    command: ["/bin/true"]\n'
     )
-    bindings = {
-        "example": DatasetBinding(local_root=tmp_path / "tasks", platform_root="/mnt/shared/datasets/example"),
-        "demo": DatasetBinding(local_root=tmp_path / "tasks", platform_root="/mnt/shared/datasets/demo-v1"),
-    }
-    cfg = cfg.model_copy(update={"datasets": bindings})
     # The examples load the platform from the file a site would ship; write the one they name.
     toml_file(cfg, tmp_path / "platform.toml")
     monkeypatch.chdir(tmp_path)

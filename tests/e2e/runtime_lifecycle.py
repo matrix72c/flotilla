@@ -52,7 +52,7 @@ def fixture(image: str, *, single: bool = False, waiting: bool = False) -> Trial
         )
     if single:
         # One service, its own trial volume, and nothing to connect to.
-        web = replace(web, mounts=(Mount(scope="trial", key="data", target="/data", read_only=False),))
+        web = replace(web, mounts=(Mount(key="data", target="/data", read_only=False),))
         return replace(
             plan,
             units={"web": web},

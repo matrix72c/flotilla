@@ -29,11 +29,10 @@ harbor run \
 ```
 
 `config` is the platform's TOML file, the same file every other flotilla command loads it from;
-credentials live in that file's environment variables and never pass through `--ek`. `--path` must
-land inside a dataset the config declares -- published tasks are mounted in place, so a task harbor
-copied into its own workspace (hub and git tasks) is rejected at startup, with that reason named.
-Preflight loads the config and resolves its datasets before the trial is queued, so a mistyped option
-or an unusable file fails fast.
+credentials live in that file's environment variables and never pass through `--ek`. `--path` names
+the task directory harbor hands each instance; the client reads it and uploads what the task's
+services need. Preflight loads the config before the trial is queued, so a mistyped option or an
+unusable file fails fast.
 
 What the environment does with one trial:
 
@@ -53,7 +52,7 @@ What the environment does with one trial:
 
 One process runs one fleet per platform, closed at interpreter exit; a process embedding harbor
 should call `flotilla.integrations.harbor.shutdown()` instead of relying on exit. Grading in another
-process just opens its own verifier environment against the same published dataset: no attempt state
+process just opens its own verifier environment against the same task directory: no attempt state
 lives in the process.
 
 ## Loading a deployment
@@ -61,12 +60,14 @@ lives in the process.
 Load the platform's TOML file once per process into a `Deployment` and ask it for everything platform-side. Do not read backend tables, timeout names or storage settings from the file yourself.
 
 ```python
+from pathlib import Path
+
 from flotilla import Deployment
 
 deployment = Deployment.from_toml("/srv/platform.toml", credentials="private.env")
 fleet = deployment.client(on_event=on_event)
-datasets = deployment.datasets()            # declared [datasets.<name>] by name
-sources = [datasets["demo"].source(key) for key in datasets["demo"].tasks()]
+tasks = Path("/srv/datasets/demo")
+sources = sorted(p.parent for p in tasks.rglob("task.toml"))
 plan = deployment.plan(sources[0])          # resolve one task locally; creates nothing
 budget = deployment.setup_budget()          # worst case from create to started services, seconds:
                                             # the per-phase timeouts' sum, capped by runtime.startup_timeout_s
@@ -105,23 +106,22 @@ finally:
 
 ## Selecting tasks
 
-Name a declared dataset and the task keys inside it. Do not reduce identities to basenames or attach a
-different dataset root implicitly when combining selections.
+Name task directories, or a dataset root holding them. Do not reduce identities to basenames when
+combining selections.
 
 ```python
-dataset = deployment.datasets()["demo"]
-source = dataset.source("vulhub/cve-2017-7529")
+source = Path("/srv/datasets/demo/vulhub/cve-2017-7529")
 # Planning is local and synchronous: check a whole dataset before spending a sandbox on any of it.
 plan = deployment.plan(source)
 ```
 
 Planning reads the task's own files and each image's config from the registry, and nothing else. An
-image config is cached by digest, so a repeated image costs no network. Keep published datasets
-immutable: an environment mounts the task directory read-only, in place, so changing it mid-run
-changes what running environments see.
+image config is cached by digest, so a repeated image costs no network. Task files are read when the
+plan is made and again when each sandbox is seeded, so a task directory must not change while jobs
+are running it.
 
-See [Running published tasks](Native_Tasks.md) for path binding. Snapshot the dataset name, the task
-keys and the image digests the task declares.
+See [Running tasks](Native_Tasks.md) for path binding. Snapshot the task directories and the image
+digests the task declares.
 
 ## Budgeting concurrent work
 
@@ -233,4 +233,4 @@ unit contracts, not a production task input or a platform-acceptance result.
 
 `FakePlatform` lets tests inject faults (`inject_fault`, `inject_create_then_fail`), add latency, replace the command handler (`set_exec_handler`), and lose background processes, so you can test your handling of the outcomes above. It is a test double, not a production backend or an isolation boundary, and it deliberately fails on operations it does not model.
 
-`flotilla.testing.task` drives a real task environment on the fake platform: `write_task` and `prepared_source` write a task with hidden tests and publish it on the fake shared storage, and `TaskHarness` installs the in-sandbox file tree and the grading command. An integration's episode loop -- open, transfer, grade -- runs end to end with no platform, registry, or network. What a [checked](SDK.md) surface import is and which parts may move between versions is the SDK surface doc's business; this guide's snippets use it.
+`flotilla.testing.task` drives a real task environment on the fake platform: `write_task` and `prepared_source` write a task with hidden tests and return its directory, and `TaskHarness` installs the in-sandbox file tree and the grading command. An integration's episode loop -- open, transfer, grade -- runs end to end with no platform, registry, or network. What a [checked](SDK.md) surface import is and which parts may move between versions is the SDK surface doc's business; this guide's snippets use it.

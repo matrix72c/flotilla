@@ -71,10 +71,10 @@ def web_app_db(image: str) -> TrialPlan:
         argv = ("/bin/sh", "-c", command) if command is not None else ("/bin/sh", "-c", "exec sleep 2147483647")
         return Unit(image=image, resources=RESOURCES, context=CTX, command=argv, **kw)  # type: ignore[arg-type]
 
-    data = Mount(scope="trial", key="data", target="/data", read_only=False)
+    data = Mount(key="data", target="/data", read_only=False)
     return TrialPlan(
         task="e2e-web-app-db",
-        task_files=None,
+        task_dir=Path("/task"),
         units={
             "web": unit(None),
             "app": unit(

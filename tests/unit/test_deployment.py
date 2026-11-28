@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +13,7 @@ import pytest
 from flotilla import Flotilla, OpenOptions
 from flotilla.config import PlatformConfig
 from flotilla.deployment import Deployment, RuntimeLayers, memory_gib
-from flotilla.models.plan import ExecContext, TaskSource, TrialPlan, Unit
+from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import Resources
 from flotilla.testing.config import toml_file
 from flotilla.testing.planning import FakeConfigs
@@ -33,7 +32,7 @@ def unit(cpu: str = "1", memory: str = "128Mi") -> Unit:
 
 
 def build_dataset(base: Path, *, services: int = 1, cpu: str = "1", shared: bool = False) -> Path:
-    """A published dataset holding one task, shaped the way flotilla reads one."""
+    """A directory of task directories, shaped the way flotilla reads one."""
     task = base / "dataset" / "ds" / "task-a"
     (task / "environment").mkdir(parents=True)
     (task / "tests").mkdir()
@@ -53,9 +52,9 @@ def build_dataset(base: Path, *, services: int = 1, cpu: str = "1", shared: bool
     return base / "dataset"
 
 
-def write_deployment(dataset: Path, *, runtime: bool = False, datasets: Mapping[str, Path] = {}) -> Path:
-    """A spec a consumer constructed, published where `Deployment.load` can import it."""
-    bindings = {"rel": dataset, **datasets}
+def write_deployment(base: Path, *, runtime: bool = False) -> Path:
+    """A spec a consumer constructed, written where `Deployment.from_toml` can load it."""
+    base.mkdir(parents=True, exist_ok=True)
     spec: dict[str, Any] = {
         "opensandbox": {
             "endpoint": "http://fixture.test",
@@ -64,9 +63,6 @@ def write_deployment(dataset: Path, *, runtime: bool = False, datasets: Mapping[
         },
         "storage": {"host_path": "/srv/shared"},
         "reaper": {"anchor_image": "fixture/anchor:1"},
-        "datasets": {
-            name: {"local_root": str(path), "platform_root": f"datasets/{name}"} for name, path in bindings.items()
-        },
     }
     if runtime:
         spec["inputs"] = {"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}}
@@ -74,7 +70,7 @@ def write_deployment(dataset: Path, *, runtime: bool = False, datasets: Mapping[
             "input": "runtimes",
             "layers": {"node": {"platform_root": "node/n1"}, "lagent": {"platform_root": "lagent/l1"}},
         }
-    return toml_file(PlatformConfig.from_mapping(spec), dataset.parent / "platform.toml")
+    return toml_file(PlatformConfig.from_mapping(spec), base / "platform.toml")
 
 
 @pytest.fixture(autouse=True)
@@ -93,7 +89,7 @@ def offline_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def published(tmp_path: Path) -> tuple[Path, Path]:
     dataset = build_dataset(tmp_path / "data")
-    return write_deployment(dataset, runtime=True), dataset
+    return write_deployment(tmp_path / "data", runtime=True), dataset
 
 
 def test_credentials_bind_only_the_platform_variable(
@@ -143,12 +139,14 @@ def test_setup_budget_is_capped_by_the_startup_timeout(published: tuple[Path, Pa
     assert bounded.setup_budget() == min(phase_sum, startup_timeout_s)
 
 
-def test_declared_datasets_are_reachable_by_name(published: tuple[Path, Path]) -> None:
+def test_plan_reads_the_named_task_directory(published: tuple[Path, Path]) -> None:
+    """Datasets are not declared in the spec: a run names a task directory, and the plan reads it."""
     deployment = Deployment.from_toml(published[0])
-    datasets = deployment.datasets()
-    assert sorted(datasets) == ["rel"]
-    assert datasets["rel"].tasks() == ["ds/task-a"]
-    assert datasets["rel"].source("ds/task-a").key == "datasets/rel/ds/task-a"
+    plan = deployment.plan(published[1] / "ds" / "task-a")
+    assert plan.task_dir == published[1] / "ds" / "task-a"
+    assert plan.agent == "main"
+    with pytest.raises(ValueError, match="task"):
+        deployment.plan(published[1] / "ds" / "absent")
 
 
 @pytest.mark.parametrize("value,expected", [("512Mi", 0.5), ("1.5Gi", 1.5), ("2g", 2), ("1073741824", 1)])
@@ -162,7 +160,7 @@ def test_runtime_layers_and_mounts(published: tuple[Path, Path]) -> None:
     assert layers.root == "runtimes"
     assert layers.root_identity == deployment.storage_identity("runtimes") != deployment.storage_identity()
     assert dict(layers.keys) == {"node": "node/n1", "lagent": "lagent/l1"}
-    plan = TrialPlan(task="t", task_files=None, agent_service="work", units={"work": unit(), "db": unit()})
+    plan = TrialPlan(task="t", task_dir=Path("/task"), agent_service="work", units={"work": unit(), "db": unit()})
     options = deployment.runtime_options(
         plan, layers, {"node": "/opt/a/node", "lagent": "/opt/a/lagent"}, request_id="one"
     )
@@ -208,7 +206,7 @@ async def test_management_anchor_claims_no_task_capabilities_and_leaves_no_launc
 
 
 def test_runtime_layers_require_a_section(tmp_path: Path) -> None:
-    path = write_deployment(build_dataset(tmp_path / "data"))
+    path = write_deployment(tmp_path / "data")
     with pytest.raises(ValueError, match="no \\[agent_runtime\\]"):
         Deployment.from_toml(path).runtime_layers()
 
@@ -246,11 +244,11 @@ async def test_validate_reports_tasks_and_never_opens_the_verifier(
 
     path, dataset = published
     deployment = Deployment.from_toml(path)
-    good = deployment.datasets()["rel"].source("ds/task-a")
-    broken = TaskSource(local=dataset / "ds" / "absent", key="datasets/rel/ds/absent")
+    good = dataset / "ds" / "task-a"
+    broken = dataset / "ds" / "absent"
     results = await deployment.validate([good, broken, good], sandboxes=True, options=options)
     assert [r.passed for r in results] == [True, False, True]
-    assert results[0].task == "datasets/rel/ds/task-a"
+    assert results[0].task == str(good)
     assert results[0].roles == [{"role": "main", "uid": 0, "gid": 0}]
     assert len(results[0].environments) == 2  # both environments are still sized for admission
     assert results[1].error is not None
@@ -264,24 +262,24 @@ async def test_validate_starts_main_when_it_is_also_the_verifier(
     opened: list[str] = []
     monkeypatch.setattr(Flotilla, "open", _recording_open(opened))
     monkeypatch.setattr(Flotilla, "close", _clean_close)
-    path = write_deployment(build_dataset(tmp_path / "data", shared=True))
+    path = write_deployment(tmp_path / "data")
     deployment = Deployment.from_toml(path)
-    (result,) = await deployment.validate([deployment.datasets()["rel"].source("ds/task-a")], sandboxes=True)
+    shared = build_dataset(tmp_path / "data", shared=True) / "ds" / "task-a"
+    (result,) = await deployment.validate([shared], sandboxes=True)
     assert result.passed and opened == ["task-a"]
 
 
 def test_dataset_peak_keeps_duplicates_and_is_local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ordinary = build_dataset(tmp_path / "data")
-    hot = build_dataset(tmp_path / "hot", services=3, cpu="2")
-    path = write_deployment(ordinary, datasets={"hot": hot})
+    ordinary = build_dataset(tmp_path / "data") / "ds" / "task-a"
+    hot = build_dataset(tmp_path / "hot", services=3, cpu="2") / "ds" / "task-a"
+    path = write_deployment(tmp_path / "data")
 
     async def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("capacity inspection must not open environments")
 
     monkeypatch.setattr(Flotilla, "open", forbidden)
     deployment = Deployment.from_toml(path)
-    declared = deployment.datasets()
-    sources = [declared["rel"].source("ds/task-a")] * 2 + [declared["hot"].source("ds/task-a")]
+    sources = [ordinary] * 2 + [hot]
     peak = deployment.dataset_peak(sources)
     assert (peak.records, peak.services, peak.cpu) == (3, 3, 6.0)
     assert peak.reserved_instances == 3 * 2 and peak.reserved_cpu == 12.0

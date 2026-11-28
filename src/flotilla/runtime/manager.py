@@ -19,11 +19,9 @@ from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper
 from flotilla.core.runtime import Monitor
 from flotilla.core.trial import Ready, Trial
-from flotilla.core.volumes import RESERVED_KEYS
 from flotilla.core.waiting import RateLimiter, retrieve
 from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import (
-    WORK_ROOT,
     Clock,
     ErrorCategory,
     ExecAttempt,
@@ -149,19 +147,10 @@ class Manager:
 
         The plan arrives built: resolving a task into one is the caller's side of `open`. What is
         left here is what only the deployment knows -- whether its platform can actually honor
-        what the plan asks for, and whether the task files it points at are ones this client is
-        allowed to mount.
+        what the plan asks for.
         """
         plan = request.plan
         owned = None if request.workspace_id is None else self.workspaces.owned(request.workspace_id).info.key
-        if plan.task_files is not None and plan.task_files_root != WORK_ROOT:
-            if plan.task_files_root not in self.cfg.inputs:
-                raise invalid(f"task files name undeclared storage root {plan.task_files_root!r}")
-        elif plan.task_files is not None and plan.task_files.split("/")[0] in RESERVED_KEYS:
-            # Task files are mounted read-only, so a dataset anywhere on declared storage is fine.
-            # What a plan must not name is flotilla's own state: another client's launch tree, or
-            # the shared tools, which are not task data and are not this attempt's to read.
-            raise invalid(f"task files cannot live under {plan.task_files.split('/')[0]}/, which flotilla owns")
         if plan.workspace_root is not None and plan.workspace_root != owned:
             raise invalid("the plan's workspace root is not the workspace this attempt owns")
         if set(request.exec_env) - set(plan.units):

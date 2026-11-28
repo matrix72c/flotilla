@@ -16,7 +16,6 @@ from flotilla.compose.task import TaskError
 from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.integrations.harbor import FlotillaEnvironment
-from flotilla.models.plan import TaskSource
 from flotilla.platform.base import ExecResult, FlotillaError, ProcessSpec
 from flotilla.runtime.environment import Environment
 from flotilla.runtime.types import OpenOptions
@@ -59,8 +58,7 @@ def test_scan_checks_verifier_context_and_continues_after_invalid_harbor_input(
     from flotilla.registry import ImageConfigs
 
     for name in ("bad-verifier",):
-        source = TaskSource(local=tasks / name)
-        report = inspect_source(cfg, source, ImageConfigs())
+        report = inspect_source(cfg, tasks / name, ImageConfigs())
         assert not report.planned and any(reason.startswith("tests: ") for reason in report.rejected)
         assert task_environments(tasks / name)[1].project.rejected
 

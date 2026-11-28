@@ -245,23 +245,6 @@ class Anchor:
         manifest owner)."""
         await self._run(("chown", f"{uid}:{gid}", "--", self._path(key)), stage)
 
-    async def copy_tree(self, src_key: str, dest_key: str, *, stage: Stage, src_root: StorageRoot = "work") -> None:
-        """Copy directory `src_key` to `dest_key`, keeping owners, modes, and symlinks (multi-reference bind sources
-        with a writer).
-
-        Creates the parent of `dest_key` first (`cp` does not create intermediate dirs). `dest_key` itself must not
-        exist: `cp -a src dest` copies into dest/src when dest exists.
-        """
-        parent = posixpath.dirname(dest_key)
-        if parent:
-            await self.mkdir(parent, stage=stage)
-        await self._run(("cp", "-a", "--", self._path(src_key, src_root), self._path(dest_key)), stage)
-
-    async def copy_contents(self, src_key: str, dest_key: str, *, stage: Stage, src_root: StorageRoot = "work") -> None:
-        """Copy directory contents, including dotfiles, into an owned directory."""
-        await self.mkdir(dest_key, stage=stage)
-        await self._run(("cp", "-a", "--", self._path(src_key, src_root) + "/.", self._path(dest_key)), stage)
-
     def path(self, key: str, *, root: StorageRoot = "work") -> str:
         """Path in the trusted management instance, not a workload-visible path."""
         return self._path(key, root)

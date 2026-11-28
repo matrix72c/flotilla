@@ -10,7 +10,7 @@ import re
 import tomllib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -21,6 +21,7 @@ from flotilla.core.anchor import EXPIRY_MARGIN_S, AnchorSettings
 from flotilla.core.reaper import ReaperSettings
 from flotilla.core.runtime import MonitorSettings
 from flotilla.core.trial import TrialSettings
+from flotilla.models.paths import RESERVED, relative_path
 from flotilla.platform.base import (
     DEVICES,
     RESERVED_MOUNTS,
@@ -48,8 +49,7 @@ if TYPE_CHECKING:
     # Modules, not packages: importing this file must not pull the Compose parser in at runtime.
     from flotilla.compose.plan_task import ImageConfigSource
     from flotilla.compose.task import HarborTask
-    from flotilla.dataset import Dataset
-    from flotilla.models.plan import TaskSource, TrialPlan
+    from flotilla.models.plan import TrialPlan
 
 #: Anchor renewal retry interval (`AnchorSettings.retry_interval_s`); the renew interval cannot be shorter.
 ANCHOR_RETRY_S = AnchorSettings(image="x").retry_interval_s
@@ -459,20 +459,6 @@ class Probe(_Model):
         return value
 
 
-class DatasetBinding(_Model):
-    """Where one published dataset is, on both sides; no I/O at load time.
-
-    The dataset is an input someone else publishes. Both views are declared because neither side
-    can infer the other: a client path says nothing about how the platform mounts the storage.
-    """
-
-    #: Absolute: a spec is shared between processes that do not share a working directory.
-    local_root: Path
-    platform_root: str = Field(min_length=1)
-    # Name of the [inputs.<name>] root holding the dataset; None means the work root ([storage]).
-    input: str | None = None
-
-
 class RuntimeLayerBinding(_Model):
     """Location of one agent runtime layer on its storage root; Flotilla mounts it read-only, nothing more.
 
@@ -480,7 +466,7 @@ class RuntimeLayerBinding(_Model):
     """
 
     platform_root: str = Field(min_length=1)
-    #: Absolute when given, for the same reason as a dataset's.
+    #: Absolute when given: a spec outlives the directory it was written in.
     local_root: Path | None = None
 
 
@@ -507,10 +493,10 @@ class PlatformConfig(_Model):
     opensandbox: OpenSandbox | None = None  # built-in backend table
     backends: dict[str, dict[str, Any]] = {}  # third-party backend tables, validated by the selected backend
     storage: Storage
-    # Named read-only roots for published datasets and external read-only payloads (e.g. an owner's
-    # storage shared read-only with this deployment). Launch, attempt and share state always stay on `storage`.
+    # Named read-only roots for external read-only payloads (e.g. an owner's storage shared
+    # read-only with this deployment, or the agent runtime layers). Launch, attempt and share
+    # state always stay on `storage`.
     inputs: dict[str, Storage] = Field(default_factory=dict)
-    datasets: dict[str, DatasetBinding] = Field(default_factory=dict)
     # Typed agent runtime layer bindings (see AgentRuntime); never interpreted beyond shape and roots.
     agent_runtime: AgentRuntime | None = None
     prepare: Prepare = Prepare()
@@ -538,7 +524,7 @@ class PlatformConfig(_Model):
         there is no such anchor, and resolving against the working directory would make one spec
         mean different things in the client, a Harbor worker and `flotilla gc`.
         """
-        relative = [f"datasets.{n}" for n, b in self.datasets.items() if not b.local_root.is_absolute()]
+        relative: list[str] = []
         if self.agent_runtime is not None:
             relative += [
                 f"agent_runtime.layers.{n}"
@@ -574,6 +560,12 @@ class PlatformConfig(_Model):
                 "[preparation] was removed: open no longer builds images. Move concurrency to "
                 "[prepare] (the management anchor) and timeout_s to runtime.startup_timeout_s"
             )
+        if isinstance(data, Mapping) and "datasets" in data:
+            raise ValueError(
+                "[datasets] was removed: task files are read from the task directory the run names and "
+                "uploaded into each sandbox, so nothing is published or mounted per dataset. Pass the "
+                "task directory (or dataset root) to the run or `flotilla inspect` instead"
+            )
         if isinstance(data, Mapping) and "voyager" in data:
             raise ValueError(
                 "[voyager] was replaced by the typed [agent_runtime] section: move runtime layer bindings to "
@@ -588,9 +580,6 @@ class PlatformConfig(_Model):
             check_root_name(name)
             if name == WORK_ROOT:
                 raise ValueError(f"[inputs.{WORK_ROOT}] is reserved for [storage]")
-        for label, binding in self.datasets.items():
-            if binding.input is not None and binding.input not in self.inputs:
-                raise ValueError(f"datasets.{label}.input names no [inputs.{binding.input}]")
         if self.agent_runtime is not None:
             for name in self.agent_runtime.layers:
                 check_root_name(name)
@@ -662,19 +651,6 @@ class PlatformConfig(_Model):
             raise ConfigError([f"backend {self.backend!r} has no [opensandbox] settings"])
         return self.opensandbox
 
-    def resolve_datasets(self) -> dict[str, Dataset]:
-        """The declared datasets, each resolved against the storage root it lives on."""
-        from flotilla.dataset import datasets as resolve
-
-        bindings = {}
-        for name, binding in self.datasets.items():
-            bindings[name] = {
-                "local_root": binding.local_root,
-                "platform_root": binding.platform_root,
-                "root": binding.input or WORK_ROOT,
-            }
-        return resolve(bindings, storage=self.storage.settings(), inputs=self.input_settings())
-
     def image_configs(self) -> ImageConfigSource:
         """Where compose reads each image's config from, as the selected backend provides it.
 
@@ -684,8 +660,8 @@ class PlatformConfig(_Model):
         """
         return backend_of(self.backend).image_configs(self.backend_settings, self)
 
-    def plan_for(self, task: HarborTask, source: TaskSource, configs: ImageConfigSource) -> TrialPlan:
-        """Resolve one task into the plan `open` would run, under this deployment's shape.
+    def plan_for(self, task: HarborTask, task_dir: Path, configs: ImageConfigSource) -> TrialPlan:
+        """Resolve one task from `task_dir` into the plan `open` would run, under this deployment's shape.
 
         The one place a task directory becomes a trial plan: `Deployment.plan_environment`, the
         harbor adapter and `flotilla inspect` all land here, so a task that plans for one
@@ -703,7 +679,7 @@ class PlatformConfig(_Model):
         overlay = self.agent_overlay
         return plan_task(
             task,
-            source,
+            task_dir,
             configs=configs,
             resources=self.resources.for_services(task.name, declared),
             overlay=TaskOverlay(
@@ -928,6 +904,38 @@ def _is_hostname(target: str) -> bool:
     if len(name) > 253 or len(labels) < 2 or labels[-1].isdigit():
         return False
     return all(_LABEL.fullmatch(label) for label in labels)
+
+
+def platform_key(value: str, storage: StorageSettings) -> str:
+    """Map an explicit host path or PVC identity to a storage key; never guess a mount prefix."""
+    if storage.volumes == "host":
+        if value.startswith("pvc:"):
+            raise ValueError("host storage requires an explicit host path, not a PVC identity")
+        if not value.startswith("/"):
+            key = value
+        elif not storage.host_path.startswith("/"):
+            raise ValueError(
+                "storage host path is a platform identifier, not a filesystem path; use a relative platform root"
+            )
+        else:
+            root, path = PurePosixPath(storage.host_path, storage.root_subpath), PurePosixPath(value)
+            if str(path) != value or ".." in path.parts:
+                raise ValueError("noncanonical platform root")
+            try:
+                key = str(path.relative_to(root))
+            except ValueError as exc:
+                raise ValueError("platform root is outside configured host storage") from exc
+    elif value.startswith("pvc:"):
+        prefix = f"pvc:{storage.claim_name}/" + (storage.root_subpath + "/" if storage.root_subpath else "")
+        if not value.startswith(prefix):
+            raise ValueError("platform root is outside configured PVC storage")
+        key = value[len(prefix) :]
+    else:
+        raise ValueError("PVC storage requires an explicit pvc:<claim>/<subpath>/... platform root")
+    key = relative_path(key)
+    if key.split("/")[0] in RESERVED:
+        raise ValueError("a platform root cannot overlap runtime or shared-tools storage")
+    return key
 
 
 __all__ = ["ConfigError", "PlatformConfig"]

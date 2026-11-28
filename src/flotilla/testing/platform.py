@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import io
+import posixpath
 import re
+import tarfile
 from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -143,13 +146,29 @@ class ManualClock:
         while not task.done():
             deadline = self._next_deadline()
             if deadline is None or deadline > stop_at:
+                if await self._settle(task, rounds=100):
+                    continue
                 task.cancel()
                 await asyncio.wait({task})
                 if deadline is None:
                     raise RuntimeError("task is waiting on something other than virtual time, and no sleep can wake it")
                 raise TimeoutError(f"task still unfinished after advancing virtual time by {limit}s")
             await self.advance(deadline - self._elapsed)
+            if not task.done():
+                # Advancing virtual time pumps only zero-delay callbacks; a worker thread
+                # (`asyncio.to_thread`, the file-work helper) needs real wall time to post its
+                # completion, which the pure virtual clock would otherwise spin straight past.
+                await self._settle(task)
         return task.result()
+
+    async def _settle[T](self, task: asyncio.Future[T], *, rounds: int = 5) -> bool:
+        """Give real wall time for a pending worker-thread completion, then pump. True when `task` finished."""
+        for _ in range(rounds):
+            if task.done():
+                return True
+            await asyncio.sleep(0.001)
+            await self._pump()
+        return task.done()
 
     def jump(self, seconds: float) -> None:
         """Move the clock without waking any `sleep` or yielding: "time has passed, waiters not yet woken"."""
@@ -673,6 +692,27 @@ class SharedTree:
             uid, gid = self.owners.get(path, "0:0").split(":")
             size = len(self._platform.tree_contents.get(path, b""))
             return ExecResult(0, f"{mode} {uid} {gid} {size}\n".encode(), b"")
+        if op == "/.flotilla/bin/busybox" and proc.argv[1] == "tar":
+            # tar -xf <archive> -C <dir>: unpack a client-packed archive that landed through `write_file`
+            source = self._rel(proc.argv[proc.argv.index("-xf") + 1])
+            dest = self._rel(proc.argv[proc.argv.index("-C") + 1], write=True)
+            data = self._platform.tree_contents.get(source)
+            if data is None or dest not in self.dirs:
+                return missing
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+                for member in archive:
+                    target = posixpath.normpath(f"{dest}/{member.name}")
+                    if member.isdir():
+                        self.dirs.add(target)
+                    else:
+                        stream = archive.extractfile(member)
+                        assert stream is not None
+                        self.files.add(target)
+                        self._platform.tree_contents[target] = stream.read()
+                    self.owners[target] = f"{member.uid}:{member.gid}"
+                    self.modes[target] = f"{member.mode:04o}"
+            self.events.append(f"tar {source} {dest}")
+            return ExecResult(0, b"", b"")
         if op not in {"chmod", "mkdir", "chown", "rm", "ls"}:
             raise AssertionError(f"unsupported SharedTree command: {proc.argv!r}")
         path = self._rel(proc.argv[-1], write=op != "ls")
