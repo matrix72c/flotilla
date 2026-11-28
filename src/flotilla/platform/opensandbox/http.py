@@ -420,7 +420,10 @@ class Http:
                 error = self.error(response, stage=stage, method=method, path=path, command=command)
                 retry_after = _retry_after(response)
             log.debug("%s %s failed (attempt %d): %s", method, path, attempt, error.category)
-            if not idempotent or not _retryable(error.category) or attempt == self._retry.attempts:
+            # A 429 refused the request before any effect, so it retries even when the request is not
+            # idempotent (create, command, upload); only a transport error leaves the outcome unknown.
+            refused = error.category is ErrorCategory.RATE_LIMITED
+            if not (idempotent or refused) or not _retryable(error.category) or attempt == self._retry.attempts:
                 raise error
             wait = min(retry_after, self._retry.max_retry_after_s) if retry_after is not None else delay
             await self._clock.sleep(wait)

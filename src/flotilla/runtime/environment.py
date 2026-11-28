@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING
 from flotilla._io import owned_io
 from flotilla.platform.base import (
     RUNTIME_MOUNT,
-    CommandBusy,
     ErrorCategory,
     ExecAttempt,
     ExecOutcomeUnknown,
@@ -25,6 +24,7 @@ from flotilla.platform.base import (
     FlotillaError,
     ProcessSpec,
     ProcessStatus,
+    refused_before_effect,
 )
 from flotilla.runtime.manager import Manager, Run
 from flotilla.runtime.types import CleanupReport, EnvironmentInfo, require_timeout
@@ -129,7 +129,7 @@ class Service:
                         ) from None
                     return ExecResult(-1, b"", b"", timed_out=True)
                 except FlotillaError as exc:
-                    if not isinstance(exc, CommandBusy) and (attempt.sent or isinstance(exc, ExecOutcomeUnknown)):
+                    if not refused_before_effect(exc) and (attempt.sent or isinstance(exc, ExecOutcomeUnknown)):
                         await manager.release(self._env.id)
                     raise
 
@@ -196,7 +196,7 @@ class Service:
                     await manager.cancel_execution(self._env.id, handle, attempt)
                     raise
                 except Exception as exc:
-                    if attempt.sent and not isinstance(exc, CommandBusy):
+                    if attempt.sent and not (isinstance(exc, FlotillaError) and refused_before_effect(exc)):
                         await manager.cancel_execution(self._env.id, handle, attempt)
                     raise
 

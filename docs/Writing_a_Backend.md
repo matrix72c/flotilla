@@ -174,7 +174,7 @@ Never include raw response bodies, credentials, environment values, or command o
 **Network.**
 
 - `spec.external` is the instance's egress policy toward everything outside its environment: `none`, `allowlist` (hosts and CIDRs), or `any`. Apply it at creation.
-- `internal_address(handle)` returns an address other instances of the same environment can reach. Flotilla writes it into each service's `/etc/hosts` under the Compose service names.
+- `internal_address(handle)` returns an address other instances of the same environment can reach. Flotilla writes it into each service's `/etc/hosts` under the Compose service names. Only multi-service environments ask for addresses: a single-service trial has no peer to look up, so a backend with no internal address per sandbox still runs those.
 - `link(members, topology)` lets the named members reach each other according to `topology.networks` (network name to member names). It must be in effect when it returns and must be idempotent. Instances on no shared network must stay unreachable from each other.
 
 **Other.** `caps` is the `Capabilities` passed to `build`. `forget_creates` drops local bookkeeping for unresolved creates and has no remote effect. `aclose` closes your HTTP clients; the runtime and each CLI command call it when they are done with the platform.

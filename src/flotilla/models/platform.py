@@ -89,6 +89,15 @@ class CommandBusy(FlotillaError):
         super().__init__(message, stage=stage, category=ErrorCategory.TRANSIENT, retryable=True)
 
 
+def refused_before_effect(exc: FlotillaError) -> bool:
+    """The channel rejected the request before it took effect: nothing ran, the outcome is known.
+
+    Covers the busy rejection and the quota/rate refusals. A request that failed any other way
+    after being sent may have taken effect.
+    """
+    return isinstance(exc, CommandBusy) or exc.category in (ErrorCategory.RATE_LIMITED, ErrorCategory.CAPACITY)
+
+
 class ExecOutcomeUnknown(FlotillaError):
     """Execution may have taken effect. Never turn this into reward or replay it."""
 

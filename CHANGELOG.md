@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Compose `privileged: true` (warning) and `devices` `/dev/kvm` / `/dev/net/tun` (with `cap_add: [NET_ADMIN]` for TUN), run on the privileged runtime with per-instance device extensions.
 - Task-level `network_mode = "no-network"` / `allow_internet = false`, explicit cluster DNS declarations, and opt-in sandbox ingress enforcement; Compose `network_mode: none` checks outbound exceptions and inbound isolation.
 - Correlated execd request timing logs, without command contents or credentials.
+- A single-service trial skips the internal-address lookup and the `/etc/hosts` write (no peer exists), so a backend with no internal address per sandbox runs it; declared `extra_hosts` are still written.
 - Compose `${VAR:+alt}` / `${VAR+alt}`, nested references in defaults, and Harbor's `CONTEXT_DIR`.
 
 ### Changed
@@ -85,6 +86,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - A lost create response is recovered after `timeouts.create_request` (new, default 60 s) by label lookup.
 - A confirmed timeout of the internal health probe is retried within the check budget.
 - execd command-stream `409 CONFLICT` is an explicit `CommandBusy` rejection.
+- A 429 refused the request before any effect, so create, command and upload retry it with the bounded backoff instead of failing on the first refusal; a persistent refusal surfaces as `rate_limited`, never as an unknown outcome, and does not release the environment.
 - Network policy replacement sends the sandbox's execd access token (upstream returned 401).
 - Command output from execd 1.1.1+ no longer doubles line terminators.
 

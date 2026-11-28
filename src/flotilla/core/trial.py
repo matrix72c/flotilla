@@ -109,12 +109,17 @@ class Trial:
         if self._plan.volumes or any(u.readonly_rootfs for u in self._plan.units.values()):
             await self._stage("prepare", s.prepare_timeout_s, self._prepare)
         await self._stage("create", s.create_timeout_s, self._create_all)
-        addresses = await self._stage("address", s.address_timeout_s, self._addresses)
+        # A single-unit trial has no peer to look up: skip the address round-trip and the hosts
+        # write, so a backend with no internal address per sandbox runs it (RL's whole shape).
+        # `extra_hosts` are literal addresses, written without any platform lookup.
+        interconnect = len(self._plan.units) > 1
+        addresses = await self._stage("address", s.address_timeout_s, self._addresses) if interconnect else {}
         topo = network.topology(self._plan)
         if topo is not None:
             members = {u: self._handles[u] for u in network.link_members(self._plan)}
             await self._stage("wire", s.wire_timeout_s, lambda: self._platform.link(members, topo))
-        await self._stage("hosts", s.hosts_timeout_s, lambda: self._write_hosts(addresses))
+        if interconnect or any(u.extra_hosts for u in self._plan.units.values()):
+            await self._stage("hosts", s.hosts_timeout_s, lambda: self._write_hosts(addresses))
         start_timeout = process.start_timeout(self._plan, slack_s=s.start_slack_s, cap_s=s.start_max_s)
         started = await self._stage(
             "start",

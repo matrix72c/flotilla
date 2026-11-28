@@ -300,10 +300,36 @@ async def test_single_unit_trial_skips_link(
         networks={"default": Network(internal=False, members=frozenset({"main"}), names={"main": frozenset({"main"})})},
         external_units=frozenset({"main"}),
     )
+    resolved = platform.calls["internal_address"]
     ready = await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
     assert platform.calls["link"] == 0
     assert "wire" not in ready.timings
+    # No peer to look up: the address round-trip and the hosts write are skipped, so a backend
+    # without an internal address per sandbox runs single-service trials.
+    assert "address" not in ready.timings and "hosts" not in ready.timings
+    assert not ready.addresses and platform.calls["internal_address"] == resolved
     assert platform.spec_of(ready.handles["main"].iid).group is None  # no networking, no group
+
+
+@pytest.mark.asyncio
+async def test_single_unit_with_extra_hosts_still_writes_declared_entries(
+    platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper, shell: Shell
+) -> None:
+    _seed_hosts(platform)
+    plan = TrialPlan(
+        task="solo-hosts",
+        task_files=None,
+        units={"main": _unit(extra_hosts={"license": "10.9.9.9"})},
+        networks={"default": Network(internal=False, members=frozenset({"main"}), names={"main": frozenset({"main"})})},
+        external_units=frozenset({"main"}),
+    )
+    resolved = platform.calls["internal_address"]
+    ready = await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
+    assert "hosts" in ready.timings and "address" not in ready.timings
+    assert platform.calls["internal_address"] == resolved
+    content = (platform.file(ready.handles["main"].iid, "/etc/hosts") or b"").decode()
+    assert "10.9.9.9\tlicense\n" in content
+    assert "\tmain\n" not in content  # own name unresolved: left to platform DNS, not written
 
 
 @pytest.mark.asyncio
