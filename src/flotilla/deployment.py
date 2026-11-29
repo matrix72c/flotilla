@@ -24,7 +24,7 @@ from flotilla.core.anchor import Anchor
 from flotilla.models.plan import TrialPlan
 from flotilla.models.platform import memory
 from flotilla.platform.base import SharedVolume
-from flotilla.runtime.client import Flotilla, with_options
+from flotilla.runtime.client import Flotilla, reservation, with_options
 from flotilla.runtime.types import CleanupError, OpenOptions, RuntimeEvent
 
 if TYPE_CHECKING:
@@ -203,11 +203,6 @@ class Deployment:
         total = float(sum(getattr(timeouts, name) for name in _SETUP_PHASES))
         return min(total, float(self._config.runtime.startup_timeout_s))
 
-    def client_overhead(self) -> dict[str, float]:
-        """Per-client anchor reservation, in addition to environment reservations."""
-        resource = self.client().client_reservation().resources["anchor"]
-        return {"cpu": float(resource["cpu"]), "memory_gib": memory_gib(resource["memory"])}
-
     def _environments_of(self, task_dir: Path) -> list[HarborTask]:
         """The task's environments in `main`, `verifier` order, refusing more than the two roles.
 
@@ -223,24 +218,23 @@ class Deployment:
 
     def dataset_peak(self, paths: Iterable[Path]) -> DatasetPeak:
         """Largest single-environment demand across task directories; a local calculation needing only the registry."""
-        fleet = self.client()
         peak: dict[str, float] = {}
         records = 0
         for task_dir in paths:
             records += 1
             for environment in self._environments_of(task_dir):
                 plan = self.plan_environment(environment, task_dir)
-                reservation = fleet.reservation(plan)
-                resources = reservation.resources.values()
+                budget = reservation(plan)
+                resources = budget.resources.values()
                 cpu = sum(float(r["cpu"]) for r in resources)
                 gib = sum(memory_gib(r["memory"]) for r in resources)
                 shape = {
-                    "services": len(reservation.resources),
+                    "services": len(budget.resources),
                     "cpu": cpu,
                     "memory_gib": gib,
-                    "reserved_instances": reservation.instances,
-                    "reserved_cpu": cpu * reservation.copies,
-                    "reserved_memory_gib": gib * reservation.copies,
+                    "reserved_instances": budget.instances,
+                    "reserved_cpu": cpu * budget.copies,
+                    "reserved_memory_gib": gib * budget.copies,
                 }
                 for key, value in shape.items():
                     peak[key] = max(peak.get(key, 0), value)

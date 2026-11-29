@@ -86,6 +86,20 @@ def with_resources(plan: TrialPlan, overrides: Mapping[str, Mapping[str, str]]) 
     return dataclasses.replace(plan, units=units)
 
 
+def reservation(plan: TrialPlan) -> ResourceReservation:
+    """Admission budget of one environment, at the resources its plan resolved to."""
+    resources = {
+        name: {"cpu": unit.resources.cpu, "memory": unit.resources.memory} for name, unit in plan.units.items()
+    }
+    return ResourceReservation(resources, copies=ENVIRONMENT_RESERVATION_COPIES)
+
+
+def client_reservation(config: PlatformConfig) -> ResourceReservation:
+    """Per-client anchor overhead, in addition to environment reservations."""
+    resource = config.anchor_settings(workspace=True).resources
+    return ResourceReservation({"anchor": {"cpu": resource.cpu, "memory": resource.memory}})
+
+
 class Flotilla:
     def __init__(self, *, config: PlatformConfig, on_event: Callable[[RuntimeEvent], None] | None = None) -> None:
         self._deployment = config.model_copy(deep=True)
@@ -158,15 +172,11 @@ class Flotilla:
 
     def reservation(self, plan: TrialPlan) -> ResourceReservation:
         """Admission budget of one environment, at the resources its plan resolved to."""
-        resources = {
-            name: {"cpu": unit.resources.cpu, "memory": unit.resources.memory} for name, unit in plan.units.items()
-        }
-        return ResourceReservation(resources, copies=ENVIRONMENT_RESERVATION_COPIES)
+        return reservation(plan)
 
     def client_reservation(self) -> ResourceReservation:
         """Per-client anchor overhead, in addition to environment reservations."""
-        resource = self._deployment.anchor_settings(workspace=True).resources
-        return ResourceReservation({"anchor": {"cpu": resource.cpu, "memory": resource.memory}})
+        return client_reservation(self._deployment)
 
     async def open(self, plan: TrialPlan, options: OpenOptions | None = None) -> Environment:
         """Open an environment for a plan resolved from a task directory. Builds and uploads nothing.
