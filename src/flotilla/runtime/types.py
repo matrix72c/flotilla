@@ -24,7 +24,6 @@ class RunRequest:
     exec_env: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
     disable_internet: bool = False
     lifetime: float | None = None
-    workspace_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.request_id:
@@ -105,11 +104,6 @@ class OpenOptions:
     disable_internet: bool = False
     # Caller-owned, read-only directories relative to the deployment's shared root, by service.
     external_mounts: dict[str, tuple[SharedVolume, ...]] = field(default_factory=dict)
-    # Attempt-owned mounts may be writable, but must remain under this client's workspace.
-    workspace_id: str | None = None
-    #: Storage key of that workspace, which every `workspace_mounts` key must be inside.
-    workspace_root: str | None = None
-    workspace_mounts: dict[str, tuple[SharedVolume, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for value in (self.admission_timeout, self.startup_timeout, self.lifetime):

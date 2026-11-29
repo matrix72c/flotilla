@@ -422,7 +422,7 @@ def test_management_settings_roundtrip_without_touching_task_capabilities(tmp_pa
     restored = PlatformConfig.from_mapping(cfg.model_dump(mode="json"))
     assert restored.prepare == cfg.prepare
     assert restored.opensandbox_settings().management_extensions == {"runtimeClassName": "kata"}
-    assert restored.anchor_settings(workspace=True) == cfg.anchor_settings(workspace=True)
+    assert restored.anchor_settings(runtime=True) == cfg.anchor_settings(runtime=True)
 
 
 @pytest.mark.parametrize(
@@ -508,7 +508,7 @@ def test_named_inputs_bind_the_anchor(tmp_path: Path) -> None:
     assert cfg.storage_settings_for("datasets").root == "host:@user:owner/datasets"
     assert set(cfg.input_settings()) == {"datasets", "runtimes"}
     assert cfg.anchor_settings().inputs == ("datasets", "runtimes")
-    assert cfg.anchor_settings(workspace=True).inputs == ("datasets", "runtimes")
+    assert cfg.anchor_settings(runtime=True).inputs == ("datasets", "runtimes")
 
 
 @pytest.mark.parametrize(

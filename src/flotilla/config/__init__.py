@@ -86,7 +86,7 @@ class PlatformConfig(_Model):
     backends: dict[str, dict[str, Any]] = Field(default_factory=dict)
     storage: Storage
     # Named read-only roots for external read-only payloads (e.g. an owner's storage shared
-    # read-only with this deployment, or the agent runtime layers). Launch, attempt and share
+    # read-only with this deployment, or the agent runtime layers). Launch, trial and share
     # state always stay on `storage`.
     inputs: dict[str, Storage] = Field(default_factory=dict)
     # Typed agent runtime layer bindings (see AgentRuntime); never interpreted beyond shape and roots.
@@ -257,9 +257,9 @@ class PlatformConfig(_Model):
 
         The one place a task directory becomes a trial plan: `Deployment.plan_environment`, the
         harbor adapter and `flotilla inspect` all land here, so a task that plans for one
-        plans for all of them. What one run decides -- resource overrides, external and workspace
-        mounts -- is not folded in; `flotilla.runtime.client.with_options` applies it, both to a
-        plan resolved here and inside `open`.
+        plans for all of them. What one run decides -- resource overrides and external mounts --
+        is not folded in; `flotilla.runtime.client.with_options` applies it, both to a plan
+        resolved here and inside `open`.
 
         Reads image configs through `configs` and nothing else remote. Pure otherwise, and
         synchronous, so a caller can plan a whole dataset before spending a sandbox on any of it.
@@ -393,7 +393,11 @@ class PlatformConfig(_Model):
         if problems:
             raise ConfigError(problems)
 
-    def anchor_settings(self, *, workspace: bool = False) -> AnchorSettings:
+    def anchor_settings(self, *, runtime: bool = False) -> AnchorSettings:
+        """The anchor a client keeps while it runs (`runtime=True`), or the bare temporary one.
+
+        `flotilla probe`, `flotilla gc` and `Deployment.management_anchor()` start their own and pass nothing.
+        """
         if not self.reaper.anchor_image:
             raise ConfigError(["reaper.anchor_image is not set"])
         settings = AnchorSettings(
@@ -401,14 +405,14 @@ class PlatformConfig(_Model):
             ttl_s=self.reaper.anchor_ttl,
             renew_interval_s=self.reaper.renew_interval,
             grace_s=self.reaper.grace,
-            external=self.prepare.management_network.policy() if workspace else ExternalPolicy(mode="none"),
-            management_mounts=self.prepare.management_mounts if workspace else (),
-            management_env=dict(self.prepare.management_env) if workspace else {},
-            profile=self.prepare.management_profile if workspace else "default",
+            external=self.prepare.management_network.policy() if runtime else ExternalPolicy(mode="none"),
+            management_mounts=self.prepare.management_mounts if runtime else (),
+            management_env=dict(self.prepare.management_env) if runtime else {},
+            profile=self.prepare.management_profile if runtime else "default",
             inputs=tuple(sorted(self.inputs)),
             concurrency=self.limits.anchor_concurrency,
         )
-        if workspace and self.prepare.management_resources is not None:
+        if runtime and self.prepare.management_resources is not None:
             settings = replace(settings, resources=Resources(**self.prepare.management_resources.model_dump()))
         return settings
 

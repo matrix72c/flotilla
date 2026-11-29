@@ -40,7 +40,6 @@ def unit_volumes(
     for m in plan.units[unit].mounts:
         out.append(SharedVolume(key=_resolve(m.key, launch_id, trial_id), mount_path=m.target, read_only=m.read_only))
     out.extend(plan.external_mounts.get(unit, ()))
-    out.extend(plan.workspace_mounts.get(unit, ()))
     return tuple(out)
 
 

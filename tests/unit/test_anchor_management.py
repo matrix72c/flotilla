@@ -39,7 +39,7 @@ def configured() -> PlatformConfig:
 
 def test_bootstrap_and_gc_do_not_inherit_builder_access() -> None:
     cfg = configured()
-    management = cfg.anchor_settings(workspace=True)
+    management = cfg.anchor_settings(runtime=True)
     assert management.external == ExternalPolicy(mode="allowlist", hosts=("builder.example.test",), cidrs=())
     assert management.management_env["DOCKER_TLS_VERIFY"] == "1"
     assert management.profile == "management"
@@ -73,7 +73,7 @@ async def test_runtime_anchor_receives_explicit_builder_mount_and_network(
     cfg = configured()
     clock = ManualClock()
     platform = FakePlatform(clock=clock, caps=caps)
-    anchor = Anchor(platform, clock, "management-test", cfg.anchor_settings(workspace=True))
+    anchor = Anchor(platform, clock, "management-test", cfg.anchor_settings(runtime=True))
     await clock.run(anchor.start())
     try:
         assert anchor.iid is not None
@@ -100,13 +100,13 @@ async def test_runtime_anchor_receives_explicit_builder_mount_and_network(
         await anchor.close()
 
 
-def test_default_workspace_runtime_and_resources_are_unchanged() -> None:
+def test_default_runtime_anchor_settings_are_unchanged() -> None:
     cfg = config()
-    assert cfg.anchor_settings(workspace=True) == cfg.anchor_settings()
+    assert cfg.anchor_settings(runtime=True) == cfg.anchor_settings()
     # Resource sizing is independent of selecting an alternative runtime.
     larger = config(prepare={"management_resources": {"cpu": "4", "memory": "8Gi"}})
-    assert larger.anchor_settings(workspace=True).resources == Resources(cpu="4", memory="8Gi")
-    assert larger.anchor_settings(workspace=True).profile == "default"
+    assert larger.anchor_settings(runtime=True).resources == Resources(cpu="4", memory="8Gi")
+    assert larger.anchor_settings(runtime=True).profile == "default"
     assert larger.anchor_settings() == cfg.anchor_settings()
 
 

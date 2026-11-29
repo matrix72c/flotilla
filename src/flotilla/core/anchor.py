@@ -78,7 +78,7 @@ class AnchorSettings:
     # Requests in flight to the anchor's command service. Its commands (Python verifiers, tar, cp) share a small
     # sandbox; an unbounded burst exhausts it and the command service stops answering. Excess requests queue here.
     concurrency: int = 16
-    # Only workspace-enabled runtime anchors get operator-configured builder access.
+    # Only the client's own anchor gets the operator-configured management profile; temporary ones get none.
     external: ExternalPolicy = field(default_factory=lambda: ExternalPolicy(mode="none"))
     management_mounts: tuple[SharedVolume, ...] = ()
     management_env: dict[str, str] = field(default_factory=dict)

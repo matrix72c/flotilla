@@ -25,8 +25,7 @@ def admission_errors(plan: TrialPlan, caps: Capabilities, *, disable_internet: b
                 privileged=unit.privileged_runtime,
                 memory=unit.resources.memory,
                 volume_paths=tuple(m.target for m in unit.mounts)
-                + tuple(m.mount_path for m in plan.external_mounts.get(name, ()))
-                + tuple(m.mount_path for m in plan.workspace_mounts.get(name, ())),
+                + tuple(m.mount_path for m in plan.external_mounts.get(name, ())),
                 shm_size_bytes=unit.shm_size_bytes,
             )
             if unit.readonly_rootfs and not caps.shared_volume:
@@ -43,7 +42,7 @@ def admission_errors(plan: TrialPlan, caps: Capabilities, *, disable_internet: b
             yield f"{name}: deployment has no privileged-runtime isolation evidence"
     if network.topology(plan) is not None and (not caps.link or len(members) > caps.link_max_members):
         yield "deployment cannot connect this task's services"
-    if (any(plan.external_mounts.values()) or any(plan.workspace_mounts.values())) and not caps.shared_volume:
+    if any(plan.external_mounts.values()) and not caps.shared_volume:
         yield "deployment does not support external shared volumes"
     if plan.volumes and not caps.shared_volume:
         yield "deployment does not support shared trial volumes"

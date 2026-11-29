@@ -37,7 +37,7 @@ inode="$("$B" stat -c %i "$work")"
 [ "$("$B" stat -c %i "$work")" = "$inode" ] || { echo "find replaced the directory inode" >&2; exit 1; }
 "$B" rm -rf "$work"
 
-# Archive round trip through the binary that stages and downloads workspaces.
+# Archive round trip through the binary that extracts task archives into trial volumes.
 tree=/tmp/anchor-tar-check
 "$B" mkdir -p "$tree/src"
 echo "anchor self-containment" >"$tree/src/payload"
