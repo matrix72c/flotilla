@@ -202,12 +202,10 @@ Precedence, lowest first: `[resources.default]`, resources declared in the Compo
 
 ### `[prepare]`
 
-The attempt's own management sandbox: the launch anchor that compiles attempt-owned storage, which every client creates.
+Management profile, resources, network and mounts of the launch anchor every client creates, the only anchor that gets them.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `concurrency` | `4` | Tasks a launch anchor works on concurrently |
-| `workspace_timeout` | `1800` | Total remote budget for anchor commands that stage an attempt's workspace |
 | `management_profile` | `"default"` | `"management"` selects the trusted backend-specific management overrides for the runtime anchor only; OpenSandbox requires nonempty `management_extensions` |
 | `management_resources` | unset (`0.5` CPU / `512Mi`) | Optional `{cpu, memory}` allocation for the runtime anchor only |
 | `management_network` | external none | Explicit management-only destinations; no automatic unrestricted egress |
