@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from flotilla import Flotilla, OpenOptions
+from flotilla.compose.task import HarborTask
 from flotilla.config import PlatformConfig
 from flotilla.deployment import Deployment, RuntimeLayers, memory_gib
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
@@ -283,6 +286,31 @@ async def test_validate_starts_main_when_it_is_also_the_verifier(
     shared = build_dataset(tmp_path / "data", shared=True) / "ds" / "task-a"
     (result,) = await deployment.validate([shared], sandboxes=True)
     assert result.passed and opened == ["task-a"]
+
+
+@pytest.mark.asyncio
+async def test_validate_plans_in_a_thread_so_the_loop_keeps_running(
+    published: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Planning reads the registry with synchronous HTTP; a whole dataset of it must not stall the loop."""
+    monkeypatch.setattr(Flotilla, "close", _clean_close)
+    release = threading.Event()
+    planner_threads: list[int] = []
+    original = Deployment.plan_environment
+
+    def blocking(self: Deployment, task: HarborTask, task_dir: Path, options: OpenOptions | None = None) -> TrialPlan:
+        planner_threads.append(threading.get_ident())
+        assert release.wait(5), "the loop was blocked in planning"
+        return original(self, task, task_dir, options)
+
+    monkeypatch.setattr(Deployment, "plan_environment", blocking)
+    path, dataset = published
+    validating = asyncio.ensure_future(Deployment.from_toml(path).validate([dataset / "ds" / "task-a"]))
+    while not planner_threads:  # the planner is blocked in its thread while this loop keeps running
+        await asyncio.sleep(0.001)
+    release.set()
+    (result,) = await validating
+    assert result.passed and planner_threads[0] != threading.main_thread().ident
 
 
 def test_dataset_peak_keeps_duplicates_and_is_local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

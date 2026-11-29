@@ -550,7 +550,8 @@ class FlotillaTaskEnvironment(FlotillaEnvironment):
         if force_build:
             raise ValueError("force_build is unsupported: images come from the platform workspace compiler")
         fleet = _fleet_for(self.options.config)
-        plan = _role_environment(fleet, self.environment_dir.parent, verifier=self._verifier_instance)
+        # Planning reads the registry over synchronous HTTP; off the loop so other trials keep running.
+        plan = await owned_io(_role_environment, fleet, self.environment_dir.parent, verifier=self._verifier_instance)
         self._environment = await fleet.open(plan, self._open_options(plan))
         if not self._initialized:
             await self.initialize()

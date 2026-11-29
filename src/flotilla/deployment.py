@@ -20,6 +20,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
+from flotilla._io import owned_io
 from flotilla.config import PlatformConfig, platform_key
 from flotilla.core.anchor import Anchor
 from flotilla.models.plan import TrialPlan
@@ -306,10 +307,11 @@ class Deployment:
                 result = TaskValidation(task=str(task_dir))
                 results.append(result)
                 try:
-                    environments = self._environments_of(task_dir)
+                    # The task read and the registry lookup are synchronous; a thread owns them so this loop stays free.
+                    environments = await owned_io(self._environments_of, task_dir)
                     roles = ["main"] if len(environments) == 1 else ["main", "verifier"]
                     for role, environment in zip(roles, environments, strict=True):
-                        plan = self.plan_environment(environment, task_dir)
+                        plan = await owned_io(self.plan_environment, environment, task_dir)
                         result.environments.append(asdict(fleet.reservation(plan)))
                         if not sandboxes or role == "verifier":
                             continue
