@@ -198,7 +198,7 @@ def test_pack_refuses_an_archive_that_passes_the_transfer_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The limit is on the bytes transferred, headers and padding included; the limit itself is allowed."""
-    # An archive is padded to tar's 10240-byte record: two headers and one data block fill exactly one record.
+    # An archive is padded to tar's 10240-byte record, so this small tree already fills one record exactly.
     monkeypatch.setattr(transfer, "MAX_TRANSFER_BYTES", 10240)
     source = tmp_path / "source"
     source.mkdir()
