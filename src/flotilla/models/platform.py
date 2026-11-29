@@ -127,7 +127,8 @@ def cpu(value: object) -> str:
         raise ValueError("CPU must be a positive number") from exc
     if not number.is_finite() or number <= 0:
         raise ValueError("CPU must be a positive finite number")
-    return str(number.normalize())
+    # `str()` of a normalized whole number is exponent notation (`10` -> `1E+1`); a resource limit is a plain decimal.
+    return format(number.normalize(), "f")
 
 
 def memory(value: object) -> str:

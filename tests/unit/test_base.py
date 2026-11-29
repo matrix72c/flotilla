@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from flotilla.models.platform import cpu, memory
 from flotilla.platform.base import Clock, ErrorCategory, InstanceStatus, Platform
 from flotilla.testing.platform import FakePlatform, ManualClock
 
@@ -12,6 +15,25 @@ def test_fake_platform_satisfies_protocol(platform: FakePlatform) -> None:
 
 def test_manual_clock_satisfies_protocol(clock: ManualClock) -> None:
     assert isinstance(clock, Clock)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("10", "10"), ("1000", "1000"), ("2", "2"), ("2.50", "2.5"), ("0.5", "0.5"), (2, "2")]
+)
+def test_cpu_is_sent_as_a_plain_decimal_string(value: object, expected: str) -> None:
+    # The platform takes the string verbatim: a whole number must not arrive as `1E+1`.
+    assert cpu(value) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "NaN", "Infinity"])
+def test_cpu_refuses_anything_but_a_positive_finite_number(value: str) -> None:
+    with pytest.raises(ValueError, match="CPU must be"):
+        cpu(value)
+
+
+@pytest.mark.parametrize(("value", "expected"), [("1000", "1000"), ("10Mi", "10Mi"), ("0.5Gi", "0.5Gi")])
+def test_memory_keeps_whole_numbers_and_binary_units(value: str, expected: str) -> None:
+    assert memory(value) == expected
 
 
 def test_error_categories_are_stable() -> None:
