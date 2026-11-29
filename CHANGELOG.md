@@ -20,7 +20,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `flotilla.registry.ImageConfigs` reads image configs from a registry over HTTP, by digest, with in-memory and optional on-disk caching. The token realm comes from the registry's `WWW-Authenticate` challenge.
 - `flotilla.inspect` (`inspect_source`, `sources_of`) and `flotilla inspect`: check task directories without creating anything; nonzero exit if any task would not open.
 - `Deployment.management_anchor()`: a temporary Anchor for shared-storage work outside a run.
-- `flotilla.compose.verification.verification_of` / `artifacts_of`, and `ResourceDefaults.for_services`.
+- `ResourceDefaults.for_services`.
 - Compose `extra_hosts` (literal addresses; `host-gateway` rejected), `links`, `volumes_from`, top-level `x-*` fields, and `devices: /dev/fuse`. **Breaking** for deployments setting `fuse` in a static extensions table: that key is now written per instance and rejected there.
 - `flotilla.Deployment`: one consumer entry point for planning, clients, credentials binding (`bind_credentials` reads only `credential_env`), validation, capacity and runtime layers.
 - Caller-owned external read-only mounts (`OpenOptions.external_mounts`), excluded from trial volume lifecycle management.
@@ -49,7 +49,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - User commands (`exec` with an `ExecAttempt`) never reuse an HTTP connection: the workload pool keeps no idle connections, so a connection pinned to a proxy backend that stopped answering cannot wedge later commands in the same process. The execd end log gains `phases=` offsets (`connect`, `connected`, `sent`, `status_wait`, `status`), which locate where a request that ended without a status line stopped.
 - `Deployment.setup_budget()` is the per-phase timeouts' sum capped by `runtime.startup_timeout_s`, the bound one open really has.
 - The import contracts pin the current layer graph: `models` at the bottom, `compose` offline, the runtime free of `compose` and of every consumer layer.
-- **Breaking:** the shared vocabulary lives in `flotilla.models`. `flotilla.core.plan` → `flotilla.models.plan`; `flotilla.native.models` → `flotilla.models.verification` and `flotilla.models.paths`; `flotilla.platform.filesystem` → `flotilla.models.filesystem`; the value objects and errors of `flotilla.platform.base` → `flotilla.models.platform` (still re-exported from `platform.base`). The top-level `flotilla` surface is unchanged.
+- **Breaking:** the shared vocabulary lives in `flotilla.models`. `flotilla.core.plan` → `flotilla.models.plan`; `flotilla.native.models` → `flotilla.models.paths` (its `Artifact`, `Verification` and `check_against_plans` are removed, see below); `flotilla.platform.filesystem` → `flotilla.models.filesystem`; the value objects and errors of `flotilla.platform.base` → `flotilla.models.platform` (still re-exported from `platform.base`). The top-level `flotilla` surface is unchanged.
 - **Breaking:** `flotilla.integrations.harbor_source.task_environments` is `flotilla.compose.harbor_source.task_environments`.
 - **Breaking:** `harbor` is a required dependency (`harbor>=0.26.0,<0.27`, from PyPI); the `harbor` extra is gone.
 - **Breaking:** the spec is a `PlatformConfig` loaded from a TOML file: `PlatformConfig.from_toml(path)` / `Deployment.from_toml(path, credentials=...)`, `Flotilla(config=...)`, and every CLI command's `--config`. `FlotillaConfig.load` and the `--deployment` flag are renamed; a backend is chosen with top-level `backend` and its `[backends.<name>]` table, so the file's shape no longer assumes OpenSandbox.
@@ -77,6 +77,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Removed
 
+- **Breaking:** `flotilla.models.verification` (`Artifact`, `Verification`, `check_against_plans`), `flotilla.compose.verification` (`verification_of`, `artifacts_of`) and `flotilla.models.paths.absolute_path`: nothing consumed them, and `check_against_plans` was never called. The hidden tests stay out of a task's own inputs by the caller staging `tests/` for the verifier only.
 - **Breaking:** native `harbor run` (`flotilla.integrations.harbor_native`), superseded by `FlotillaTaskEnvironment`.
 - **Breaking:** `FlotillaConfig.base_dir` and `to_mapping()`.
 - **Breaking:** the capability report (`capabilities.json`, `CapabilityReport`, its sections and states) and the functional probe checks.
