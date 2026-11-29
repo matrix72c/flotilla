@@ -213,27 +213,26 @@ class Trial:
             await self._anchor.remove(staging, stage="prepare")
 
     async def _upload(self) -> None:
-        """Copy each unit's uploads into its sandbox, as that unit's own identity.
+        """Copy each unit's uploads into its sandbox, as that unit's own identity, all units at once."""
+        await run_all(self._upload_unit(unit) for unit in sorted(self._plan.units))
 
-        Within a unit the plan's order holds: an outer target is uploaded before a nested one.
-        """
-        s = self._settings
-        for unit in sorted(self._plan.units):
-            spec = self._plan.units[unit]
-            if not spec.uploads:
-                continue
-            handle = self._handles[unit]
-            for upload in spec.uploads:
-                source = None if upload.source is None else self._plan.task_dir / upload.source
-                await transfer.upload_to_unit(
-                    self._platform,
-                    handle,
-                    source,
-                    upload.target,
-                    context=spec.context,
-                    readonly_rootfs=spec.readonly_rootfs,
-                    scratch_dir=s.scratch_dir,
-                )
+    async def _upload_unit(self, unit: str) -> None:
+        spec = self._plan.units[unit]
+        if not spec.uploads:
+            return
+        handle = self._handles[unit]
+        # Within a unit the plan's order holds: an outer target is uploaded before a nested one.
+        for upload in spec.uploads:
+            source = None if upload.source is None else self._plan.task_dir / upload.source
+            await transfer.upload_to_unit(
+                self._platform,
+                handle,
+                source,
+                upload.target,
+                context=spec.context,
+                readonly_rootfs=spec.readonly_rootfs,
+                scratch_dir=self._settings.scratch_dir,
+            )
 
     async def _create_all(self) -> None:
         await run_all(self._create_unit(u) for u in sorted(self._plan.units))

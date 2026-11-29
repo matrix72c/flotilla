@@ -57,6 +57,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The share check at client start reads only `RELEASE.json` and confirms `bin/busybox`.
 - `flotilla probe` and `gc` build their platform through the runtime's factory, so `opensandbox.privileged_extensions` applies to them too.
 - **Breaking:** tmpfs requires native support; the empty-directory approximation is gone.
+- The trial's `upload` stage uploads to every unit at the same time instead of unit after unit; within a unit the plan's order still holds.
 
 ### Removed
 

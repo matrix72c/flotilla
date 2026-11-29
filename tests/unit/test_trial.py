@@ -24,6 +24,7 @@ from flotilla.models.plan import (
     TrialPlan,
     TrialVolume,
     Unit,
+    Upload,
 )
 from flotilla.platform.base import (
     ErrorCategory,
@@ -426,6 +427,45 @@ async def test_prepare_failure_creates_no_units(
     reaper.release("t1")
     await clock.run(reaper.close())
     assert not any(d.startswith("launches/L1/t1") for d in tree.dirs)
+
+
+# ───────────────────────────── upload ─────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_uploads_run_unit_by_unit_concurrently_in_plan_order(
+    platform: FakePlatform,
+    clock: ManualClock,
+    anchor: Anchor,
+    reaper: Reaper,
+    shell: Shell,
+    tmp_path: Path,
+) -> None:
+    """Units upload at the same time; within a unit the plan's order still holds."""
+    _seed_hosts(platform)
+    (tmp_path / "conf.d").mkdir()
+    (tmp_path / "conf.d" / "app.conf").write_text("listen 80\n")
+    (tmp_path / "entry.sh").write_text("#!/bin/sh\nexec /bin/app\n")
+    uploads = (Upload(Path("conf.d"), "/etc/app"), Upload(Path("entry.sh"), "/entry.sh"))
+    plan = replace(
+        _three(),
+        task_dir=tmp_path,
+        units={**_three().units, "main": _unit(uploads=uploads), "app": _unit(uploads=uploads)},
+    )
+    # Every archive write costs 10s: four uploads over two units take two rounds, not four.
+    platform.set_latency("write_file", 10.0)
+    ready = await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
+    assert ready.timings["upload"] == pytest.approx(20.0)
+    for unit in ("main", "app"):
+        iid = ready.handles[unit].iid
+        roots = [
+            proc.argv[5] for called, proc in shell.unit_calls if called == iid and proc.argv[1:3] == ("tar", "-xf")
+        ]
+        assert roots == ["/etc/app", "/"]  # the directory into /etc/app, then the file whose root is /
+    db = ready.handles["db"].iid
+    assert not any(called == db and proc.argv[1:3] == ("tar", "-xf") for called, proc in shell.unit_calls)
+    reaper.release("t1")
+    await clock.run(reaper.close())
 
 
 # ───────────────────────────── create and recreate ─────────────────────────────
