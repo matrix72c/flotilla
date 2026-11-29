@@ -46,7 +46,7 @@ These limits bound retry admission and added waiting, not kernel-blocked reads o
 
 Commands are non-idempotent and are never automatically replayed. Execution tracks whether a request was sent and its remote command ID, including background starts. Cancellation waits for termination confirmation or for invalidation and transfer of cleanup responsibility. Cancellation during result delivery is covered by the same ownership rule.
 
-One rejection is retried: a 429 rate limit refused the request before any effect, so nothing ran, and the transport retries it with the same bounded backoff it uses for idempotent requests. When the refusals persist the error surfaces as `rate_limited` — a known no-effect outcome, never converted to an unknown one.
+One rejection is retried: a 429 rate limit refused the request before any effect, so nothing ran, and the transport retries it with the same bounded backoff it uses for idempotent requests. When the refusals persist the error surfaces as `rate_limited` — a known no-effect outcome, never converted to an unknown one. A 429 that carries `QUOTA_EXCEEDED` is a quota refusal instead: it is not retried and surfaces as `capacity`, the same kind of known no-effect outcome.
 
 `timed_out=True` means a client deadline expired and remote stopping was confirmed. A normal signal exit is an ordinary execution result. Missing IDs, missing status records, or unconfirmed termination produce `ExecOutcomeUnknown`; the environment is invalidated and released. Do not retry unknown execution automatically. A timeout waiting for admission before sending has no remote execution effect.
 

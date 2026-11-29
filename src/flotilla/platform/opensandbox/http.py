@@ -64,9 +64,10 @@ def _safe_id(value: str | None) -> str:
 def map_status(status: int, code: str | None) -> tuple[ErrorCategory, bool]:
     """HTTP status and platform error code -> (category, retryable reported to callers)."""
     if status == 429:
+        # The manual's quota refusal is a capacity limit: backing off and retrying in place cannot free it.
+        if code == "QUOTA_EXCEEDED":
+            return ErrorCategory.CAPACITY, False
         return ErrorCategory.RATE_LIMITED, True
-    if status == 403 and code == "QUOTA_EXCEEDED":
-        return ErrorCategory.CAPACITY, True
     if status == 404:
         return ErrorCategory.NOT_FOUND, False
     if status == 501:

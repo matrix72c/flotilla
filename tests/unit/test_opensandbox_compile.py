@@ -235,7 +235,9 @@ def test_error_fields_accepts_flat_and_wrapped(body: object, fields: tuple[str |
     ("status", "code", "category", "retryable"),
     [
         (429, None, ErrorCategory.RATE_LIMITED, True),
-        (403, "QUOTA_EXCEEDED", ErrorCategory.CAPACITY, True),
+        (429, "TOO_MANY_REQUESTS", ErrorCategory.RATE_LIMITED, True),
+        (429, "QUOTA_EXCEEDED", ErrorCategory.CAPACITY, False),
+        (403, "QUOTA_EXCEEDED", ErrorCategory.INVALID, False),
         (403, "FORBIDDEN", ErrorCategory.INVALID, False),
         (401, None, ErrorCategory.INVALID, False),
         (400, None, ErrorCategory.INVALID, False),
@@ -357,13 +359,21 @@ async def test_credentials_never_in_error_message(clock: ManualClock) -> None:
 
 
 @pytest.mark.asyncio
-async def test_wrapped_quota_error_maps_to_capacity(clock: ManualClock) -> None:
+@pytest.mark.parametrize("idempotent", [False, True])
+async def test_quota_refusal_is_capacity_and_is_never_retried(clock: ManualClock, idempotent: bool) -> None:
+    # The manual documents a quota refusal as 429 + QUOTA_EXCEEDED: a capacity limit, not a rate limit
+    # to back off from, so even an idempotent request is not retried inside the transport.
+    calls = 0
+
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, json={"detail": {"code": "QUOTA_EXCEEDED", "message": "project quota"}})
+        nonlocal calls
+        calls += 1
+        return httpx.Response(429, json={"detail": {"code": "QUOTA_EXCEEDED", "message": "project quota"}})
 
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(_http(handler, clock).request("POST", "/sandboxes", stage="create", idempotent=False))
-    assert exc.value.category is ErrorCategory.CAPACITY and exc.value.retryable
+        await clock.run(_http(handler, clock).request("POST", "/sandboxes", stage="create", idempotent=idempotent))
+    assert exc.value.category is ErrorCategory.CAPACITY and not exc.value.retryable
+    assert calls == 1
     assert "QUOTA_EXCEEDED" in str(exc.value) and "project quota" not in str(exc.value)
 
 
