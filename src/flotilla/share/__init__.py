@@ -1,3 +1,3 @@
-"""Immutable task-file and runtime-tool publication."""
+"""Immutable runtime-tool publication."""
 
 from __future__ import annotations

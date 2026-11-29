@@ -2,7 +2,7 @@
 
 A platform is a TOML file, loaded with `PlatformConfig.from_toml(path)`. Every section below is a table of it, so loading reports a missing or misspelled one before anything runs. A worked example is in [`deployments/examples/`](../deployments/examples/).
 
-Commands outside the calling process -- `flotilla probe`, `gc`, `share`, `inspect` -- take `--config <path>` and load the same file. That is how `flotilla gc` reaches the platform a crashed launch was using: nothing is left to read the SDK, but the file it loaded is still on disk. A program holding the values constructs the model directly; nothing distinguishes the two afterwards.
+Commands outside the calling process -- `flotilla probe`, `gc`, `inspect` -- take `--config <path>` and load the same file. That is how `flotilla gc` reaches the platform a crashed launch was using: nothing is left to read the SDK, but the file it loaded is still on disk. A program holding the values constructs the model directly; nothing distinguishes the two afterwards.
 
 This page names each field as a bracketed path, the shape the TOML file itself takes:
 `[opensandbox.network]` is the network table of `[opensandbox]`, and
