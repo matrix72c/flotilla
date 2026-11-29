@@ -112,14 +112,9 @@ class Manager:
         req = request or (run.request if run else None)
         if self.on_event is None or req is None:
             return
-        try:
-            self.on_event(
-                RuntimeEvent(
-                    kind, eid, req.request_id, req.plan.task, elapsed_s, service, category, attempt_id, command_id
-                )
-            )
-        except Exception:
-            logging.getLogger(__name__).warning("runtime event callback failed")
+        self.on_event(
+            RuntimeEvent(kind, eid, req.request_id, req.plan.task, elapsed_s, service, category, attempt_id, command_id)
+        )
 
     async def start(self) -> None:
         # The client owns shutdown even when preparation fails or is cancelled.
