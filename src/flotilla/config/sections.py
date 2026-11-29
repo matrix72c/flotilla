@@ -308,7 +308,7 @@ class ResourceDefaults(_Model):
 
 
 class Prepare(_Model):
-    """The attempt's own management sandbox: where attempt-owned storage is compiled."""
+    """Management profile, resources, network and mounts of the anchor a running client keeps."""
 
     management_profile: InstanceProfile = "default"
     management_resources: Resource | None = None  # None preserves the lightweight anchor default.
@@ -316,8 +316,6 @@ class Prepare(_Model):
     management_mounts: tuple[SharedVolume, ...] = ()
     # Nonsecret connection settings only; credentials belong in explicit RO mounts.
     management_env: dict[str, str] = Field(default_factory=dict)
-    concurrency: PositiveInt = 4
-    workspace_timeout: PositiveFloat = 1800.0
 
 
 class ProbeTarget(_Model):

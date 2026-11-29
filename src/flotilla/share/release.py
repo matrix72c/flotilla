@@ -179,7 +179,7 @@ async def _upload_tree(
 
 
 async def _discard(anchor: Anchor, staging: str) -> None:
-    """Remove staging; a failure does not mask the original error (leftovers are listed by `share gc`)."""
+    """Remove staging without masking the original error; `flotilla gc --staging-age` collects leftovers."""
     with contextlib.suppress(Exception):
         await anchor.remove(staging, stage="run")
 

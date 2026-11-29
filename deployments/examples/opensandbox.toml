@@ -88,10 +88,6 @@ memory = "2Gi"
 # cpu = "4"
 # memory = "8Gi"
 
-[prepare]
-# Task metadata and resources are read inside the management sandbox, on attempt-private copies.
-concurrency = 4
-
 [platform]
 # What this platform does that a request cannot discover. Everything else it either does or
 # refuses at create; these are the numbers a request has to be built around.

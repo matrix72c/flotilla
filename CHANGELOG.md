@@ -14,7 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `docs/SDK.md`: the import surface of `flotilla`, `flotilla.integrations.harbor` and `flotilla.testing`, stability commitments, and the error classification; a unit test checks each table against `__all__`. `CommandBusy` is exported at the top level.
 - `[platform]`: `list_visibility_s`, `max_ttl_s`, `max_label_value_len`, `link_max_members`, `implicit_egress` and `cluster_dns`, declared per deployment. `reaper.grace + platform.list_visibility_s < reaper.gc_window` and `reaper.anchor_ttl <= platform.max_ttl_s` are checked at load.
 - `flotilla.compose.plan_task.plan_task` and `PlatformConfig.plan_for(task, task_dir, configs)`, the single way a task directory becomes a `TrialPlan`; `Deployment.plan(task_dir)` and `Deployment.plan_environment(task, task_dir, options)` for consumers. The plan carries the task directory, where uploads and volume sources are read.
-- `Flotilla.with_options` / `with_resources` apply one run's overrides to a plan resolved without them.
+- `flotilla.runtime.client.with_options` applies one run's `OpenOptions` (`resources`, `external_mounts`) to a plan resolved without them.
 - `flotilla.registry.ImageConfigs` reads image configs from a registry over HTTP, by digest, with in-memory and optional on-disk caching. The token realm comes from the registry's `WWW-Authenticate` challenge.
 - `flotilla.inspect` (`inspect_source`, `sources_of`) and `flotilla inspect`: check task directories without creating anything; nonzero exit if any task would not open.
 - `Deployment.management_anchor()`: a temporary Anchor for shared-storage work outside a run.
@@ -63,6 +63,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The share check at client start reads only `RELEASE.json` and confirms `bin/busybox`.
 - `flotilla probe` and `gc` build their platform through the runtime's factory, so `opensandbox.privileged_extensions` applies to them too.
 - **Breaking:** tmpfs requires native support; the empty-directory approximation is gone.
+- **Breaking:** `PlatformConfig.anchor_settings` selects the client's own anchor with `runtime=True`; the keyword was `workspace=True`. The temporary anchors of `flotilla probe`, `flotilla gc` and `Deployment.management_anchor()` still take no argument.
 - The trial's `upload` stage uploads to every unit at the same time instead of unit after unit; within a unit the plan's order still holds.
 - The trial's `prepare` stage creates and seeds its volumes side by side, and opens the writable mounts of privileged-runtime units together; the trial directory is still created first and registered with the reaper before anything else.
 - `OpenSandboxPlatform.link` sends every member's network policy in one round trip; a failed or cancelled link takes the remaining requests down with it before the error surfaces.
@@ -87,12 +88,15 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Breaking:** the `volume_file` capability: a single-file bind is uploaded by the client, so no platform file mount is involved and no deployment needs to declare one.
 - **Breaking:** `Deployment.client_overhead()`. `Deployment.dataset_peak()` is a local calculation that builds no client; the per-client anchor overhead is `flotilla.runtime.client.client_reservation(config)`, which `Flotilla.client_reservation()` returns.
 - Unreachable symbols: the `Backend.profile` / `FlotillaConfig.filesystem_profile` chain, `compile_host_volumes`, `compile_pvc_volumes`, `derive_dockerfile`, `share.release.release_json`.
+- **Breaking:** the attempt workspace (`flotilla.runtime.workspace`, `Manager.release_workspace`, `RunRequest.workspace_id`, `OpenOptions.workspace_id` / `workspace_root` / `workspace_mounts`, `TrialPlan.workspace_root` / `workspace_mounts`). Nothing could create a workspace, so any `workspace_id` failed at `open`.
+- **Breaking:** `[prepare].concurrency` and `[prepare].workspace_timeout`: nothing read them (an anchor's concurrency is `limits.anchor_concurrency`). A config still naming either is refused at load, like any unknown key.
+- `images/management/`, the Harbor compiler image with a Docker daemon: nothing used it, and its build check imports `flotilla.integrations.workspace`, which does not exist.
 
 ### Fixed
 
 - Cancelling a command of an environment that is already released, or was never opened, no longer fails inside the client's worker.
 - A startup healthcheck does not fail on a probe that expired unsent in a queue or was refused; the round is skipped like a transient failure.
-- A plan resolved beforehand keeps its run's `OpenOptions` (`resources`, `external_mounts`, `workspace_mounts`).
+- A plan resolved beforehand keeps its run's `OpenOptions` (`resources`, `external_mounts`).
 - A verifier role receives the agent's artifacts through harbor's trial loop, never a declared handoff mount; the never-wired `/handoff/agent` is gone.
 - A declared named volume no service mounts is dropped, as Compose does.
 - An undefined Compose variable without a default is refused instead of substituted with a blank string.

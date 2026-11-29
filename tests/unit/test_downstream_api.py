@@ -43,7 +43,7 @@ def test_reservation_uses_the_resources_its_plan_resolved_to(
     assert Flotilla(config=overridden).reservation(planned).resources["main"]["cpu"] == "3"
 
 
-def test_client_reservation_uses_workspace_anchor_resources(
+def test_client_reservation_uses_runtime_anchor_resources(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, _, _ = deployment
@@ -55,7 +55,7 @@ def test_client_reservation_uses_workspace_anchor_resources(
     fleet = Flotilla(config=configured)
     budget = fleet.client_reservation()
     assert budget.instances == budget.copies == 1
-    resource = configured.anchor_settings(workspace=True).resources
+    resource = configured.anchor_settings(runtime=True).resources
     assert budget.resources == {"anchor": {"cpu": resource.cpu, "memory": resource.memory}}
     assert budget.resources == {"anchor": {"cpu": "2", "memory": "4Gi"}}
     assert configured.anchor_settings().resources == cfg.anchor_settings().resources

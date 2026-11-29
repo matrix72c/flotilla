@@ -2,7 +2,7 @@
 
 A platform is a TOML file, loaded with `PlatformConfig.from_toml(path)`. Every section below is a table of it, so loading reports a missing or misspelled one before anything runs. A worked example is in [`deployments/examples/`](../deployments/examples/).
 
-Commands outside the calling process -- `flotilla probe`, `gc`, `share`, `inspect` -- take `--config <path>` and load the same file. That is how `flotilla gc` reaches the platform a crashed launch was using: nothing is left to read the SDK, but the file it loaded is still on disk. A program holding the values constructs the model directly; nothing distinguishes the two afterwards.
+Commands outside the calling process -- `flotilla probe`, `gc`, `inspect` -- take `--config <path>` and load the same file. That is how `flotilla gc` reaches the platform a crashed launch was using: nothing is left to read the SDK, but the file it loaded is still on disk. A program holding the values constructs the model directly; nothing distinguishes the two afterwards.
 
 This page names each field as a bracketed path, the shape the TOML file itself takes:
 `[opensandbox.network]` is the network table of `[opensandbox]`, and
@@ -29,7 +29,7 @@ A configuration contains exactly one backend table: `[opensandbox]` for the buil
 | `filesystem_protocol` | `"upstream"` | Lifecycle filesystem mapping: `"upstream"` omits extension fields and rejects tasks needing read-only rootfs, tmpfs or `shm_size`; `"sandbox-system-v1"` enables the internal wire format and those capabilities |
 | `extensions` | `{}` | Extra `extensions` sent with every create request |
 | `privileged_extensions` | `{}` | Extra `extensions` sent only for privileged services, including services declaring `/dev/fuse`, `/dev/kvm` or `/dev/net/tun`. The device keys `fuse`, `kvm` and `tun` are written per instance and cannot be set in any extensions table |
-| `management_extensions` | `{}` | Overrides of `extensions` sent only by workspace anchors explicitly selecting `prepare.management_profile = "management"`; never merged with `privileged_extensions` |
+| `management_extensions` | `{}` | Overrides of `extensions` sent only by a runtime anchor explicitly selecting `prepare.management_profile = "management"`; never merged with `privileged_extensions` |
 | `create_fields` | `{}` | Extra top-level create-request fields. Fields managed by Flotilla (`image`, `entrypoint`, `metadata`, `timeout`, `resourceLimits`, `resourceRequests`, `volumes`, `networkPolicy`, `extensions`, `env`, `readOnlyRootFilesystem`, `tmpfsMounts`) are rejected |
 | `group_extension` | unset | Extension key used to place all sandboxes of one environment in one scheduling group. Set only if the deployment implements it |
 | `max_connections` | `100` | HTTP connections per pool. There are three pools: control plane, internal commands (health probes, address and hosts setup), and user commands. Requests beyond this wait in Flotilla; a command's timeout starts when it is sent, not while it waits |
@@ -63,7 +63,7 @@ Filesystem checks run when the explicitly selected backend protocol can express 
 | `claim_name` | `""` | Volume claim for `volumes = "pvc"` |
 | `root_subpath` | `""` | Subdirectory of the host path or claim used as the shared root; every mount, including the Anchor's, stays inside it |
 
-`[storage]` is the writable work root: launch and attempt state, the shared-tools release (`[share]`), Anchor operations and GC.
+`[storage]` is the writable work root: launch and trial state, the shared-tools release (`[share]`), Anchor operations and GC.
 
 ### `[inputs.<name>]` (optional)
 
@@ -202,14 +202,12 @@ Precedence, lowest first: `[resources.default]`, resources declared in the Compo
 
 ### `[prepare]`
 
-The attempt's own management sandbox: the launch anchor that compiles attempt-owned storage, which every client creates.
+Management profile, resources, network and mounts of the launch anchor every client creates, the only anchor that gets them.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `concurrency` | `4` | Tasks a launch anchor works on concurrently |
-| `workspace_timeout` | `1800` | Total remote budget for anchor commands that stage an attempt's workspace |
-| `management_profile` | `"default"` | `"management"` selects the trusted backend-specific management overrides for workspace anchors only; OpenSandbox requires nonempty `management_extensions` |
-| `management_resources` | unset (`0.5` CPU / `512Mi`) | Optional `{cpu, memory}` allocation for workspace anchors only |
+| `management_profile` | `"default"` | `"management"` selects the trusted backend-specific management overrides for the runtime anchor only; OpenSandbox requires nonempty `management_extensions` |
+| `management_resources` | unset (`0.5` CPU / `512Mi`) | Optional `{cpu, memory}` allocation for the runtime anchor only |
 | `management_network` | external none | Explicit management-only destinations; no automatic unrestricted egress |
 | `management_mounts` | `[]` | Explicit read-only shared-volume mounts for credential/config files, never baked into images or passed to task sandboxes |
 | `management_env` | `{}` | Nonsecret connection settings; credential contents belong in mounted files |

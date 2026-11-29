@@ -50,15 +50,6 @@ def with_options(plan: TrialPlan, options: OpenOptions) -> TrialPlan:
                 **{name: tuple(mounts) for name, mounts in options.external_mounts.items()},
             },
         )
-    if options.workspace_mounts:
-        plan = dataclasses.replace(
-            plan,
-            workspace_root=options.workspace_root or plan.workspace_root,
-            workspace_mounts={
-                **plan.workspace_mounts,
-                **{name: tuple(mounts) for name, mounts in options.workspace_mounts.items()},
-            },
-        )
     return plan
 
 
@@ -96,7 +87,7 @@ def reservation(plan: TrialPlan) -> ResourceReservation:
 
 def client_reservation(config: PlatformConfig) -> ResourceReservation:
     """Per-client anchor overhead, in addition to environment reservations."""
-    resource = config.anchor_settings(workspace=True).resources
+    resource = config.anchor_settings(runtime=True).resources
     return ResourceReservation({"anchor": {"cpu": resource.cpu, "memory": resource.memory}})
 
 
@@ -182,7 +173,7 @@ class Flotilla:
         """Open an environment for a plan resolved from a task directory. Builds and uploads nothing.
 
         The plan the caller resolved still needs this run's own choices folded in -- resource
-        overrides, external and workspace mounts from `options` -- which happens here.
+        overrides and external mounts from `options` -- which happens here.
         """
         options = copy.deepcopy(options or OpenOptions())
         plan = with_options(plan, options)
@@ -197,7 +188,6 @@ class Flotilla:
             options.request_id or eid,
             exec_env=options.exec_env,
             disable_internet=options.disable_internet,
-            workspace_id=options.workspace_id,
             lifetime=lifetime,
         )
         try:

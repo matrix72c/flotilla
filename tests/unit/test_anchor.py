@@ -395,7 +395,7 @@ async def test_rename_moves_when_target_absent(platform: FakePlatform, clock: Ma
 
 @pytest.mark.asyncio
 async def test_stat_reads_mode_owner_and_size(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -> None:
-    """mode/uid/gid/size parsed from `ls -ln -d`; `share verify` relies on it to compare modes."""
+    """mode/uid/gid/size parsed from `ls -ln -d`."""
     anchor = await _started(platform, clock)
     tree.files.add("share/releases/r1/bin/busybox")
     tree.modes["share/releases/r1/bin/busybox"] = "0755"

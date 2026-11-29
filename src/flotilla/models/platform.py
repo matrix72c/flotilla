@@ -219,7 +219,7 @@ class InstanceSpec:
     tmpfs_mounts: tuple[TmpfsMount, ...] = ()
     shm_size_bytes: int | None = None  # None keeps the platform's default `/dev/shm`
     devices: frozenset[TaskDevice] = frozenset()  # requires `privileged`
-    # Independent of task privileged permission; only workspace anchors select management.
+    # Independent of task privileged permission; only the client's own anchor selects management.
     profile: InstanceProfile = "default"
 
     def __post_init__(self) -> None:

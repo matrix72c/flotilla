@@ -43,7 +43,6 @@ from flotilla.runtime.types import (
     ServiceInfo,
     require_timeout,
 )
-from flotilla.runtime.workspace import WorkspaceStore
 from flotilla.share.release import ReleaseError, check_release, ensure_builtin_release
 
 
@@ -93,8 +92,7 @@ class Manager:
             clock=self.clock, caps=cfg.platform_capabilities(), command_gate=command_rate.acquire
         )
         self.launch_id = f"run-{uuid.uuid4().hex[:16]}"
-        self.anchor = Anchor(self.platform, self.clock, self.launch_id, cfg.anchor_settings(workspace=True))
-        self.workspaces = WorkspaceStore(self.anchor, cfg)
+        self.anchor = Anchor(self.platform, self.clock, self.launch_id, cfg.anchor_settings(runtime=True))
         self.deleter = Deleter(self.platform, self.clock, concurrency=cfg.limits.reap_concurrency)
         self.reaper = Reaper(self.platform, self.clock, self.anchor, self.deleter, cfg.reaper_settings())
         self.runs: dict[str, Run] = {}
@@ -159,9 +157,6 @@ class Manager:
         what the plan asks for.
         """
         plan = request.plan
-        owned = None if request.workspace_id is None else self.workspaces.owned(request.workspace_id).info.key
-        if plan.workspace_root is not None and plan.workspace_root != owned:
-            raise invalid("the plan's workspace root is not the workspace this attempt owns")
         if set(request.exec_env) - set(plan.units):
             raise invalid("exec_env contains unknown services")
         for error in admission_errors(plan, self.platform.caps, disable_internet=request.disable_internet):
@@ -195,8 +190,6 @@ class Manager:
                         if self.closing:
                             raise RuntimeError("Flotilla is closing")
                         self.anchor.ensure_alive("create")
-                        if request.workspace_id is not None:
-                            self.workspaces.owned(request.workspace_id)
                         # The startup budget starts at admission: queueing never consumes it.
                         run = Run(request, plan, time.monotonic() + startup_s, reservation)
                         run.opening = asyncio.current_task()
@@ -555,17 +548,6 @@ class Manager:
             tuple(record for eid, record in sorted(records.items()) if ids is None or eid in ids),
         )
 
-    async def release_workspace(self, wid: str) -> None:
-        """Never remove storage still referenced by active or incompletely reaped environments."""
-        record = self.workspaces.records.get(wid)
-        if record is None:
-            return
-        record.closing = True
-        dependent = {eid for eid, run in {**self.runs, **self.failed_runs}.items() if run.request.workspace_id == wid}
-        for eid in dependent:
-            await self.wait_release(eid, self.cfg.timeouts.close)
-        await self.workspaces.remove(wid)
-
     async def drain(self, timeout: float) -> CleanupReport:
         require_timeout(timeout)
         ids = set(self.reaping) | set(self.failed_runs)
@@ -598,7 +580,6 @@ class Manager:
         anchor_cleanup = self.deleter.scope()
         try:
             async with asyncio.timeout(timeout):
-                await self.workspaces.settle()
                 await self.drain(timeout)
                 # A release may have failed while NFS handles were still open.
                 # Retry retained ownership once before retiring the anchor, within

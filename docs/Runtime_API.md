@@ -22,7 +22,7 @@ A graded task is one plan per environment, opened one at a time: `deployment.pla
 
 The Anchor is a scratch image with one pinned BusyBox; it needs no Python, Harbor, Compose, Docker or push credentials.
 
-`OpenOptions` accepts `request_id`, `admission_timeout`, `startup_timeout`, `lifetime`, per-service `exec_env` and `resources`, `disable_internet`, `external_mounts`, `workspace_id` and `workspace_mounts`. Resource overrides support CPU and memory. Compose variables are resolved at preparation, so there is nothing to substitute here.
+`OpenOptions` accepts `request_id`, `admission_timeout`, `startup_timeout`, `lifetime`, per-service `exec_env` and `resources`, `disable_internet`, `external_mounts`. Resource overrides support CPU and memory. Compose variables are resolved at preparation, so there is nothing to substitute here.
 
 Each phase of an open has its own budget. Client start (once per client) is bounded by `timeouts.client_start`. Waiting for a `trial_concurrency` / `instance_budget` slot is bounded by `admission_timeout` (default `limits.admission_timeout`) and raises `AdmissionTimeout` with the current counts. `startup_timeout` (default `runtime.startup_timeout_s`) starts at admission and ends when the environment is ready. `lifetime` starts at readiness and cannot exceed `runtime.run_timeout_s`. Runtime parameters are literal substitution values; only explicit network-policy targets are interpreted as network destinations.
 
