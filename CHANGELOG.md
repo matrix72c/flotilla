@@ -90,6 +90,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Unreachable symbols: the `Backend.profile` / `FlotillaConfig.filesystem_profile` chain, `compile_host_volumes`, `compile_pvc_volumes`, `derive_dockerfile`, `share.release.release_json`.
 - **Breaking:** the attempt workspace (`flotilla.runtime.workspace`, `Manager.release_workspace`, `RunRequest.workspace_id`, `OpenOptions.workspace_id` / `workspace_root` / `workspace_mounts`, `TrialPlan.workspace_root` / `workspace_mounts`). Nothing could create a workspace, so any `workspace_id` failed at `open`.
 - **Breaking:** `[prepare].concurrency` and `[prepare].workspace_timeout`: nothing read them (an anchor's concurrency is `limits.anchor_concurrency`). A config still naming either is refused at load, like any unknown key.
+- `images/management/`, the Harbor compiler image with a Docker daemon: nothing used it, and its build check imports `flotilla.integrations.workspace`, which does not exist.
 
 ### Fixed
 
