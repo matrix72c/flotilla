@@ -162,7 +162,7 @@ Never include raw response bodies, credentials, environment values, or command o
 **Execution.**
 
 - `exec` runs exactly `proc.argv` (no shell) as `proc.uid:proc.gid` in `proc.cwd` with exactly `proc.env`. Do not merge in the platform agent's environment. If the platform cannot express identity or a clean environment natively, wrap the command; OpenSandbox runs it through BusyBox from the share release at `/.flotilla/bin/busybox`.
-- When `proc.timeout_s` passes, stop the process and confirm it stopped before returning `ExecResult(timed_out=True)`. If you cannot confirm, raise `ExecOutcomeUnknown`. Never retry a command that may have been sent.
+- `proc.timeout_s` also bounds the wait before the command is sent: when it passes unsent, raise a retryable `CAPACITY` error and leave `attempt.sent` unset. Once the command is sent, it starts again as the command's deadline. When it passes then, stop the process and confirm it stopped before returning `ExecResult(timed_out=True)`. If you cannot confirm, raise `ExecOutcomeUnknown`. Never retry a command that may have been sent.
 - Record progress in `attempt` when given: set `attempt.sent = True` once the request may have reached the platform, and `attempt.command_id` once the platform assigns an ID. Cancellation uses these to decide whether it must interrupt and confirm.
 - An explicit "busy, not accepted" rejection from the exec channel is `CommandBusy`. Use it only when the platform guarantees the command did not start.
 - `start_process` returns a process ID that `process_status` and `interrupt` accept. `process_status` returns `found=False` when the platform has no record, which the core treats as lost.

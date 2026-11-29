@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import replace
 
 import pytest
@@ -138,6 +139,51 @@ async def test_close_retries_owned_directory_cleanup_without_hiding_persistent_f
         assert report.remaining[0].reason == "directory_remove_failed"
         assert report.launch_directories
     assert not platform.instances()
+
+
+@pytest.mark.asyncio
+async def test_reservation_returns_with_the_instances_while_a_directory_cleanup_is_retried(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+) -> None:
+    cfg, platform, tree = deployment
+    execute = platform.exec_handler
+    busy = True
+
+    def remove(iid: str, proc: ProcessSpec) -> ExecResult:
+        if busy and proc.argv[0] == "rm" and proc.argv[-1].endswith("owned-directory"):
+            return ExecResult(1, b"", b".nfs: Device or resource busy")
+        return execute(iid, proc)
+
+    async with Flotilla(config=cfg) as fleet:
+        env = await open_fixture(fleet, RunRequest(task(), "busy-directory"))
+
+        async def add_directory(manager: Manager) -> tuple[str, int, int]:
+            key = f"launches/{manager.launch_id}/{env.id}/owned-directory"
+            manager.reaper.add_dir(env.id, key)
+            await manager.anchor.mkdir(key, stage="prepare")
+            return key, manager.reserved, manager.runs[env.id].reservation
+
+        async def bookkeeping(manager: Manager) -> tuple[int, bool]:
+            return manager.reserved, env.id in manager.failed_runs
+
+        async def finished(manager: Manager) -> tuple[int, dict[str, object]]:
+            return manager.cleaned, dict(manager.reaper.unresolved)
+
+        key, reserved, reservation = await fleet._call(add_directory)
+        platform.set_exec_handler(remove)
+        with pytest.raises(CleanupError):
+            await env.release()
+        assert not await platform.list({labels.TRIAL: env.id})
+        # A leftover directory holds no instance budget: the reservation is back at once, and only once.
+        assert await fleet._call(bookkeeping) == (reserved - reservation, True)
+        busy = False
+        deadline = time.monotonic() + 5
+        while (await fleet._call(bookkeeping))[1] and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        assert await fleet._call(bookkeeping) == (reserved - reservation, False)
+        assert await fleet._call(finished) == (1, {})
+        assert key not in tree.dirs
+    assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
 
 
 @pytest.mark.asyncio

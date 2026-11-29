@@ -473,7 +473,11 @@ class PlatformConfig(_Model):
 
     def execd_settings(self) -> ExecdSettings:
         e = self.opensandbox_settings().execd
-        return ExecdSettings(protocol=e.protocol, output_limit_bytes=self.runtime.exec_output_limit_bytes)
+        return ExecdSettings(
+            protocol=e.protocol,
+            output_limit_bytes=self.runtime.exec_output_limit_bytes,
+            confirm_timeout_s=self.runtime.cancel_confirm_timeout_s,
+        )
 
 
 def platform_key(value: str, storage: StorageSettings) -> str:

@@ -83,6 +83,7 @@ protocol has two attributes to read: `FlotillaError.category` and `FlotillaError
 | The task's own services fail: start, health check, one-shot exit | `FlotillaError` | `SERVICE` | No -- the sample is discarded, the task is at fault |
 | An environment is lost after readiness | `FlotillaError` | `LOST` | Yes -- infrastructure, after readiness |
 | A command's outcome is unknown | `ExecOutcomeUnknown` | `TRANSIENT` | Never replay; never turn it into a result |
+| A command's `timeout` passes before it is sent | `FlotillaError` | `CAPACITY` | Yes -- nothing ran and the environment is still usable |
 | The admission queue's budget runs out | `AdmissionTimeout` | -- | Yes, when capacity frees; queueing does not eat `startup_timeout` |
 | Cleanup cannot confirm deletion | `CleanupError` | -- | Close again or `flotilla gc`; the report says what is left |
 | Grading exceeds its timeout | `TimeoutError` | -- | Policy choice; a longer `verifier.timeout_sec` or a discard |

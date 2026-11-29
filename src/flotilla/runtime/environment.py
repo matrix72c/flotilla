@@ -94,48 +94,55 @@ class Service:
         proc_args = _args(argv, timeout if timeout is not None else 1, env)
 
         async def call(manager: Manager) -> ExecResult:
+            attempt = ExecAttempt()
+
+            def unsent() -> FlotillaError:
+                return FlotillaError(
+                    "command expired waiting for admission",
+                    stage="run",
+                    category=ErrorCategory.CAPACITY,
+                    retryable=True,
+                )
+
+            def interrupted() -> FlotillaError:
+                if attempt.sent:
+                    return ExecOutcomeUnknown(
+                        "environment was interrupted during the command", command_id=attempt.command_id
+                    )
+                return unsent()
+
             async def execute(run: Run) -> ExecResult:
                 assert run.ready is not None
                 budget = manager.cfg.runtime.exec_default_timeout_s if timeout is None else timeout
                 if budget > manager.cfg.limits.exec_timeout:
                     raise ValueError("command timeout exceeds limits.exec_timeout")
-                attempt = ExecAttempt()
                 handle = run.ready.handles[self.name]
                 queued = time.monotonic()
+                # Waiting for a slot is the unsent phase of the one budget; once sent, the command gets all of it.
                 try:
-                    async with manager.exec_slots:
-                        manager.emit(
-                            "execution_admitted", self._env.id, service=self.name, elapsed_s=time.monotonic() - queued
-                        )
-                        manager.get(self._env.id)
-                        remaining = min(budget, max(0.001, run.deadline - time.monotonic()))
-                        proc = self._spec(run, proc_args, remaining, cwd, env, uid, gid)
-                        async with asyncio.timeout(remaining):
-                            return await manager.platform.exec(handle, proc, attempt=attempt)
-                except asyncio.CancelledError:
-                    await manager.cancel_execution(self._env.id, handle, attempt)
-                    raise
+                    async with asyncio.timeout(budget):
+                        await manager.exec_slots.acquire()
                 except TimeoutError:
-                    if not attempt.sent:
-                        raise FlotillaError(
-                            "command expired waiting for admission",
-                            stage="run",
-                            category=ErrorCategory.CAPACITY,
-                            retryable=True,
-                        ) from None
-                    await manager.cancel_execution(self._env.id, handle, attempt)
-                    if run.released:
-                        raise ExecOutcomeUnknown(
-                            "command deadline exceeded; termination could not be confirmed",
-                            command_id=attempt.command_id,
-                        ) from None
-                    return ExecResult(-1, b"", b"", timed_out=True)
-                except FlotillaError as exc:
-                    if not refused_before_effect(exc) and (attempt.sent or isinstance(exc, ExecOutcomeUnknown)):
-                        await manager.release(self._env.id)
-                    raise
+                    raise unsent() from None
+                try:
+                    manager.emit(
+                        "execution_admitted", self._env.id, service=self.name, elapsed_s=time.monotonic() - queued
+                    )
+                    manager.get(self._env.id)
+                    proc = self._spec(run, proc_args, budget, cwd, env, uid, gid)
+                    try:
+                        return await manager.platform.exec(handle, proc, attempt=attempt)
+                    except asyncio.CancelledError:
+                        await manager.cancel_execution(self._env.id, handle, attempt)
+                        raise
+                    except FlotillaError as exc:
+                        if not refused_before_effect(exc) and (attempt.sent or isinstance(exc, ExecOutcomeUnknown)):
+                            await manager.release(self._env.id)
+                        raise
+                finally:
+                    manager.exec_slots.release()
 
-            return await manager.operation(self._env.id, self.name, execute)
+            return await manager.operation(self._env.id, self.name, execute, interrupted)
 
         # A cancelled command must finish termination confirmation before the
         # caller can collect files or issue another command in this environment.
@@ -186,27 +193,45 @@ class Service:
         args = _args(argv, 1, env)
 
         async def call(manager: Manager) -> str:
+            attempt = ExecAttempt()
+
+            def interrupted() -> FlotillaError:
+                if attempt.sent:
+                    return ExecOutcomeUnknown(
+                        "environment was interrupted during process start", command_id=attempt.command_id
+                    )
+                return FlotillaError(
+                    "environment was interrupted before the process started",
+                    stage="run",
+                    category=ErrorCategory.CAPACITY,
+                    retryable=True,
+                )
+
             async def execute(run: Run) -> str:
                 assert run.ready is not None
                 handle = run.ready.handles[self.name]
-                attempt = ExecAttempt()
                 try:
                     return await manager.platform.start_process(
                         handle, self._spec(run, args, None, cwd, env, uid, gid), attempt=attempt
                     )
                 except asyncio.CancelledError:
-                    await manager.cancel_execution(self._env.id, handle, attempt)
+                    with suppress(Exception):
+                        await manager.cancel_execution(self._env.id, handle, attempt)
                     raise
                 except Exception as exc:
                     if attempt.sent and not (isinstance(exc, FlotillaError) and refused_before_effect(exc)):
-                        await manager.cancel_execution(self._env.id, handle, attempt)
+                        with suppress(Exception):
+                            await manager.cancel_execution(self._env.id, handle, attempt)
                     raise
 
-            return await manager.operation(self._env.id, self.name, execute)
+            return await manager.operation(self._env.id, self.name, execute, interrupted)
 
         async def undelivered(manager: Manager, pid: str) -> None:
-            run = manager.runs[self._env.id]
-            if run.ready is not None:
+            run = manager.runs.get(self._env.id)
+            if run is None or run.ready is None:
+                return
+            # Runs inside the caller's cancellation handler: nothing may replace that CancelledError.
+            with suppress(Exception):
                 await manager.cancel_execution(
                     self._env.id, run.ready.handles[self.name], ExecAttempt(sent=True, command_id=pid)
                 )

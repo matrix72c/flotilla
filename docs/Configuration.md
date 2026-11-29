@@ -137,8 +137,8 @@ Platform properties a request cannot discover. Everything else a platform either
 | `startup_timeout_s` | `1800` | Default `OpenOptions.startup_timeout`: from admission until the environment is ready. Queueing and client start are bounded separately |
 | `run_timeout_s` | `21600` | Upper bound for `OpenOptions.lifetime` |
 | `exec_default_timeout_s` | `300` | Command timeout when none is given |
-| `cancel_confirm_timeout_s` | `15` | How long to wait for confirmation that an interrupted command stopped |
-| `check_timeout_s` | `60` | Timeout for health and ownership checks |
+| `cancel_confirm_timeout_s` | `15` | One budget for confirming that a timed-out or cancelled command stopped |
+| `check_timeout_s` | `60` | Timeout for health and ownership checks. A health check whose probes were all still unsent when it passes reports unconfirmed health (`TRANSIENT`, retryable), not a lost environment |
 | `exec_output_limit_bytes` | `8388608` | Maximum captured stdout + stderr per command |
 
 ### `[limits]`
@@ -153,7 +153,7 @@ Set these from measured platform quotas.
 | `create_concurrency` | `64` | Concurrent create requests |
 | `reap_concurrency` | `16` | Concurrent deletions |
 | `exec_rate` | `500.0` | Command requests per second |
-| `exec_concurrency` | `64` | Concurrent commands in task environments |
+| `exec_concurrency` | `64` | Concurrent commands in task environments. A command waits for a slot within its own `timeout` and fails unsent (`CAPACITY`, retryable) when it passes |
 | `anchor_concurrency` | `16` | Concurrent requests to an anchor's command service (directory operations, verification staging, uploads and downloads). The anchor shares a small sandbox among them; excess requests queue in the client. Size it with `prepare.management_resources` |
 | `exec_timeout` | `21600` | Maximum timeout accepted for a single command |
 | `admission_timeout` | `3600` | Default `OpenOptions.admission_timeout`: how long an open waits for a `trial_concurrency` / `instance_budget` slot. On expiry it raises `AdmissionTimeout` (a `TimeoutError`) with the current counts; nothing has been created |

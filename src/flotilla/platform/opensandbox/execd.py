@@ -53,6 +53,8 @@ class ExecdSettings:
 
     protocol: ExecdProtocol = "current"
     output_limit_bytes: int = 8 * 1024 * 1024
+    #: One budget for confirming that a timed-out or cancelled command stopped; `runtime.cancel_confirm_timeout_s`.
+    confirm_timeout_s: float = 15.0
 
 
 # Pure functions: SSE (NDJSON) parsing, exit code normalization, argv wrapping, multipart encoding
@@ -286,8 +288,8 @@ class Execd:
                 on_send=sent.set,
             )
         )
-        # The command's time starts when it is sent, not while it waits for a connection.
-        timer = asyncio.create_task(self._after(sent, proc.timeout_s))
+        # One budget: it bounds the wait for a connection, then starts again when the command is sent.
+        timer = asyncio.create_task(self._budget(sent, proc.timeout_s))
         try:
             await asyncio.wait({work, timer}, return_when=asyncio.FIRST_COMPLETED)
             if work.done():
@@ -304,7 +306,11 @@ class Execd:
                     "command expired before sending", stage="run", category=ErrorCategory.CAPACITY, retryable=True
                 )
             stopped = await confirm_stopped(
-                self._http.clock, attempt.command_id, self.interrupt, self.process_status, self.HTTP_SLACK_S
+                self._http.clock,
+                attempt.command_id,
+                self.interrupt,
+                self.process_status,
+                self.settings.confirm_timeout_s,
             )
             if not stopped:
                 raise ExecOutcomeUnknown("command deadline exceeded; stop unconfirmed", command_id=attempt.command_id)
@@ -314,9 +320,23 @@ class Execd:
             timer.cancel()
             await asyncio.gather(work, timer, return_exceptions=True)
 
-    async def _after(self, event: asyncio.Event, seconds: float) -> None:
-        await event.wait()
-        await self._http.clock.sleep(seconds)
+    async def _budget(self, sent: asyncio.Event, seconds: float) -> None:
+        """Return once `seconds` have passed, or `seconds` after `sent` is set if that comes first.
+
+        When the caller sees `sent` unset, the budget passed while the command was still unsent.
+        """
+        sleeper = asyncio.create_task(self._http.clock.sleep(seconds))
+        waiter = asyncio.create_task(sent.wait())
+        try:
+            await asyncio.wait({sleeper, waiter}, return_when=asyncio.FIRST_COMPLETED)
+            if not sent.is_set():
+                return
+            sleeper.cancel()
+            await self._http.clock.sleep(seconds)
+        finally:
+            sleeper.cancel()
+            waiter.cancel()
+            await asyncio.gather(sleeper, waiter, return_exceptions=True)
 
     async def start_process(self, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> str:
         attempt = attempt if attempt is not None else ExecAttempt()

@@ -327,21 +327,32 @@ async def test_command_local_deadline_is_confirmed_timeout(
 
     cfg, platform, _ = deployment
     original = platform.exec
+    deadlines: list[float | None] = []
 
     async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
-        if proc.argv != ("hang",):
-            return await original(handle, proc, attempt=attempt)
-        assert attempt
-        attempt.sent = True
-        attempt.command_id = await platform.start_process(handle, proc)
-        await asyncio.Future()
-        raise AssertionError("unreachable")
+        if proc.argv == ("hang",):
+            # What Execd does once the command's budget passes: stop it, confirm it stopped, report the timeout.
+            assert attempt is not None and proc.timeout_s is not None
+            attempt.sent = True
+            attempt.command_id = await platform.start_process(handle, proc)
+            await asyncio.sleep(proc.timeout_s)
+            await platform.interrupt(handle, attempt.command_id)
+            return ExecResult(-1, b"", b"", timed_out=True)
+        if proc.argv[-1:] == ("unclamped",):
+            deadlines.append(proc.timeout_s)
+        return await original(handle, proc, attempt=attempt)
 
     monkeypatch.setattr(platform, "exec", execute)
     async with Flotilla(config=cfg) as fleet, environment(fleet, RunRequest(task(), "deadline")) as env:
         result = await env.agent.exec(["hang"], timeout=0.05)
         assert result.timed_out
         await env.check()
+    # The command's own timeout reaches the backend as given, even when the environment's deadline is nearer.
+    async with Flotilla(config=cfg) as fleet:
+        env = await open_fixture(fleet, RunRequest(task(), "unclamped", timeout=5))
+        assert (await env.agent.exec(["echo", "unclamped"], timeout=30)).exit_code == 0
+        assert deadlines == [30.0]
+        await env.release()
 
 
 @pytest.mark.asyncio
@@ -369,7 +380,7 @@ async def test_events_correlate_queue_execution_and_cleanup_without_command_secr
 
 
 @pytest.mark.asyncio
-async def test_expiry_before_post_is_infrastructure_not_command_timeout(
+async def test_command_expired_before_sending_is_capacity_and_keeps_the_environment(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -380,8 +391,10 @@ async def test_expiry_before_post_is_infrastructure_not_command_timeout(
 
     async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
         if proc.argv == ("queued",):
-            # Represents a command waiting at the backend's shared rate gate.
-            await asyncio.Future()
+            # What Execd does when a command's whole budget passes before it gets a connection.
+            raise FlotillaError(
+                "command expired before sending", stage="run", category=ErrorCategory.CAPACITY, retryable=True
+            )
         return await original(handle, proc, attempt=attempt)
 
     monkeypatch.setattr(platform, "exec", execute)
@@ -390,14 +403,13 @@ async def test_expiry_before_post_is_infrastructure_not_command_timeout(
             await env.agent.exec(["queued"], timeout=0.01)
         assert error.value.category is ErrorCategory.CAPACITY
         await env.check()
+        assert (await env.agent.exec(["true"])).exit_code == 0
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("known", [False, True])
-async def test_unconfirmed_deadline_reports_unknown_outcome_not_caller_cancellation(
+async def test_unconfirmed_deadline_reports_unknown_outcome_and_releases_the_environment(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
-    known: bool,
 ) -> None:
     from flotilla.platform.base import ExecAttempt, ExecOutcomeUnknown, InstanceHandle
 
@@ -407,13 +419,12 @@ async def test_unconfirmed_deadline_reports_unknown_outcome_not_caller_cancellat
     async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
         if proc.argv != ("hang",):
             return await original(handle, proc, attempt=attempt)
+        # What Execd does when it cannot confirm that a timed-out command stopped.
         assert attempt is not None
         attempt.sent = True
-        if known:
-            attempt.command_id = await platform.start_process(handle, proc)
-            platform.lose_processes(handle.iid)
-        await asyncio.Future()
-        raise AssertionError("unreachable")
+        attempt.command_id = await platform.start_process(handle, proc)
+        platform.lose_processes(handle.iid)
+        raise ExecOutcomeUnknown("command deadline exceeded; stop unconfirmed", command_id=attempt.command_id)
 
     monkeypatch.setattr(platform, "exec", execute)
     async with Flotilla(config=cfg) as fleet:
@@ -423,6 +434,193 @@ async def test_unconfirmed_deadline_reports_unknown_outcome_not_caller_cancellat
         with pytest.raises(FlotillaError):
             await env.check()
         assert (await fleet.drain(2)).clean
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [True, False], ids=["sent", "unsent"])
+async def test_environment_expiry_gives_an_in_flight_command_a_definite_error(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+    monkeypatch: pytest.MonkeyPatch,
+    sent: bool,
+) -> None:
+    import threading
+
+    from flotilla.platform.base import ExecAttempt, ExecOutcomeUnknown, InstanceHandle
+
+    cfg, platform, _ = deployment
+    original = platform.exec
+    started = threading.Event()
+    deadlines: list[float | None] = []
+
+    async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
+        if proc.argv != ("hang",):
+            return await original(handle, proc, attempt=attempt)
+        assert attempt is not None
+        deadlines.append(proc.timeout_s)
+        if sent:
+            attempt.sent = True
+            attempt.command_id = await platform.start_process(handle, proc)
+        started.set()
+        await asyncio.Future()  # runs (sent) or still waits for a connection (unsent) until the environment expires
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(platform, "exec", execute)
+    async with Flotilla(config=cfg) as fleet:
+        env = await open_fixture(fleet, RunRequest(task(), "expiry", timeout=0.3))
+        call = asyncio.create_task(env.agent.exec(["hang"], timeout=30))
+        assert await asyncio.to_thread(started.wait, 2)
+        with pytest.raises(FlotillaError) as error:
+            await asyncio.wait_for(call, 5)
+        if sent:
+            assert isinstance(error.value, ExecOutcomeUnknown)
+            assert deadlines == [30.0]  # the environment's deadline ends the command; it never shortens the budget
+        else:
+            assert error.value.category is ErrorCategory.CAPACITY
+        with pytest.raises(FlotillaError) as lost:
+            await env.check()
+        assert lost.value.category is ErrorCategory.LOST
+        assert (await fleet.drain(2)).clean
+
+
+@pytest.mark.asyncio
+async def test_command_waiting_for_an_execution_slot_expires_unsent(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from flotilla.platform.base import ExecAttempt, InstanceHandle
+
+    cfg, platform, _ = deployment
+    cfg = cfg.model_copy(update={"limits": cfg.limits.model_copy(update={"exec_concurrency": 1})})
+    original = platform.exec
+    started = threading.Event()
+
+    async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
+        if proc.argv != ("hang",):
+            return await original(handle, proc, attempt=attempt)
+        assert attempt is not None
+        attempt.sent = True
+        attempt.command_id = await platform.start_process(handle, proc)
+        started.set()
+        await asyncio.Future()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(platform, "exec", execute)
+    async with Flotilla(config=cfg) as fleet:
+        env = await open_fixture(fleet, RunRequest(task(), "slots"))
+        holder = asyncio.create_task(env.agent.exec(["hang"]))
+        assert await asyncio.to_thread(started.wait, 2)
+        began = time.monotonic()
+        with pytest.raises(FlotillaError) as error:
+            await env.agent.exec(["true"], timeout=0.1)
+        assert error.value.category is ErrorCategory.CAPACITY and "admission" in str(error.value)
+        assert time.monotonic() - began < 1
+        await env.check()  # a command that never ran leaves the environment as it was
+        holder.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await holder
+        assert (await env.agent.exec(["true"])).exit_code == 0
+        await env.release()
+        assert (await fleet.drain(2)).clean
+
+
+@pytest.mark.asyncio
+async def test_release_gives_other_in_flight_commands_a_definite_error(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from flotilla.platform.base import ExecAttempt, ExecOutcomeUnknown, InstanceHandle
+
+    cfg, platform, _ = deployment
+    original = platform.exec
+    started = threading.Event()
+
+    async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
+        if proc.argv == ("hang",):
+            assert attempt is not None
+            attempt.sent = True
+            started.set()
+            await asyncio.Future()
+        if proc.argv == ("die",):
+            # Its stop cannot be confirmed: the runtime releases the environment, which interrupts "hang".
+            raise ExecOutcomeUnknown("command deadline exceeded; stop unconfirmed")
+        return await original(handle, proc, attempt=attempt)
+
+    monkeypatch.setattr(platform, "exec", execute)
+    async with Flotilla(config=cfg) as fleet:
+        env = await open_fixture(fleet, RunRequest(task(), "collateral"))
+        hanging = asyncio.create_task(env.agent.exec(["hang"]))
+        assert await asyncio.to_thread(started.wait, 2)
+        with pytest.raises(ExecOutcomeUnknown):
+            await env.agent.exec(["die"])
+        # Not the bare CancelledError of collateral cleanup: the command was sent, so its outcome is unknown.
+        with pytest.raises(ExecOutcomeUnknown):
+            await asyncio.wait_for(hanging, 5)
+        assert (await fleet.drain(2)).clean
+
+
+@pytest.mark.asyncio
+async def test_cancellation_keeps_the_environment_when_health_is_only_unconfirmed(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from flotilla.platform.base import ExecAttempt, InstanceHandle
+
+    cfg, platform, _ = deployment
+    cfg = cfg.model_copy(update={"runtime": cfg.runtime.model_copy(update={"check_timeout_s": 0.1})})
+    original = platform.exec
+    started = threading.Event()
+
+    async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
+        if proc.argv == ("hang",):
+            assert attempt is not None
+            attempt.sent = True
+            attempt.command_id = await platform.start_process(handle, proc)
+            started.set()
+            await asyncio.Future()
+        if proc.argv[1:] == ("true",) and proc.argv[0].endswith("busybox"):
+            await asyncio.sleep(5)  # the health probe never gets a connection, so it is never sent
+        return await original(handle, proc, attempt=attempt)
+
+    monkeypatch.setattr(platform, "exec", execute)
+    async with Flotilla(config=cfg) as fleet:
+        env = await open_fixture(fleet, RunRequest(task(), "unconfirmed"))
+        call = asyncio.create_task(env.agent.exec(["hang"]))
+        assert await asyncio.to_thread(started.wait, 2)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        with pytest.raises(FlotillaError) as error:
+            await env.check()
+        assert error.value.category is ErrorCategory.TRANSIENT and error.value.retryable
+        assert (await env.info()).state == "ready"
+        await env.release()
+        assert (await fleet.drain(2)).clean
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_command_of_a_finished_environment_is_silent(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+) -> None:
+    from flotilla.platform.base import ExecAttempt, InstanceHandle
+
+    cfg, _, _ = deployment
+    async with Flotilla(config=cfg) as fleet:
+        env = await open_fixture(fleet, RunRequest(task(), "finished"))
+        await env.release()
+
+        async def cancel(manager: Manager) -> None:
+            await manager.cancel_execution(
+                "never-opened", InstanceHandle("sb-x"), ExecAttempt(sent=True, command_id="p")
+            )
+            await manager.cancel_execution(env.id, InstanceHandle("sb-x"), ExecAttempt(sent=True, command_id="p"))
+
+        await fleet._call(cancel)
 
 
 @pytest.mark.parametrize("entry", ["config", "runtime"])
