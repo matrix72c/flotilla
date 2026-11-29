@@ -11,7 +11,7 @@ from __future__ import annotations
 import dataclasses
 import ipaddress
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import httpx
@@ -40,6 +40,7 @@ from flotilla.platform.opensandbox.platform import EXECD_TOKEN_HEADER, MANAGED_C
 from flotilla.testing.platform import ManualClock
 
 Handler = Callable[[httpx.Request], httpx.Response]
+AsyncHandler = Callable[[httpx.Request], Coroutine[Any, Any, httpx.Response]]  # for requests that take virtual time
 
 SETTINGS = NetworkSettings(sandbox_cidrs=("10.0.0.0/16",), platform_cidrs=("169.254.169.254/32",))
 NONE = ExternalPolicy(mode="none")
@@ -60,7 +61,7 @@ def _spec(unit: str, external: ExternalPolicy = NONE) -> InstanceSpec:
 
 
 def _platform(
-    handler: Handler,
+    handler: Handler | AsyncHandler,
     clock: ManualClock,
     *,
     caps: Capabilities,
@@ -495,7 +496,7 @@ async def test_internal_ingress_blocks_isolated_service_and_preserves_peer_excep
     assert all(p == {"defaultAction": "deny", "egress": [], "ingress": deny} for p in policies.values())
     members = {name: handles[name] for name in ("a", "b")}
     await clock.run(platform.link(members, Topology(networks={"default": frozenset(members)})))
-    assert writes == ["sb-a", "sb-b"]
+    assert sorted(writes) == ["sb-a", "sb-b"]  # one PUT per member, all sent together
     for iid, peer in [("sb-a", "sb-b"), ("sb-b", "sb-a")]:
         assert policies[iid]["egress"] == [{"action": "allow", "target": f"sandbox:{peer}"}]
         assert policies[iid]["ingress"]["rules"] == [
@@ -660,6 +661,59 @@ async def test_link_replaces_policy_with_peers(clock: ManualClock, caps: Capabil
     denied = {r["target"] for r in policies["sb-b"]["egress"]}
     assert all(r["action"] == "deny" for r in policies["sb-b"]["egress"])
     assert not any(ipaddress.ip_address("10.0.1.10") in ipaddress.ip_network(t) for t in denied)  # peer carved out
+
+
+@pytest.mark.asyncio
+async def test_link_puts_every_member_policy_at_once(clock: ManualClock, caps: Capabilities) -> None:
+    # Each policy PUT costs one round trip; the fleet is wired in one of them, not one per member.
+    ids = iter(["sb-a", "sb-b", "sb-c"])
+    issued: list[float] = []
+    answered: list[float] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/sandboxes":
+            return httpx.Response(200, json={"id": next(ids)})
+        assert request.method == "PUT" and request.url.path.endswith("/networkpolicy")
+        issued.append(clock.monotonic())
+        await clock.sleep(5.0)
+        answered.append(clock.monotonic())
+        return httpx.Response(200)
+
+    platform = _platform(handler, clock, caps=caps, settings=NetworkSettings(link="sandbox"))
+    members = {name: await clock.run(platform.create(_spec(name))) for name in "abc"}
+    began = clock.monotonic()
+    await clock.run(platform.link(members, Topology(networks={"default": frozenset(members)})))
+    assert clock.monotonic() - began == pytest.approx(5.0)
+    assert issued == [began] * 3 and answered == [began + 5.0] * 3  # every request went out before any returned
+
+
+@pytest.mark.asyncio
+async def test_link_failure_takes_the_other_policy_puts_down_with_it(clock: ManualClock, caps: Capabilities) -> None:
+    ids = iter(["sb-a", "sb-b"])
+    abandoned: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/sandboxes":
+            return httpx.Response(200, json={"id": next(ids)})
+        assert request.method == "PUT" and request.url.path.endswith("/networkpolicy")
+        iid = request.url.path.split("/")[3]
+        if iid == "sb-b":
+            return httpx.Response(404)
+        try:
+            await clock.sleep(30.0)
+        finally:
+            abandoned.append(iid)
+        return httpx.Response(200)
+
+    platform = _platform(handler, clock, caps=caps, settings=NetworkSettings(link="sandbox"))
+    members = {name: await clock.run(platform.create(_spec(name))) for name in "ab"}
+    began = clock.monotonic()
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(platform.link(members, Topology(networks={"default": frozenset(members)})))
+    assert exc.value.stage == "wire" and exc.value.category is ErrorCategory.NOT_FOUND
+    # The rejected member fails the link at once; its peer's request is cancelled and has ended before link returns.
+    assert clock.monotonic() - began == pytest.approx(0.0)
+    assert abandoned == ["sb-a"]
 
 
 @pytest.mark.asyncio
