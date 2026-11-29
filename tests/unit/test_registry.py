@@ -223,13 +223,18 @@ def test_a_realm_that_hands_back_no_token_is_refused() -> None:
         images.resolve(f"{NAME}@{DIGEST}")
 
 
-def test_a_second_401_is_reported_rather_than_retried_forever() -> None:
+def test_a_second_401_names_the_refused_credential_instead_of_the_status() -> None:
+    """The realm issued a token and the registry refused it too: say the credential is wrong, not `HTTP 401`."""
+    seen: list[httpx.Request] = []
+
     def manifest(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
         return httpx.Response(401, headers={"WWW-Authenticate": 'Bearer realm="https://auth.example.com/token"'})
 
     routes = {f"/v2/ns/app/manifests/{DIGEST}": manifest, "/token": {"token": "wrong"}}
-    with configs(routes) as images, pytest.raises(RegistryError, match=r"HTTP 401|refused the credentials"):
+    with configs(routes) as images, pytest.raises(RegistryError, match="refused the credentials"):
         images.resolve(f"{NAME}@{DIGEST}")
+    assert [request.headers.get("Authorization") for request in seen] == [None, "Bearer wrong"]
 
 
 def test_a_manifest_without_a_config_blob_is_refused() -> None:
