@@ -52,7 +52,7 @@ One rejection is retried: a 429 rate limit refused the request before any effect
 
 The environment's `lifetime` does not shorten a command's budget. When it ends, or when the environment or its service is released while commands are in flight, a command that was sent gets `ExecOutcomeUnknown` and one still waiting gets the `CAPACITY` error; file transfers and process status get `LOST` (`INVALID` for a terminated service). These replace the `CancelledError` that only the caller's own cancellation produces. Cancelling a command keeps the environment unless its service is then proven lost.
 
-`CommandBusy` means the backend explicitly rejected the command before accepting it. Foreground and background calls raise this error without releasing the environment or automatically replaying the command. A busy healthcheck waits for its next interval; an unknown healthcheck outcome fails startup and triggers cleanup.
+`CommandBusy` means the backend explicitly rejected the command before accepting it. Foreground and background calls raise this error without releasing the environment or automatically replaying the command. A busy healthcheck waits for its next interval; an unknown healthcheck outcome fails startup and triggers cleanup. A backend's other refusals before any effect are documented with the backend and behave the same way.
 
 ```python
 from flotilla import CleanupError, ExecOutcomeUnknown

@@ -45,7 +45,14 @@ def parse_state(item: Mapping[str, Any]) -> InstanceState:
         reason=f"{native}: {reason}" if reason else (native or None),
         message=_message(metadata.get("failureReason") or item.get("pendingReason")),
         filesystem=parse_effective(item),
+        internal_address=pod_ip(item),
     )
+
+
+def pod_ip(item: Mapping[str, Any]) -> str | None:
+    """`podIP` of the Sandbox object: the address of the sandbox's default-route interface, present once it runs."""
+    value = item.get("podIP")
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def _message(value: object) -> str | None:

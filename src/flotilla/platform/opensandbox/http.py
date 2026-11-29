@@ -21,10 +21,15 @@ from flotilla.platform.base import (
     ExecAttempt,
     ExecOutcomeUnknown,
     FlotillaError,
+    RouteMissing,
     Stage,
 )
 
 log = logging.getLogger(__name__)
+
+#: The platform proxy's whole plain-text body for a sandbox it holds no route for (`10-api-usage.md`). A deleted
+#: sandbox gets the same answer; only the detail read tells the two apart.
+ROUTE_NOT_FOUND = "sandbox route not found"
 
 
 def _json_body(response: httpx.Response) -> Any:
@@ -127,6 +132,7 @@ class Http:
         prefix: str = "",
         headers: Mapping[str, str] | None = None,
         slots: asyncio.Semaphore | None = None,
+        route_rebuild: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self._client = client
         self._clock = clock
@@ -136,6 +142,7 @@ class Http:
         # One slot per pooled connection: requests queue here, before any deadline starts or a command counts as sent,
         # instead of inside httpx's pool, where the wait would count against them.
         self._slots = slots
+        self._route_rebuild = route_rebuild
 
     @property
     def clock(self) -> Clock:
@@ -154,6 +161,7 @@ class Http:
             prefix=self._prefix + prefix,
             headers=self._headers,
             slots=self._slots,
+            route_rebuild=self._route_rebuild,
         )
 
     def with_headers(self, headers: Mapping[str, str]) -> Http:
@@ -165,6 +173,19 @@ class Http:
             prefix=self._prefix,
             headers={**self._headers, **headers},
             slots=self._slots,
+            route_rebuild=self._route_rebuild,
+        )
+
+    def with_route_rebuild(self, rebuild: Callable[[], Awaitable[object]]) -> Http:
+        """Same base, calling `rebuild` once when the platform proxy answers that it has no route to this sandbox."""
+        return Http(
+            self._client,
+            self._clock,
+            self._retry,
+            prefix=self._prefix,
+            headers=self._headers,
+            slots=self._slots,
+            route_rebuild=rebuild,
         )
 
     def _merged(self, headers: Mapping[str, str] | None) -> dict[str, str] | None:
@@ -403,7 +424,11 @@ class Http:
     ) -> T:
         """Retry/backoff skeleton: `send` issues the request and reads the body; `extract` gets the success result."""
         delay = self._retry.initial_s
-        for attempt in range(1, self._retry.attempts + 1):
+        rebuild = self._route_rebuild
+        attempt = 0
+        rebuilt = False
+        while True:
+            attempt += 1
             try:
                 async with self._slots if self._slots is not None else nullcontext():
                     response = await send()
@@ -421,6 +446,13 @@ class Http:
                 error = self.error(response, stage=stage, method=method, path=path, command=command)
                 retry_after = _retry_after(response)
             log.debug("%s %s failed (attempt %d): %s", method, path, attempt, error.category)
+            if isinstance(error, RouteMissing) and not rebuilt and rebuild is not None:
+                # The proxy forwarded nothing, so a command is sent again without becoming a replay. One detail read
+                # is its documented remedy; a route still missing after it is reported like any other failure.
+                rebuilt = True
+                log.debug("%s %s: proxy route missing after attempt %d, rebuilding", method, path, attempt)
+                await self._rebuild(rebuild, error)
+                continue
             # A 429 refused the request before any effect, so it retries even when the request is not
             # idempotent (create, command, upload); only a transport error leaves the outcome unknown.
             refused = error.category is ErrorCategory.RATE_LIMITED
@@ -429,7 +461,24 @@ class Http:
             wait = min(retry_after, self._retry.max_retry_after_s) if retry_after is not None else delay
             await self._clock.sleep(wait)
             delay = min(delay * 2, self._retry.cap_s)
-        raise AssertionError("unreachable")
+
+    @staticmethod
+    async def _rebuild(rebuild: Callable[[], Awaitable[object]], error: RouteMissing) -> None:
+        """Let the platform rebuild its proxy routes with one detail read. A sandbox that read no longer finds raises
+        `NOT_FOUND`, the category a request to a deleted sandbox used to get from the proxy's 404 alone."""
+        try:
+            await rebuild()
+        except FlotillaError as exc:
+            if exc.category is ErrorCategory.NOT_FOUND:
+                raise FlotillaError(
+                    f"{error}: the platform no longer lists the sandbox",
+                    stage=error.stage,
+                    category=ErrorCategory.NOT_FOUND,
+                    retryable=False,
+                ) from exc
+            raise FlotillaError(
+                f"{error}: {exc}", stage=error.stage, category=exc.category, retryable=exc.retryable
+            ) from exc
 
     @staticmethod
     def error(
@@ -439,14 +488,20 @@ class Http:
             code, _detail = error_fields(response.json())
         except ValueError:
             code, _detail = None, None
+        # Only the platform proxy says this; execd's own 404s are JSON, or `404 page not found` for an unknown route.
+        route_missing = response.status_code == 404 and response.text.strip() == ROUTE_NOT_FOUND
         category, retryable = map_status(response.status_code, code)
         safe_code = code if code and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code) else None
         safe_id = _safe_id(response.headers.get("x-request-id"))
         message = f"{method} {path}: HTTP {response.status_code}"
-        if safe_code:
+        if route_missing:
+            message += f" ({ROUTE_NOT_FOUND})"
+        elif safe_code:
             message += f" ({safe_code})"
         if safe_id:
             message += f" request_id={safe_id}"
+        if route_missing:
+            return RouteMissing(message, stage=stage)
         # CONFLICT is the deployed execd's busy rejection. Other routes, unknown codes, and bare 409s
         # keep their existing classification; a status alone does not prove a command was rejected as busy.
         if command and method == "POST" and response.status_code == 409 and code == "CONFLICT":

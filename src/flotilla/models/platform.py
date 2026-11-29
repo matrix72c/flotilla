@@ -90,13 +90,24 @@ class CommandBusy(FlotillaError):
         super().__init__(message, stage=stage, category=ErrorCategory.TRANSIENT, retryable=True)
 
 
+class RouteMissing(FlotillaError):
+    """The platform proxy has no route to the instance, so it forwarded nothing. Retryable; the proxy rebuilds
+    its routes on a detail read, after which the request is sent again."""
+
+    def __init__(self, message: str, *, stage: Stage):
+        super().__init__(message, stage=stage, category=ErrorCategory.TRANSIENT, retryable=True)
+
+
 def refused_before_effect(exc: FlotillaError) -> bool:
     """The channel rejected the request before it took effect: nothing ran, the outcome is known.
 
-    Covers the busy rejection and the quota/rate refusals. A request that failed any other way
-    after being sent may have taken effect.
+    Covers the busy rejection, a proxy without a route to the instance, and the quota/rate refusals.
+    A request that failed any other way after being sent may have taken effect.
     """
-    return isinstance(exc, CommandBusy) or exc.category in (ErrorCategory.RATE_LIMITED, ErrorCategory.CAPACITY)
+    return isinstance(exc, (CommandBusy, RouteMissing)) or exc.category in (
+        ErrorCategory.RATE_LIMITED,
+        ErrorCategory.CAPACITY,
+    )
 
 
 class ExecOutcomeUnknown(FlotillaError):
@@ -284,6 +295,8 @@ class InstanceState:
     reason: str | None = None
     message: str | None = None
     filesystem: FilesystemState | None = None
+    #: The address the platform reports for the instance, when it reports one (`None` until it does).
+    internal_address: str | None = None
 
 
 @dataclass

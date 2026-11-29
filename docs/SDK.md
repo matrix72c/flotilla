@@ -91,5 +91,6 @@ protocol has two attributes to read: `FlotillaError.category` and `FlotillaError
 
 `retryable` means the caller may try again, not that a command with side effects may be
 replayed: `ExecOutcomeUnknown` is deliberately `retryable=False`, and nothing in the runtime
-replays an exec. `COMMAND_BUSY` (`CommandBusy`) is the one transient a caller may re-issue,
-because the platform rejected it before accepting it.
+replays an exec. `COMMAND_BUSY` (`CommandBusy`) is a transient a caller may re-issue,
+because the backend rejected it before accepting it; a backend's page lists its other
+rejections of that kind.
