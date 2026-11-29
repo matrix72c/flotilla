@@ -11,6 +11,7 @@ from flotilla import CleanupError, Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.platform.base import ErrorCategory, ExecResult, FlotillaError, ProcessSpec
+from flotilla.registry import ImageConfigs
 from flotilla.runtime.manager import Manager
 from flotilla.runtime.types import OpenOptions
 from flotilla.testing.environments import FixtureRequest as RunRequest
@@ -154,6 +155,25 @@ async def test_cancelled_release_waiter_does_not_cancel_deletion(
             await waiter
         assert (await env.release()).clean
         assert not await platform.list({labels.TRIAL: env.id})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started", [False, True])
+async def test_close_releases_the_image_config_reader(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], monkeypatch: pytest.MonkeyPatch, started: bool
+) -> None:
+    """`close()` releases the reader the client plans with, started or not; a second close is free."""
+    cfg, _, _ = deployment
+    images = ImageConfigs()
+    monkeypatch.setattr(PlatformConfig, "image_configs", lambda self: images)
+    fleet = Flotilla(config=cfg)
+    connection = images._http()  # the client owns this pool; nothing is read over it here
+    if started:
+        await fleet.start()
+    report = await fleet.close()
+    assert report.clean
+    assert connection.is_closed
+    assert await fleet.close() is report
 
 
 @pytest.mark.asyncio

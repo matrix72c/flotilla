@@ -86,6 +86,20 @@ def with_resources(plan: TrialPlan, overrides: Mapping[str, Mapping[str, str]]) 
     return dataclasses.replace(plan, units=units)
 
 
+def reservation(plan: TrialPlan) -> ResourceReservation:
+    """Admission budget of one environment, at the resources its plan resolved to."""
+    resources = {
+        name: {"cpu": unit.resources.cpu, "memory": unit.resources.memory} for name, unit in plan.units.items()
+    }
+    return ResourceReservation(resources, copies=ENVIRONMENT_RESERVATION_COPIES)
+
+
+def client_reservation(config: PlatformConfig) -> ResourceReservation:
+    """Per-client anchor overhead, in addition to environment reservations."""
+    resource = config.anchor_settings(workspace=True).resources
+    return ResourceReservation({"anchor": {"cpu": resource.cpu, "memory": resource.memory}})
+
+
 class Flotilla:
     def __init__(self, *, config: PlatformConfig, on_event: Callable[[RuntimeEvent], None] | None = None) -> None:
         self._deployment = config.model_copy(deep=True)
@@ -158,15 +172,11 @@ class Flotilla:
 
     def reservation(self, plan: TrialPlan) -> ResourceReservation:
         """Admission budget of one environment, at the resources its plan resolved to."""
-        resources = {
-            name: {"cpu": unit.resources.cpu, "memory": unit.resources.memory} for name, unit in plan.units.items()
-        }
-        return ResourceReservation(resources, copies=ENVIRONMENT_RESERVATION_COPIES)
+        return reservation(plan)
 
     def client_reservation(self) -> ResourceReservation:
         """Per-client anchor overhead, in addition to environment reservations."""
-        resource = self._deployment.anchor_settings(workspace=True).resources
-        return ResourceReservation({"anchor": {"cpu": resource.cpu, "memory": resource.memory}})
+        return client_reservation(self._deployment)
 
     async def open(self, plan: TrialPlan, options: OpenOptions | None = None) -> Environment:
         """Open an environment for a plan resolved from a task directory. Builds and uploads nothing.
@@ -223,15 +233,16 @@ class Flotilla:
             manager = self._manager
             return self._worker.submit(lambda: manager.release(eid))
 
-    async def _release_environment(self, eid: str, timeout: float) -> CleanupReport:
-        require_timeout(timeout)
+    async def _release_environment(self, eid: str, timeout: float | None) -> CleanupReport:
         with self._lock:
             closing = self._closed
             if not closing:
                 if self._worker is None or self._manager is None:
                     raise RuntimeError("Flotilla must be started")
                 manager = self._manager
-                future = self._worker.submit(lambda: manager.wait_release(eid, timeout))
+                future = self._worker.submit(
+                    lambda: manager.wait_release(eid, manager.cfg.timeouts.close if timeout is None else timeout)
+                )
         if closing:
             report = await self.close(timeout)
             scoped = CleanupReport(
@@ -257,6 +268,9 @@ class Flotilla:
     async def close(self, timeout: float | None = None) -> CleanupReport:
         timeout = self._deployment.timeouts.close if timeout is None else timeout
         require_timeout(timeout)
+        # Ahead of every early return: the reader is released whether or not this client ever started, and a
+        # second close finds it already closed.
+        self.image_configs.close()
         with self._lock:
             if self.cleanup_report is not None:
                 return self.cleanup_report

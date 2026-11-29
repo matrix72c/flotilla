@@ -206,9 +206,11 @@ class ImageConfigs:
                 response = self._http().get(url, headers=headers)
             except httpx.HTTPError as exc:
                 raise RegistryError(f"cannot read {url}: {exc}") from exc
-            if response.status_code == 401 and attempt == 1:
-                token = self._authenticate(host, repository, response)
-                continue
+            if response.status_code == 401:
+                if attempt == 1:
+                    token = self._authenticate(host, repository, response)
+                    continue
+                break  # the token the realm issued was refused too: the diagnosis below
             if response.status_code >= 400:
                 raise RegistryError(f"{url} returned HTTP {response.status_code}")
             return response

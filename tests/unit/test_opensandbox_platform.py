@@ -1005,9 +1005,14 @@ async def test_user_commands_open_a_fresh_connection_each(caps: Capabilities) ->
         for _ in range(2):
             result = await platform.exec(handle, ProcessSpec(("true",), 0, 0, "/", {}, 30), attempt=ExecAttempt())
             assert result.exit_code == 0
-        commands = [paths for paths in paths_by_connection if paths and paths[-1].endswith("/command")]
-        assert len(commands) == 2
-        assert all(sum(path.endswith("/command") for path in paths) == 1 for paths in commands)
+            # A user's background start is a user command as well: not the trial's own service start.
+            pid = await platform.start_process(
+                handle, ProcessSpec(("true",), 0, 0, "/", {}, None), attempt=ExecAttempt()
+            )
+            assert pid == "cmd"
+        commands = [paths for paths in paths_by_connection if any(path.endswith("/command") for path in paths)]
+        assert len(commands) == 4
+        assert all(len(paths) == 1 for paths in commands)  # each command on a connection of its own
     finally:
         await platform.aclose()
         server.close()

@@ -160,7 +160,7 @@ async def test_list_paginates_and_filters(clock: ManualClock) -> None:
     states = await clock.run(_lifecycle(handler, clock).list({"flotilla/launch": "L1", "flotilla/unit": "db"}))
     assert [s.iid for s in states] == ["a", "b"]
     assert seen[0]["page"] == "1" and seen[1]["page"] == "2"
-    assert seen[0]["pageSize"] == "200"
+    assert seen[0]["pageSize"] == "100"
     # Multiple conditions share one metadata parameter; httpx encodes the value once more, so a single
     # server-side decode yields exactly the metadata_filter result.
     assert seen[0]["metadata"] == metadata_filter({"flotilla/launch": "L1", "flotilla/unit": "db"})

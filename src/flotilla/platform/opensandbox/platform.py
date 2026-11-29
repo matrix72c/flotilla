@@ -256,7 +256,8 @@ class OpenSandboxPlatform:
     async def start_process(
         self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
     ) -> str:
-        return await (await self._execd_of(handle.iid, stage="start")).start_process(proc, attempt=attempt)
+        execd = await self._execd_of(handle.iid, stage="start", workload=attempt is not None)
+        return await execd.start_process(proc, attempt=attempt)
 
     async def process_status(self, handle: InstanceHandle, pid: str) -> ProcessStatus:
         return await (await self._execd_of(handle.iid, stage="run")).process_status(pid)

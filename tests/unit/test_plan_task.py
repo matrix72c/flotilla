@@ -35,6 +35,9 @@ class Configs:
         self.reads.append(image)
         return image, self.configs[image]
 
+    def close(self) -> None:
+        pass  # holds no connection
+
 
 POLICY = ResourceDefaults.model_validate({"default": {"cpu": "1", "memory": "2Gi"}})
 

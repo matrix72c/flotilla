@@ -11,7 +11,7 @@ from flotilla.platform.base import ErrorCategory, FlotillaError, InstanceState, 
 from flotilla.platform.opensandbox.filesystem import parse_effective
 from flotilla.platform.opensandbox.http import Http
 
-PAGE_SIZE = 200  # spec maximum pageSize
+PAGE_SIZE = 100  # 10-api-usage.md §4 (batch filtering / pagination): the maximum pageSize
 MESSAGE_LIMIT = 500  # platform diagnostics are kept to one bounded line in error messages
 MAX_PAGES = 10_000  # fail if paging does not converge instead of looping forever
 

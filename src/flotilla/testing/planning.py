@@ -59,6 +59,9 @@ class FakeConfigs:
             return image, self.overrides[image]
         return pin(image), {"Cmd": ["/bin/bash"], "WorkingDir": "/app", "User": self.user}
 
+    def close(self) -> None:
+        """Holds nothing to release."""
+
 
 def _caps() -> Capabilities:
     return Capabilities(

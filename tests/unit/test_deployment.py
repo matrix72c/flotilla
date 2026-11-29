@@ -15,6 +15,7 @@ from flotilla.config import PlatformConfig
 from flotilla.deployment import Deployment, RuntimeLayers, memory_gib
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import Resources
+from flotilla.runtime.client import client_reservation
 from flotilla.testing.config import toml_file
 from flotilla.testing.planning import FakeConfigs
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
@@ -76,14 +77,7 @@ def write_deployment(base: Path, *, runtime: bool = False) -> Path:
 @pytest.fixture(autouse=True)
 def offline_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """Planning reads each image's config; these tests are about the deployment, not the registry."""
-    original = Flotilla.__init__
-
-    def patched(self: Flotilla, *args: Any, **kwargs: Any) -> None:
-        original(self, *args, **kwargs)
-        self.image_configs = FakeConfigs()
-
-    monkeypatch.setattr(Flotilla, "__init__", patched)
-    monkeypatch.setattr(Deployment, "image_configs", property(lambda self: FakeConfigs()))
+    monkeypatch.setattr(PlatformConfig, "image_configs", lambda self: FakeConfigs())
 
 
 @pytest.fixture
@@ -121,8 +115,8 @@ def test_budgets_and_limits(published: tuple[Path, Path]) -> None:
     assert deployment.run_timeout() == config.runtime.run_timeout_s
     assert deployment.trial_concurrency == config.limits.trial_concurrency
     assert deployment.instance_budget == config.limits.instance_budget
-    overhead = deployment.client_overhead()
-    assert overhead["cpu"] > 0 and overhead["memory_gib"] > 0
+    anchor = client_reservation(config).resources["anchor"]
+    assert float(anchor["cpu"]) > 0 and memory_gib(anchor["memory"]) > 0
 
 
 @pytest.mark.parametrize("startup_timeout_s", [100.0, 100_000.0])
@@ -147,6 +141,28 @@ def test_plan_reads_the_named_task_directory(published: tuple[Path, Path]) -> No
     assert plan.agent == "main"
     with pytest.raises(ValueError, match="task"):
         deployment.plan(published[1] / "ds" / "absent")
+
+
+@pytest.mark.asyncio
+async def test_a_deployment_context_releases_its_image_configs_on_exit(
+    published: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader a deployment plans with is its own for as long as it lives; leaving the context releases it."""
+
+    class Tracked(FakeConfigs):
+        closed = 0
+
+        def close(self) -> None:
+            self.closed += 1
+
+    reader = Tracked()
+    monkeypatch.setattr(PlatformConfig, "image_configs", lambda self: reader)
+    async with Deployment.from_toml(published[0]) as deployment:
+        deployment.plan(published[1] / "ds" / "task-a")
+        assert reader.reads
+    assert reader.closed == 1
+    deployment.close()  # closing again is harmless
+    Deployment.from_toml(published[0]).close()  # so is closing one that never planned
 
 
 @pytest.mark.parametrize("value,expected", [("512Mi", 0.5), ("1.5Gi", 1.5), ("2g", 2), ("1073741824", 1)])
@@ -277,7 +293,11 @@ def test_dataset_peak_keeps_duplicates_and_is_local(tmp_path: Path, monkeypatch:
     async def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("capacity inspection must not open environments")
 
+    def no_client(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("capacity inspection builds no client: the numbers are computed from the plans")
+
     monkeypatch.setattr(Flotilla, "open", forbidden)
+    monkeypatch.setattr(Flotilla, "__init__", no_client)
     deployment = Deployment.from_toml(path)
     sources = [ordinary] * 2 + [hot]
     peak = deployment.dataset_peak(sources)
