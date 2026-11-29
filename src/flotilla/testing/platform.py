@@ -28,6 +28,7 @@ from flotilla.platform.base import (
     ProcessSpec,
     ProcessStatus,
     Topology,
+    refused_before_effect,
 )
 
 # Kubernetes label value: empty, or starts and ends with an alphanumeric, with -_. allowed in between (length is checked
@@ -490,8 +491,15 @@ class FakePlatform:
     async def exec(
         self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
     ) -> ExecResult:
+        # Like the real channel, the command counts as sent once the call is in flight: latency is time in flight,
+        # and only a fault that refuses the command before any effect takes that back. A `timeout_s` that passes
+        # is not modelled here; tests patch `exec` where that result matters.
+        if attempt is not None:
+            attempt.sent = True
         fault = await self._call("exec")
         if fault is not None:
+            if attempt is not None and refused_before_effect(fault.error):
+                attempt.sent = False
             raise fault.error
         self._require(handle.iid)
         return self._exec_handler(handle.iid, proc)

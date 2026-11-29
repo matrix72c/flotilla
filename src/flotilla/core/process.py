@@ -19,6 +19,7 @@ from flotilla.platform.base import (
     InstanceHandle,
     Platform,
     ProcessSpec,
+    refused_before_effect,
 )
 
 log = logging.getLogger(__name__)
@@ -166,7 +167,9 @@ async def _probe(
     try:
         return await platform.exec(handle, service_spec(unit, hc.test, timeout_s=hc.timeout_s))
     except FlotillaError as exc:
-        if exc.retryable and exc.category in (ErrorCategory.TRANSIENT, ErrorCategory.RATE_LIMITED):
+        if (exc.retryable and exc.category in (ErrorCategory.TRANSIENT, ErrorCategory.RATE_LIMITED)) or (
+            refused_before_effect(exc)
+        ):
             log.warning("%s: healthcheck exec channel error, skipping this round: %s", service, exc)
             return None
         raise _infra(service, exc) from exc

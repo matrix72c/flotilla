@@ -16,6 +16,7 @@ from flotilla.models.plan import ExecContext, RestartPolicy, TrialPlan, Unit
 from flotilla.platform.base import (
     Capabilities,
     ErrorCategory,
+    ExecAttempt,
     ExecOutcomeUnknown,
     ExecResult,
     ExternalPolicy,
@@ -306,11 +307,55 @@ async def test_check_detects_dead_exec_channel(platform: FakePlatform, clock: Ma
 
 @pytest.mark.asyncio
 async def test_check_timeout_is_lost(platform: FakePlatform, clock: ManualClock, anchor: Anchor) -> None:
-    # Unknown is not healthy: a confirmation timeout counts as lost.
+    # Sent probes that do not answer in time are unknown, and unknown is not healthy: lost.
     monitor, _, _ = await _ready(platform, clock, anchor, _plan())
     platform.set_latency("exec", 60.0)
     err = await clock.run(monitor.check())
     assert isinstance(err, FlotillaError) and err.category is ErrorCategory.LOST
+    await monitor.stop()
+
+
+@pytest.mark.asyncio
+async def test_check_whose_probes_were_never_sent_is_unconfirmed_not_lost(
+    platform: FakePlatform, clock: ManualClock, anchor: Anchor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every probe still waits for a connection when the budget passes: nothing reached the units, so their
+    # health is unconfirmed (retry later) rather than lost.
+    monitor, _, _ = await _ready(platform, clock, anchor, _plan())
+    original = platform.exec
+
+    async def queued(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
+        await clock.sleep(SETTINGS.check_timeout_s + 1)
+        return await original(handle, proc, attempt=attempt)
+
+    monkeypatch.setattr(platform, "exec", queued)
+    began = clock.monotonic()
+    err = await clock.run(monitor.check())
+    assert isinstance(err, FlotillaError)
+    assert (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True)
+    assert "could not be scheduled" in str(err)
+    assert monitor.lost is None
+    assert clock.monotonic() - began == pytest.approx(SETTINGS.check_timeout_s)
+    await monitor.stop()
+
+
+@pytest.mark.asyncio
+async def test_check_repeats_a_round_whose_probes_expired_unsent(
+    platform: FakePlatform, clock: ManualClock, anchor: Anchor
+) -> None:
+    monitor, _, _ = await _ready(platform, clock, anchor, _plan())
+    await clock.advance(0)
+    unsent = FlotillaError(
+        "command expired before sending", stage="run", category=ErrorCategory.CAPACITY, retryable=True
+    )
+    platform.inject_fault("exec", unsent)
+    platform.inject_fault("exec", unsent)
+    execs = platform.calls["exec"]
+    began = clock.monotonic()
+    assert await clock.run(monitor.check()) is None
+    assert monitor.lost is None
+    assert platform.calls["exec"] == execs + 4
+    assert clock.monotonic() - began == pytest.approx(1.0)
     await monitor.stop()
 
 

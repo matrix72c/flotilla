@@ -15,6 +15,7 @@ from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import (
     Clock,
     ErrorCategory,
+    ExecAttempt,
     ExecResult,
     FlotillaError,
     InstanceHandle,
@@ -22,6 +23,7 @@ from flotilla.platform.base import (
     InstanceStatus,
     Platform,
     ProcessStatus,
+    refused_before_effect,
 )
 
 log = logging.getLogger(__name__)
@@ -130,13 +132,23 @@ class Monitor:
             return self.mark_lost(f"unit {unit} status is {describe(state)}")
         return None
 
-    async def check(self) -> BaseException | None:
+    async def check(self) -> FlotillaError | None:
         """Time-bounded health check; never raises. None if healthy, else an error with stage/category/retryable."""
         if self._lost is not None:
             return self._lost
+        # Units whose no-op probe the platform took in during this check. Only their failures can mark the
+        # trial lost; a budget that passes while every probe still waits in this client's queues proves nothing.
+        evidence: set[str] = set()
         try:
-            result = await within(self._clock, self._settings.check_timeout_s, self._check_with_retry())
+            result = await within(self._clock, self._settings.check_timeout_s, self._check_with_retry(evidence))
         except Expired:
+            if not evidence:
+                return FlotillaError(
+                    f"check() could not be scheduled within {self._settings.check_timeout_s}s (client contention)",
+                    stage="run",
+                    category=ErrorCategory.TRANSIENT,
+                    retryable=True,
+                )
             return self.mark_lost(f"check() could not confirm health within {self._settings.check_timeout_s}s")
         except (
             FlotillaError
@@ -144,25 +156,25 @@ class Monitor:
             return self.mark_lost(f"check() failed: {exc}", cause=exc)
         return result
 
-    async def _check_with_retry(self) -> FlotillaError | None:
+    async def _check_with_retry(self, evidence: set[str]) -> FlotillaError | None:
         # These operations only read state or execute `true`; repeating them
         # cannot repeat a user's tool action. The enclosing deadline bounds
         # retries and still fails closed when health cannot be established.
         backoff = Backoff(1.0, cap=4.0)
         while True:
             try:
-                return await self._check()
+                return await self._check(evidence)
             except FlotillaError as exc:
                 if not exc.retryable or exc.category not in (ErrorCategory.TRANSIENT, ErrorCategory.RATE_LIMITED):
                     raise
                 log.warning("transient health probe failure, retrying within check budget: %s", exc)
                 await self._clock.sleep(backoff.next())
 
-    async def _check(self) -> FlotillaError | None:
+    async def _check(self, evidence: set[str]) -> FlotillaError | None:
         if self._anchor.deactivated.is_set():
             return self.mark_lost(f"launch {self._anchor.launch_id} was deactivated")
         units = sorted(self._handles)
-        readings = dict(zip(units, await run_all(self._probe_one(u) for u in units), strict=True))
+        readings = dict(zip(units, await run_all(self._probe_one(u, evidence) for u in units), strict=True))
         if self._lost is not None:
             return self._lost
         # The check-side retirement drop point: a unit retired before or while its probe was in flight is
@@ -187,7 +199,7 @@ class Monitor:
                 return err
         return None
 
-    async def _probe_one(self, unit: str) -> UnitProbe | FlotillaError:
+    async def _probe_one(self, unit: str, evidence: set[str]) -> UnitProbe | FlotillaError:
         """One unit's readings, each read once (the restart verdict reuses the process status): instance state,
         a no-op exec, and the main-process status. A failed query is returned as the error rather than raised
         so retirement can still drop the unit afterwards. The exec and process reads are skipped when the
@@ -195,13 +207,38 @@ class Monitor:
         handle = self._handles[unit]
         try:
             state = await self._platform.get(handle.iid)
-            if state.status is not InstanceStatus.RUNNING:
-                return UnitProbe(state=state)
-            noop = await self._platform.exec(handle, process.own_spec((process.BUSYBOX, "true"), timeout_s=5.0))
+        except FlotillaError as exc:
+            if not refused_before_effect(exc):
+                evidence.add(unit)
+            return exc
+        if state.status is not InstanceStatus.RUNNING:
+            return UnitProbe(state=state)
+        attempt = ExecAttempt()
+        refused = False
+        try:
+            noop = await self._platform.exec(
+                handle, process.own_spec((process.BUSYBOX, "true"), timeout_s=5.0), attempt=attempt
+            )
             pid = self._pids.get(unit)
             main = await self._platform.process_status(handle, pid) if pid is not None else None
         except FlotillaError as exc:
+            refused = refused_before_effect(exc)
+            if refused:
+                # Nothing reached the unit: it expired unsent in a queue, or was refused. The probe only reads,
+                # so `check()` can repeat the round within its budget.
+                unsent = FlotillaError(
+                    f"unit {unit} no-op probe was not sent: {exc}",
+                    stage="run",
+                    category=ErrorCategory.TRANSIENT,
+                    retryable=True,
+                )
+                unsent.__cause__ = exc
+                return unsent
             return exc
+        finally:
+            # Also on cancellation by the check deadline, which is the usual way a slow probe ends.
+            if attempt.sent and not refused:
+                evidence.add(unit)
         return UnitProbe(state=state, noop=noop, process=main)
 
     def _liveness(self, unit: str, probe: UnitProbe) -> FlotillaError | None:

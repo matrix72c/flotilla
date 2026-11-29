@@ -815,9 +815,10 @@ def test_home_defaults_follow_execution_user_and_preserve_overrides(
 
 
 @pytest.mark.asyncio
-async def test_command_waiting_for_a_connection_is_not_sent_or_timed() -> None:
-    # A command queued behind a full connection pool must not be counted as sent, and its timeout must not run
-    # while it waits: otherwise it expires as "outcome unknown" without ever reaching the exec daemon.
+async def test_command_waiting_for_a_connection_is_bounded_but_not_sent_or_timed() -> None:
+    # A command queued behind a full connection pool is bounded by its own budget, but expires unsent (capacity,
+    # never "outcome unknown") and leaves the command that holds the connection alone. Time spent waiting for the
+    # connection is not command time.
     import asyncio
 
     from flotilla.platform.base import ExecAttempt
@@ -842,9 +843,15 @@ async def test_command_waiting_for_a_connection_is_not_sent_or_timed() -> None:
         execd = Execd(Http(client, SystemClock(), slots=asyncio.Semaphore(1)), CURRENT)
         first = asyncio.create_task(execd.exec(_proc(("echo", "first"))))
         await asyncio.sleep(0.01)
+        short = ExecAttempt()
+        with pytest.raises(FlotillaError) as error:
+            await asyncio.wait_for(execd.exec(_proc(("echo", "short"), timeout_s=0.05), attempt=short), 1)
+        assert error.value.category is ErrorCategory.CAPACITY and "before sending" in str(error.value)
+        assert not short.sent and not first.done()
+
         attempt = ExecAttempt()
-        queued = asyncio.create_task(execd.exec(_proc(("echo", "second"), timeout_s=0.05), attempt=attempt))
-        await asyncio.sleep(0.3)  # well past the queued command's own timeout
+        queued = asyncio.create_task(execd.exec(_proc(("echo", "second"), timeout_s=0.3), attempt=attempt))
+        await asyncio.sleep(0.15)
         assert not queued.done() and not attempt.sent
         release.set()
         result = await asyncio.wait_for(queued, 1)

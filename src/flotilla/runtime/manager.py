@@ -19,7 +19,7 @@ from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper
 from flotilla.core.runtime import Monitor
 from flotilla.core.trial import Ready, Trial
-from flotilla.core.waiting import RateLimiter, retrieve
+from flotilla.core.waiting import Backoff, RateLimiter, retrieve
 from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import (
     Clock,
@@ -51,12 +51,27 @@ def invalid(message: str) -> FlotillaError:
     return FlotillaError(message, stage="prepare", category=ErrorCategory.INVALID, retryable=False)
 
 
+def released() -> FlotillaError:
+    return FlotillaError("environment released or expired", stage="run", category=ErrorCategory.LOST, retryable=True)
+
+
+def terminated(service: str) -> FlotillaError:
+    return FlotillaError(
+        "service has been terminated",
+        stage="run",
+        category=ErrorCategory.INVALID,
+        retryable=False,
+        service=service,
+    )
+
+
 @dataclass
 class Run:
     request: RunRequest
     plan: TrialPlan
     deadline: float
     reservation: int
+    reservation_returned: bool = False
     opening: asyncio.Task[EnvironmentInfo] | None = None
     ready: Ready | None = None
     monitor: Monitor | None = None
@@ -83,7 +98,9 @@ class Manager:
         self.deleter = Deleter(self.platform, self.clock, concurrency=cfg.limits.reap_concurrency)
         self.reaper = Reaper(self.platform, self.clock, self.anchor, self.deleter, cfg.reaper_settings())
         self.runs: dict[str, Run] = {}
+        self.active = 0
         self.reaping: dict[str, asyncio.Task[None]] = {}
+        self.retries: dict[str, asyncio.Task[None]] = {}
         self.failed_runs: dict[str, Run] = {}
         self.cleaned = 0
         self.reserved = 1  # anchor; each task reserves two instances per service for the startup retry
@@ -134,9 +151,6 @@ class Manager:
         await self.anchor.mkdir(f"launches/{self.launch_id}", stage="prepare")
         self.started = True
 
-    def _active(self) -> int:
-        return sum(not run.released for run in self.runs.values())
-
     def plan(self, request: RunRequest) -> TrialPlan:
         """Check the caller's plan against this deployment, and return it ready to run.
 
@@ -173,7 +187,7 @@ class Manager:
                             lambda: (
                                 self.closing
                                 or (
-                                    self._active() < limits.trial_concurrency
+                                    self.active < limits.trial_concurrency
                                     and self.reserved + reservation <= limits.instance_budget
                                 )
                             )
@@ -187,13 +201,14 @@ class Manager:
                         run = Run(request, plan, time.monotonic() + startup_s, reservation)
                         run.opening = asyncio.current_task()
                         self.runs[eid] = run
+                        self.active += 1
                         self.reserved += reservation
                         self.reaper.track(eid)
             except TimeoutError:
                 if eid in self.runs:
                     raise
                 raise AdmissionTimeout(
-                    f"no admission slot within {admission_s:g}s: active={self._active()}/{limits.trial_concurrency}, "
+                    f"no admission slot within {admission_s:g}s: active={self.active}/{limits.trial_concurrency}, "
                     f"reserved={self.reserved}+{reservation}/{limits.instance_budget}"
                 ) from None
             self.emit("admitted", eid, elapsed_s=time.monotonic() - queued)
@@ -245,9 +260,7 @@ class Manager:
     def get(self, eid: str) -> Run:
         run = self.runs.get(eid)
         if run is None or run.released:
-            raise FlotillaError(
-                "environment released or expired", stage="run", category=ErrorCategory.LOST, retryable=True
-            )
+            raise released()
         if run.recovering:
             raise FlotillaError(
                 "command cancellation is being confirmed",
@@ -256,7 +269,8 @@ class Manager:
                 retryable=False,
             )
         if time.monotonic() >= run.deadline:
-            raise TimeoutError("environment request deadline exceeded")
+            # The expiry timer is about to release the environment.
+            raise released()
         self.anchor.ensure_alive("run")
         if run.monitor and run.monitor.lost:
             raise run.monitor.lost
@@ -286,27 +300,31 @@ class Manager:
             tuple(sorted(self.cfg.security.accept_insecure)),
         )
 
-    async def operation[T](self, eid: str, service: str, action: Callable[[Run], Awaitable[T]]) -> T:
+    async def operation[T](
+        self,
+        eid: str,
+        service: str,
+        action: Callable[[Run], Awaitable[T]],
+        interrupted: Callable[[], FlotillaError] | None = None,
+    ) -> T:
+        """Run `action` as a tracked operation of `service`.
+
+        Release and terminate cancel the operation's own task; the caller then gets
+        `interrupted()` instead of the `CancelledError` that only its own cancellation raises.
+        """
         run = self.get(eid)
         if service not in run.plan.units:
             raise KeyError(service)
         if service in run.terminations:
-            raise FlotillaError(
-                "service has been terminated",
-                stage="run",
-                category=ErrorCategory.INVALID,
-                retryable=False,
-                service=service,
-            )
+            raise terminated(service)
 
         async def execute() -> T:
             began = time.monotonic()
             operation_id = uuid.uuid4().hex
             self.emit("operation_started", eid, service=service, attempt_id=operation_id)
             try:
-                async with asyncio.timeout(max(0, run.deadline - time.monotonic())):
-                    self.get(eid)
-                    return await action(run)
+                self.get(eid)
+                return await action(run)
             except FlotillaError as exc:
                 if exc.category is ErrorCategory.NOT_FOUND and run.monitor:
                     lost = await run.monitor.confirm(service)
@@ -327,6 +345,15 @@ class Manager:
         run.service_operations[task] = service
         try:
             return await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            if interrupted is not None:
+                raise interrupted() from None
+            if run.released:
+                raise released() from None
+            raise terminated(service) from None
         finally:
             run.operations.discard(task)
             run.service_operations.pop(task, None)
@@ -369,8 +396,8 @@ class Manager:
         await asyncio.shield(run.terminations[service])
 
     async def cancel_execution(self, eid: str, handle: InstanceHandle, attempt: ExecAttempt) -> None:
-        run = self.runs[eid]
-        if not attempt.sent or run.released:
+        run = self.runs.get(eid)
+        if run is None or not attempt.sent or run.released:
             return
         if run.ready and any(run.ready.handles[name].iid == handle.iid for name in run.terminations):
             # The owned termination task confirms deletion of the whole sandbox.
@@ -394,7 +421,12 @@ class Manager:
                     )
                     if not stopped:
                         await self.release(eid, preserve_operation=operation)
-                    elif run.monitor and (error := await run.monitor.check()):
+                    # Only a proven-lost unit invalidates the environment; unconfirmed health is left to `check()`.
+                    elif (
+                        run.monitor
+                        and (error := await run.monitor.check()) is not None
+                        and error.category is ErrorCategory.LOST
+                    ):
                         raise error
             except Exception:
                 await self.release(eid, preserve_operation=operation)
@@ -425,6 +457,7 @@ class Manager:
             return
         # No suspension before ownership transfer: cancellation cannot interrupt this transition.
         run.released = True
+        self.active -= 1
         current = asyncio.current_task()
         # Confirmation runs in its own task. Let its initiating operation report
         # the unknown outcome instead of cancelling it as collateral cleanup.
@@ -447,14 +480,21 @@ class Manager:
                 task.cancel()
             await asyncio.gather(*run.terminations.values(), return_exceptions=True)
         record = await self.reaper.wait(eid)
+        if not record.instances and not record.uncertain and not run.reservation_returned:
+            # Directories left behind hold no instance budget: the reservation goes back with the instances.
+            run.reservation_returned = True
+            self.reserved -= run.reservation
         if record.clean:
             self.reaper.completed.pop(eid)
             self.failed_runs.pop(eid, None)
             self.cleaned += 1
-            self.reserved -= run.reservation
         else:
             # The not-clean record stays in `reaper.completed` (see `reaper.unresolved`); only the run is ours.
             self.failed_runs[eid] = run
+            if not self.closing and eid not in self.retries:
+                task = asyncio.create_task(self._retry_release(eid, run))
+                self.retries[eid] = task
+                task.add_done_callback(retrieve)
         self.emit(
             "cleanup_finished",
             eid,
@@ -466,12 +506,33 @@ class Manager:
         async with self.changed:
             self.changed.notify_all()
 
+    def _start_retry(self, eid: str) -> asyncio.Task[None]:
+        """Retry an incomplete cleanup from its retained ownership record. Never suspends."""
+        self.reaper.retry(eid)
+        task = asyncio.create_task(self._finish_release(eid, self.failed_runs[eid]))
+        self.reaping[eid] = task
+        return task
+
+    async def _retry_release(self, eid: str, run: Run) -> None:
+        """Retry an incomplete cleanup with backoff until it is clean, the client closes, or another retry takes it."""
+        backoff = Backoff(1.0, cap=60.0)
+        try:
+            while True:
+                await self.clock.sleep(backoff.next())
+                if self.closing or self.failed_runs.get(eid) is not run:
+                    return
+                pending = self.reaping.get(eid)
+                if pending is None:
+                    pending = self._start_retry(eid)
+                await asyncio.shield(pending)
+        finally:
+            self.retries.pop(eid, None)
+
     async def wait_release(self, eid: str, timeout: float) -> CleanupReport:
         """Wait only for this environment; cancellation never cancels its reaper."""
         require_timeout(timeout)
         if eid in self.failed_runs and eid not in self.reaping and not self.closing:
-            self.reaper.retry(eid)
-            self.reaping[eid] = asyncio.create_task(self._finish_release(eid, self.failed_runs[eid]))
+            self._start_retry(eid)
         await self.release(eid)
         pending = self.reaping.get(eid)
         if pending is not None:
@@ -520,7 +581,12 @@ class Manager:
         return await asyncio.shield(self.closing_task)
 
     async def _close(self, timeout: float) -> CleanupReport:
+        # Background retries stop here; the retained cleanups below run once more inside the close deadline.
         self.closing = True
+        for task in tuple(self.retries.values()):
+            task.cancel()
+        if self.retries:
+            await asyncio.gather(*tuple(self.retries.values()), return_exceptions=True)
         async with self.changed:
             self.changed.notify_all()
         for eid in tuple(self.runs):
@@ -537,10 +603,9 @@ class Manager:
                 # A release may have failed while NFS handles were still open.
                 # Retry retained ownership once before retiring the anchor, within
                 # the same close deadline. Persistent failures remain in the report.
-                for eid, run in tuple(self.failed_runs.items()):
+                for eid in tuple(self.failed_runs):
                     if eid not in self.reaping:
-                        self.reaper.retry(eid)
-                        self.reaping[eid] = asyncio.create_task(self._finish_release(eid, run))
+                        self._start_retry(eid)
                 await self.drain(timeout)
                 if self.launch_directory_attempted:
                     clean = await self.reaper.close()
