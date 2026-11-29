@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from flotilla.core import hosts, network, volumes
+from flotilla.models.paths import relative_path
 from flotilla.models.plan import (
     Dependency,
     ExecContext,
@@ -585,3 +586,9 @@ def test_cve_shape_layers_network_and_hosts() -> None:
         for u in ("secrets_init", "target")
     }
     assert keys == {"secrets_init": ["launches/L1/t1/secret_file_data"], "target": ["launches/L1/t1/secret_file_data"]}
+
+
+@pytest.mark.parametrize("key", ["", "/tasks/a", "a//b", "a/../b", "a/./b", "a\\b", "a\nb", None])
+def test_relative_key_rejects_ambiguous_paths(key: str | None) -> None:
+    with pytest.raises(ValueError):
+        relative_path(key)  # type: ignore[arg-type]  # Exercise invalid runtime input.
