@@ -29,6 +29,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Correlated execd request timing logs, without command contents or credentials.
 - A single-service trial skips the internal-address lookup and the `/etc/hosts` write (no peer exists), so a backend with no internal address per sandbox runs it; declared `extra_hosts` are still written.
 - Compose `${VAR:+alt}` / `${VAR+alt}`, nested references in defaults, and Harbor's `CONTEXT_DIR`.
+- `Deployment.close()` and `async with Deployment(...)`: a deployment releases the image-config reader it asked its backend for. `ImageConfigSource` gains `close()`, which a backend's own reader implements too.
 
 ### Changed
 
@@ -73,6 +74,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Breaking:** the CLI is `inspect`, `probe` and `gc`; the other subcommands are gone.
 - **Breaking:** `[datasets]` and dataset admission: a run names task directories itself, so the table, `TaskSource`, `Dataset`, the `flotilla.dataset` module and `Deployment.datasets()` are gone; `flotilla inspect` and the `sources_of` helper take task directories or roots as explicit arguments.
 - **Breaking:** the `volume_file` capability: a single-file bind is uploaded by the client, so no platform file mount is involved and no deployment needs to declare one.
+- **Breaking:** `Deployment.client_overhead()`. `Deployment.dataset_peak()` is a local calculation that builds no client; the per-client anchor overhead is `flotilla.runtime.client.client_reservation(config)`, which `Flotilla.client_reservation()` returns.
 - Unreachable symbols: the `Backend.profile` / `FlotillaConfig.filesystem_profile` chain, `compile_host_volumes`, `compile_pvc_volumes`, `derive_dockerfile`, `share.release.release_json`.
 
 ### Fixed
@@ -96,6 +98,12 @@ All notable changes to this project are documented here. The format follows [Kee
 - `[opensandbox.extensions] runtimeClassName` names the runtime every non-privileged instance gets; the platform contract refuses `tmpfsMounts` under the kata and sysbox runtimes, so a deployment on one of them turns `native_tmpfs` off and Compose `tmpfs` is refused at admission instead of failing create on the platform.
 - Network policy replacement sends the sandbox's execd access token (upstream returned 401).
 - Command output from execd 1.1.1+ no longer doubles line terminators.
+- A whole CPU count reaches the platform as a plain decimal (`10`, not `1E+1`), for declared resources and run overrides alike.
+- A 429 carrying `QUOTA_EXCEEDED` is a quota refusal, not a rate limit: it is not retried and surfaces as `capacity`, a known no-effect outcome.
+- A background process start uses the workload connection pool, so a long-lived process stream holds no keep-alive maintenance connection.
+- `Flotilla.close()` closes the client's image-config reader, whether or not the client started; `flotilla inspect` closes the one it created.
+- Sandbox listing requests `pageSize=100`, the maximum the platform manual documents.
+- A registry that refuses the token its realm issued is reported as a refused credential (`refused the credentials offered for <host>`), not as an HTTP 401 status.
 
 ## [0.1.1] - 2026-10-20
 
