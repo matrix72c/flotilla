@@ -14,7 +14,7 @@ from flotilla.core.errors import at_stage
 from flotilla.core.reaper import Reaper
 from flotilla.core.transfer import pack_dir
 from flotilla.core.waiting import Expired, run_all, wait_running, within
-from flotilla.models.plan import TrialPlan
+from flotilla.models.plan import TrialPlan, TrialVolume
 from flotilla.platform.base import (
     RUNTIME_MOUNT,
     Clock,
@@ -170,14 +170,7 @@ class Trial:
         base = volumes.trial_key(self._anchor.launch_id, self._trial_id)
         self._reaper.add_dir(self._trial_id, base)
         await self._anchor.mkdir(base, stage="prepare")
-        for vol in self._plan.volumes:
-            key = f"{base}/{vol.key}"
-            if vol.copy_from is not None:
-                await self._seed_volume(key, vol.copy_from)
-                continue
-            await self._anchor.mkdir(key, stage="prepare")
-            if vol.owner is not None:
-                await self._anchor.chown(key, *vol.owner, stage="prepare")
+        await run_all(self._prepare_volume(f"{base}/{vol.key}", vol) for vol in self._plan.volumes)
         # Privileged-runtime root cannot write anchor-owned content; open what such units mount writable.
         writable = {
             f"{base}/{m.key}"
@@ -186,8 +179,15 @@ class Trial:
             for m in u.mounts
             if not m.read_only
         }
-        for key in sorted(writable):
-            await self._anchor.open_permissions(key, stage="prepare")
+        await run_all(self._anchor.open_permissions(key, stage="prepare") for key in sorted(writable))
+
+    async def _prepare_volume(self, key: str, vol: TrialVolume) -> None:
+        if vol.copy_from is not None:
+            await self._seed_volume(key, vol.copy_from)
+            return
+        await self._anchor.mkdir(key, stage="prepare")
+        if vol.owner is not None:
+            await self._anchor.chown(key, *vol.owner, stage="prepare")
 
     async def _seed_volume(self, key: str, source: str) -> None:
         """Populate a shared volume from the task directory: pack locally, land one archive

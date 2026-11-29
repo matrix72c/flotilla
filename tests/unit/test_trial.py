@@ -3,7 +3,8 @@ deadlines and error attribution."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -28,9 +29,11 @@ from flotilla.models.plan import (
 )
 from flotilla.platform.base import (
     ErrorCategory,
+    ExecAttempt,
     ExecResult,
     ExternalPolicy,
     FlotillaError,
+    InstanceHandle,
     InstanceSpec,
     InstanceState,
     InstanceStatus,
@@ -118,6 +121,38 @@ def _new_trial(
 def _seed_hosts(platform: FakePlatform) -> None:
     """The /etc/hosts the platform presets on every new instance."""
     platform.initial_files["/etc/hosts"] = SYSTEM_HOSTS
+
+
+def _tape_anchor_execs(
+    platform: FakePlatform,
+    clock: ManualClock,
+    anchor: Anchor,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    before: Callable[[tuple[str, ...]], Awaitable[None]] | None = None,
+) -> list[tuple[float, tuple[str, ...]]]:
+    """Record (virtual time, argv) of every command the anchor is issued, in issue order; `before` runs first."""
+    issued: list[tuple[float, tuple[str, ...]]] = []
+    original = platform.exec
+
+    async def exec_(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
+        if handle.iid == anchor.iid:
+            if before is not None:
+                await before(proc.argv)
+            issued.append((clock.monotonic(), proc.argv))
+        return await original(handle, proc, attempt=attempt)
+
+    monkeypatch.setattr(platform, "exec", exec_)
+    return issued
+
+
+def _volume_steps(issued: list[tuple[float, tuple[str, ...]]], key: str) -> list[tuple[float, str]]:
+    """The anchor commands aimed at volume `key`, as (issue time, command)."""
+    return [
+        (at, next(arg for arg in argv if arg in {"mkdir", "chown", "tar", "rm"}))
+        for at, argv in issued
+        if f"/t1/{key}" in argv[-1]
+    ]
 
 
 # ───────────────────────────── Happy path ─────────────────────────────
@@ -424,6 +459,83 @@ async def test_prepare_failure_creates_no_units(
     assert exc.value.stage == "prepare"
     assert platform.calls["create"] == creates
     # A half-built trial directory is registered and deleted on release.
+    reaper.release("t1")
+    await clock.run(reaper.close())
+    assert not any(d.startswith("launches/L1/t1") for d in tree.dirs)
+
+
+@pytest.mark.asyncio
+async def test_prepare_prepares_volumes_concurrently(
+    platform: FakePlatform,
+    clock: ManualClock,
+    anchor: Anchor,
+    reaper: Reaper,
+    shell: Shell,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Volumes no longer queue behind one another; each volume's own mkdir still precedes its chown."""
+    _seed_hosts(platform)
+    plan = replace(
+        _three(),
+        volumes=(
+            TrialVolume("static", owner=(1234, 2345)),
+            TrialVolume("data", owner=(999, 999)),
+            TrialVolume("shared"),
+        ),
+    )
+    # Every anchor command costs 5s: one after another 1 + 2 + 2 + 1 commands, side by side 1 + 2.
+    platform.set_latency("exec", 5.0)
+    issued = _tape_anchor_execs(platform, clock, anchor, monkeypatch)
+    ready = await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
+    assert ready.timings["prepare"] == pytest.approx(15.0)
+    began = issued[0][0]  # the base directory, which every volume is created under
+    static, data, shared = (_volume_steps(issued, key) for key in ("static", "data", "shared"))
+    assert static == [(began + 5.0, "mkdir"), (began + 10.0, "chown")]
+    assert data == [(began + 5.0, "mkdir"), (began + 10.0, "chown")]
+    assert shared == [(began + 5.0, "mkdir")]
+    assert max(static[0][0], data[0][0], shared[0][0]) < min(static[1][0], data[1][0])
+    reaper.release("t1")
+    await clock.run(reaper.close())
+
+
+@pytest.mark.asyncio
+async def test_prepare_failure_cancels_sibling_volumes_and_still_removes_staging(
+    platform: FakePlatform,
+    clock: ManualClock,
+    anchor: Anchor,
+    reaper: Reaper,
+    shell: Shell,
+    tree: SharedTree,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing volume takes the others down; a seed cancelled while extracting still removes its archive."""
+    _seed_hosts(platform)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f").write_text("x")
+    plan = replace(
+        _three(), task_dir=tmp_path, volumes=(TrialVolume("a", copy_from="a"), TrialVolume("b", owner=(1, 1)))
+    )
+    platform.set_latency("exec", 5.0)
+    extracting = asyncio.Event()
+
+    async def fail_b_once_a_extracts(argv: tuple[str, ...]) -> None:
+        if "tar" in argv:
+            extracting.set()
+        elif argv[0] == "chown" and argv[-1].endswith("/b"):
+            await extracting.wait()
+            raise FlotillaError("503", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+
+    issued = _tape_anchor_execs(platform, clock, anchor, monkeypatch, before=fail_b_once_a_extracts)
+    creates = platform.calls["create"]
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
+    assert exc.value.stage == "prepare"
+    assert platform.calls["create"] == creates
+    steps = _volume_steps(issued, "a")
+    assert [step for _, step in steps] == ["mkdir", "tar", "rm"]
+    assert steps[2][0] - steps[1][0] == pytest.approx(0.0)  # the 5s extraction was cut short, not run to its end
+    assert "launches/L1/t1/a/_source.tar" not in tree.files  # the archive is gone although its extraction was cut short
     reaper.release("t1")
     await clock.run(reaper.close())
     assert not any(d.startswith("launches/L1/t1") for d in tree.dirs)

@@ -58,6 +58,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `flotilla probe` and `gc` build their platform through the runtime's factory, so `opensandbox.privileged_extensions` applies to them too.
 - **Breaking:** tmpfs requires native support; the empty-directory approximation is gone.
 - The trial's `upload` stage uploads to every unit at the same time instead of unit after unit; within a unit the plan's order still holds.
+- The trial's `prepare` stage creates and seeds its volumes side by side, and opens the writable mounts of privileged-runtime units together; the trial directory is still created first and registered with the reaper before anything else.
 
 ### Removed
 
