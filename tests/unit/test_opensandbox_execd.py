@@ -12,9 +12,11 @@ from __future__ import annotations
 import base64
 import json
 import os
+import secrets
 import shlex
 import subprocess
 import sys
+import threading
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
@@ -193,6 +195,26 @@ def test_multipart_upload_fixed_length_two_parts() -> None:
     assert body.endswith(b"--\r\n")  # closing delimiter
 
 
+def test_multipart_upload_keeps_a_boundary_that_occurs_in_the_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The payload is opaque bytes that may be hundreds of MiB; only the structured part is checked for the delimiter.
+    in_payload, other = "ab" * 24, "cd" * 24
+    boundaries = iter([in_payload, other])
+    monkeypatch.setattr(secrets, "token_hex", lambda _nbytes: next(boundaries))
+    data = f"--{in_payload}\r\n".encode() * 3
+    content_type, body = multipart_upload("/srv/blob", data, 0o600)
+    assert content_type == f"multipart/form-data; boundary={in_payload}"
+    assert body.endswith(data + b"\r\n--" + in_payload.encode() + b"--\r\n")  # verbatim, then the closing delimiter
+
+
+def test_multipart_upload_regenerates_a_boundary_that_occurs_in_the_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    colliding, fresh = "ab" * 24, "cd" * 24
+    boundaries = iter([colliding, fresh])
+    monkeypatch.setattr(secrets, "token_hex", lambda _nbytes: next(boundaries))
+    content_type, body = multipart_upload(f"/srv/{colliding}", b"x", 0o600)
+    assert content_type == f"multipart/form-data; boundary={fresh}"
+    assert body.count(fresh.encode()) == 3  # opening line, part separator, closing line: none stray
+
+
 # ───────────────────────────── exec (SSE stream + no retry) ─────────────────────────────
 
 
@@ -355,6 +377,36 @@ async def test_write_file_fixed_length_multipart_to_identity_route(clock: Manual
     assert captured["clen"] == str(len(captured["body"]))  # type: ignore[arg-type]
     assert data in captured["body"]  # type: ignore[operator]
     assert b'{"path": "/srv/f.txt", "mode": 644}' in captured["body"]  # type: ignore[operator]
+
+
+@pytest.mark.asyncio
+async def test_write_file_builds_the_body_in_a_thread_and_sends_the_payload_verbatim(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, object] = {}
+    builders: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["ctype"] = request.headers["Content-Type"]
+        captured["body"] = bytes(request.content)
+        return httpx.Response(200)
+
+    original = multipart_upload
+
+    def build(path: str, data: bytes, mode: int) -> tuple[str, bytes]:
+        builders.append(threading.get_ident())
+        return original(path, data, mode)
+
+    boundary, other = "ab" * 24, "cd" * 24
+    boundaries = iter([boundary, other])
+    monkeypatch.setattr(secrets, "token_hex", lambda _nbytes: next(boundaries))
+    monkeypatch.setattr("flotilla.platform.opensandbox.execd.multipart_upload", build)
+    data = f"--{boundary}\r\n".encode() * 3
+    await clock.run(_execd(handler, clock).write_file("/srv/blob", data, mode=0o600, uid=1000, gid=1000))
+    assert builders and builders[0] != threading.main_thread().ident  # the event loop thread never builds the body
+    assert captured["ctype"] == f"multipart/form-data; boundary={boundary}"
+    body = captured["body"]
+    assert isinstance(body, bytes) and body.endswith(data + b"\r\n--" + boundary.encode() + b"--\r\n")
 
 
 @pytest.mark.asyncio
