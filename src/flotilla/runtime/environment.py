@@ -58,10 +58,10 @@ class Environment:
 
     async def release(self, timeout: float | None = None) -> CleanupReport:
         """Release and confirm this environment, retaining cleanup ownership on cancellation."""
-        budget = self._client.config.timeouts.close if timeout is None else timeout
-        require_timeout(budget)
+        if timeout is not None:
+            require_timeout(timeout)
         if self._cleanup_report is None:
-            self._cleanup_report = await self._client._release_environment(self.id, budget)
+            self._cleanup_report = await self._client._release_environment(self.id, timeout)
         return self._cleanup_report
 
 
@@ -72,8 +72,14 @@ class Service:
 
     async def terminate(self, timeout: float | None = None) -> None:
         """Delete this service's sandbox; collect required files before calling."""
-        budget = self._env._client.config.timeouts.close if timeout is None else timeout
-        await self._env._client._call(lambda manager: manager.terminate(self._env.id, self.name, budget))
+        if timeout is not None:
+            require_timeout(timeout)
+        # The default is read on the worker's loop: `client.config` is a deep copy of the whole spec.
+        await self._env._client._call(
+            lambda manager: manager.terminate(
+                self._env.id, self.name, manager.cfg.timeouts.close if timeout is None else timeout
+            )
+        )
 
     async def exec(
         self,

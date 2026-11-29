@@ -233,15 +233,16 @@ class Flotilla:
             manager = self._manager
             return self._worker.submit(lambda: manager.release(eid))
 
-    async def _release_environment(self, eid: str, timeout: float) -> CleanupReport:
-        require_timeout(timeout)
+    async def _release_environment(self, eid: str, timeout: float | None) -> CleanupReport:
         with self._lock:
             closing = self._closed
             if not closing:
                 if self._worker is None or self._manager is None:
                     raise RuntimeError("Flotilla must be started")
                 manager = self._manager
-                future = self._worker.submit(lambda: manager.wait_release(eid, timeout))
+                future = self._worker.submit(
+                    lambda: manager.wait_release(eid, manager.cfg.timeouts.close if timeout is None else timeout)
+                )
         if closing:
             report = await self.close(timeout)
             scoped = CleanupReport(
