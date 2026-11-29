@@ -109,7 +109,10 @@ def _inspect(args: argparse.Namespace) -> int:
     cfg = PlatformConfig.from_toml(args.config)
     sources = sources_of(args.tasks)
     configs = cfg.image_configs()
-    reports = [inspect_source(cfg, source, configs) for source in sources]
+    try:
+        reports = [inspect_source(cfg, source, configs) for source in sources]
+    finally:
+        configs.close()
     failed = [report for report in reports if not report.planned]
     document: dict[str, Any] = {
         "tasks": [report.to_json() for report in reports],

@@ -268,6 +268,9 @@ class Flotilla:
     async def close(self, timeout: float | None = None) -> CleanupReport:
         timeout = self._deployment.timeouts.close if timeout is None else timeout
         require_timeout(timeout)
+        # Ahead of every early return: the reader is released whether or not this client ever started, and a
+        # second close finds it already closed.
+        self.image_configs.close()
         with self._lock:
             if self.cleanup_report is not None:
                 return self.cleanup_report

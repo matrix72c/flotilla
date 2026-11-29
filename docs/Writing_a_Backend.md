@@ -132,7 +132,7 @@ class MyCloudBackend:
 | `build` | Return a new `Platform`. The caller owns it and calls `aclose()`. Await `command_gate` (when given) before each user command request; it is the client's `limits.exec_rate` limiter |
 | `check` | Cross-field checks between your table and the rest of the config, run at load time. Return messages; Flotilla raises them together |
 | `capabilities` | Adjust the report's capabilities for what this configuration enforces or cannot provide; return them unchanged when nothing applies. OpenSandbox uses it to turn off read-only rootfs and tmpfs unless an extension protocol is selected |
-| `image_configs` | Return where compose reads each image's `Entrypoint`, `Cmd`, `WorkingDir` and `User` from: the built-in backend returns `flotilla.registry.ImageConfigs`, configured by `[registry]`; a backend with its own image store returns its own reader. Called once per planning client, runtime client and CLI command |
+| `image_configs` | Return where compose reads each image's `Entrypoint`, `Cmd`, `WorkingDir` and `User` from: the built-in backend returns `flotilla.registry.ImageConfigs`, configured by `[registry]`; a backend with its own image store returns its own reader. Called once per planning client, runtime client and CLI command, each of which calls the reader's `close()` when done; a reader of your own implements `close()` too |
 
 `build` is called once per runtime client and once per CLI command (`probe`, `gc`, `share`). The same factory serves all of them, so a setting cannot apply to the runtime and silently not apply to the probe.
 

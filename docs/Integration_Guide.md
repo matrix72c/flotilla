@@ -78,6 +78,7 @@ report = await deployment.validate(sources, sandboxes=True, options=lambda role,
 ```
 
 `credentials` binds only the credential environment variables, nothing else in the file.
+Planning reads image configs through one reader, held for as long as the deployment lives: `deployment.close()` releases it, and `async with Deployment(...) as deployment:` does so on exit.
 `runtime_options` mounts each layer read-only into the plan's agent service and rejects a layer set whose storage root has moved. `validate` records each task's failure instead of raising, never opens a separate verifier role and closes its client cleanly.
 
 ## One client per process

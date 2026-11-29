@@ -60,6 +60,10 @@ class ImageConfigSource(Protocol):
 
     def resolve(self, image: str) -> tuple[str, Mapping[str, Any]]: ...
 
+    def close(self) -> None:
+        """Release what the reader holds; whoever asked the backend for it calls this, and may call it again."""
+        ...
+
 
 @dataclass(frozen=True)
 class AgentOverlay:

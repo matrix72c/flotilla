@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from pathlib import Path
+from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
 from flotilla.config import PlatformConfig, platform_key
@@ -143,6 +144,11 @@ class Deployment:
         if self._image_configs is None:
             self._image_configs = self._config.image_configs()
         return self._image_configs
+
+    def close(self) -> None:
+        """Release the image-config reader this deployment asked its backend for. Safe to call again."""
+        if self._image_configs is not None:
+            self._image_configs.close()
 
     def plan_environment(self, task: HarborTask, task_dir: Path, options: OpenOptions | None = None) -> TrialPlan:
         """Resolve a task directory already read into the trial `open` would create, creating nothing.
@@ -322,6 +328,14 @@ class Deployment:
             if not report.clean:
                 raise CleanupError(report)
         return results
+
+    async def __aenter__(self) -> Deployment:
+        return self
+
+    async def __aexit__(
+        self, typ: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self.close()
 
 
 # Explicit credential-file loading for CPU tools; never execute shell code.

@@ -77,14 +77,7 @@ def write_deployment(base: Path, *, runtime: bool = False) -> Path:
 @pytest.fixture(autouse=True)
 def offline_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """Planning reads each image's config; these tests are about the deployment, not the registry."""
-    original = Flotilla.__init__
-
-    def patched(self: Flotilla, *args: Any, **kwargs: Any) -> None:
-        original(self, *args, **kwargs)
-        self.image_configs = FakeConfigs()
-
-    monkeypatch.setattr(Flotilla, "__init__", patched)
-    monkeypatch.setattr(Deployment, "image_configs", property(lambda self: FakeConfigs()))
+    monkeypatch.setattr(PlatformConfig, "image_configs", lambda self: FakeConfigs())
 
 
 @pytest.fixture
@@ -148,6 +141,28 @@ def test_plan_reads_the_named_task_directory(published: tuple[Path, Path]) -> No
     assert plan.agent == "main"
     with pytest.raises(ValueError, match="task"):
         deployment.plan(published[1] / "ds" / "absent")
+
+
+@pytest.mark.asyncio
+async def test_a_deployment_context_releases_its_image_configs_on_exit(
+    published: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader a deployment plans with is its own for as long as it lives; leaving the context releases it."""
+
+    class Tracked(FakeConfigs):
+        closed = 0
+
+        def close(self) -> None:
+            self.closed += 1
+
+    reader = Tracked()
+    monkeypatch.setattr(PlatformConfig, "image_configs", lambda self: reader)
+    async with Deployment.from_toml(published[0]) as deployment:
+        deployment.plan(published[1] / "ds" / "task-a")
+        assert reader.reads
+    assert reader.closed == 1
+    deployment.close()  # closing again is harmless
+    Deployment.from_toml(published[0]).close()  # so is closing one that never planned
 
 
 @pytest.mark.parametrize("value,expected", [("512Mi", 0.5), ("1.5Gi", 1.5), ("2g", 2), ("1073741824", 1)])

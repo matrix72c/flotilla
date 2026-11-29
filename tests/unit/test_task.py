@@ -12,7 +12,8 @@ from flotilla.cli import main
 from flotilla.compose.task import TaskError, find_tasks, load_task
 from flotilla.config import PlatformConfig
 from flotilla.inspect import scan
-from flotilla.testing.config import toml_file
+from flotilla.registry import ImageConfigs
+from flotilla.testing.config import config_data, toml_file
 from flotilla.testing.planning import _caps
 
 COMPOSE = """
@@ -200,3 +201,23 @@ def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
     # Only the failures are named, each with why; the rest is one count.
     assert "broken" in summary and "unknown-network" in summary and "solo" not in summary
     assert "3 of 5 tasks would open" in summary
+
+
+def test_inspect_closes_the_image_configs_it_asked_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`inspect` creates nothing and leaves nothing open: the reader it asked the backend for is closed afterwards."""
+    tasks = tmp_path / "tasks"
+    _task(tasks, "solo")
+    deployment = toml_file(PlatformConfig.from_mapping(config_data()), tmp_path / "platform.toml")
+    closed: list[str] = []
+
+    class Counting(ImageConfigs):
+        def close(self) -> None:
+            closed.append("closed")
+            super().close()
+
+    monkeypatch.setattr(PlatformConfig, "image_configs", lambda self: Counting())
+    monkeypatch.setattr(
+        "flotilla.registry.ImageConfigs.resolve", lambda self, image: ("r.io/ns/app@sha256:" + "a" * 64, {})
+    )
+    assert main(["inspect", str(tasks), "--config", str(deployment)]) == 0
+    assert closed == ["closed"]
