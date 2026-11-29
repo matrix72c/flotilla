@@ -314,12 +314,26 @@ class OpenSandboxPlatform:
         else:
             # Already read and cached in the address stage; usually no request here.
             targets = {name: await self.internal_address(handle) for name, handle in members.items()}
+        policies: list[tuple[str, dict[str, Any], str]] = []
         for name, handle in members.items():
             peers = _peers_of(name, topology, targets)
             unit = await self._unit_of(handle.iid, stage="wire")
-            policy = compile_policy(unit.external, peers, self._settings)
             # Upstream's Docker runtime serves this route through execd's proxy, which requires the execd token.
-            await self._lifecycle.put_policy(handle.iid, policy, stage="wire", headers={EXECD_TOKEN_HEADER: unit.token})
+            policies.append((handle.iid, compile_policy(unit.external, peers, self._settings), unit.token))
+        # One idempotent round trip for the whole fleet instead of one per member.
+        puts = [
+            asyncio.ensure_future(
+                self._lifecycle.put_policy(iid, policy, stage="wire", headers={EXECD_TOKEN_HEADER: token})
+            )
+            for iid, policy, token in policies
+        ]
+        try:
+            await asyncio.gather(*puts)
+        finally:
+            # A failed or cancelled link takes its remaining requests down with it; none outlives the call.
+            for put in puts:
+                put.cancel()
+            await asyncio.gather(*puts, return_exceptions=True)
 
     async def aclose(self) -> None:
         """Close the shared HTTP clients (called by whoever built the platform when done)."""

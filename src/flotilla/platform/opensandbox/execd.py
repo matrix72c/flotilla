@@ -205,7 +205,9 @@ def multipart_upload(path: str, data: bytes, mode: int) -> tuple[str, bytes]:
     meta = json.dumps({"path": path, "mode": _octal_mode(mode)}).encode()
     dash, crlf = b"--", b"\r\n"
     boundary = secrets.token_hex(24).encode()
-    while boundary in data or boundary in meta:
+    # Only the structured part must not contain the delimiter; scanning an opaque payload of hundreds of MiB is
+    # the whole cost of an upload.
+    while boundary in meta:
         boundary = secrets.token_hex(24).encode()
     body = b"".join(
         [
@@ -375,7 +377,7 @@ class Execd:
         root without checking the target's directory write permission; if upload succeeds but `chown` fails, the
         file exists owned by root and this is reported as `invalid`.
         """
-        content_type, body = multipart_upload(path, data, mode)
+        content_type, body = await asyncio.to_thread(multipart_upload, path, data, mode)
         if self.settings.protocol == "legacy":
             # Legacy upload expands `$VAR` in paths via execd's env (`pathutil.ExpandPath`); chown takes it literally.
             if not posixpath.isabs(path) or "$" in path:

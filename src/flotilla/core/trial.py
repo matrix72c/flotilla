@@ -14,7 +14,7 @@ from flotilla.core.errors import at_stage
 from flotilla.core.reaper import Reaper
 from flotilla.core.transfer import pack_dir
 from flotilla.core.waiting import Expired, run_all, wait_running, within
-from flotilla.models.plan import TrialPlan
+from flotilla.models.plan import TrialPlan, TrialVolume
 from flotilla.platform.base import (
     RUNTIME_MOUNT,
     Clock,
@@ -170,14 +170,7 @@ class Trial:
         base = volumes.trial_key(self._anchor.launch_id, self._trial_id)
         self._reaper.add_dir(self._trial_id, base)
         await self._anchor.mkdir(base, stage="prepare")
-        for vol in self._plan.volumes:
-            key = f"{base}/{vol.key}"
-            if vol.copy_from is not None:
-                await self._seed_volume(key, vol.copy_from)
-                continue
-            await self._anchor.mkdir(key, stage="prepare")
-            if vol.owner is not None:
-                await self._anchor.chown(key, *vol.owner, stage="prepare")
+        await run_all(self._prepare_volume(f"{base}/{vol.key}", vol) for vol in self._plan.volumes)
         # Privileged-runtime root cannot write anchor-owned content; open what such units mount writable.
         writable = {
             f"{base}/{m.key}"
@@ -186,8 +179,15 @@ class Trial:
             for m in u.mounts
             if not m.read_only
         }
-        for key in sorted(writable):
-            await self._anchor.open_permissions(key, stage="prepare")
+        await run_all(self._anchor.open_permissions(key, stage="prepare") for key in sorted(writable))
+
+    async def _prepare_volume(self, key: str, vol: TrialVolume) -> None:
+        if vol.copy_from is not None:
+            await self._seed_volume(key, vol.copy_from)
+            return
+        await self._anchor.mkdir(key, stage="prepare")
+        if vol.owner is not None:
+            await self._anchor.chown(key, *vol.owner, stage="prepare")
 
     async def _seed_volume(self, key: str, source: str) -> None:
         """Populate a shared volume from the task directory: pack locally, land one archive
@@ -213,27 +213,26 @@ class Trial:
             await self._anchor.remove(staging, stage="prepare")
 
     async def _upload(self) -> None:
-        """Copy each unit's uploads into its sandbox, as that unit's own identity.
+        """Copy each unit's uploads into its sandbox, as that unit's own identity, all units at once."""
+        await run_all(self._upload_unit(unit) for unit in sorted(self._plan.units))
 
-        Within a unit the plan's order holds: an outer target is uploaded before a nested one.
-        """
-        s = self._settings
-        for unit in sorted(self._plan.units):
-            spec = self._plan.units[unit]
-            if not spec.uploads:
-                continue
-            handle = self._handles[unit]
-            for upload in spec.uploads:
-                source = None if upload.source is None else self._plan.task_dir / upload.source
-                await transfer.upload_to_unit(
-                    self._platform,
-                    handle,
-                    source,
-                    upload.target,
-                    context=spec.context,
-                    readonly_rootfs=spec.readonly_rootfs,
-                    scratch_dir=s.scratch_dir,
-                )
+    async def _upload_unit(self, unit: str) -> None:
+        spec = self._plan.units[unit]
+        if not spec.uploads:
+            return
+        handle = self._handles[unit]
+        # Within a unit the plan's order holds: an outer target is uploaded before a nested one.
+        for upload in spec.uploads:
+            source = None if upload.source is None else self._plan.task_dir / upload.source
+            await transfer.upload_to_unit(
+                self._platform,
+                handle,
+                source,
+                upload.target,
+                context=spec.context,
+                readonly_rootfs=spec.readonly_rootfs,
+                scratch_dir=self._settings.scratch_dir,
+            )
 
     async def _create_all(self) -> None:
         await run_all(self._create_unit(u) for u in sorted(self._plan.units))

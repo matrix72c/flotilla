@@ -8,6 +8,8 @@ and cleanup are exercised on the paths the real caller takes.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,7 @@ from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.integrations import harbor as harbor_integration
 from flotilla.integrations.harbor import FlotillaTaskEnvironment, shutdown
+from flotilla.models.plan import TrialPlan
 from flotilla.testing.config import toml_file
 from flotilla.testing.planning import FakeConfigs
 from flotilla.testing.platform import FakePlatform, SharedTree
@@ -265,6 +268,37 @@ async def test_agent_instance_plans_the_first_environment(
     assert harness.files[(agent_iid, "/entry.sh")] == b"#!/bin/sh\nexec /input/test.sh\n"
     await agent.stop()
     await shutdown()
+
+
+@pytest.mark.asyncio
+async def test_task_planning_runs_in_a_thread_off_the_event_loop(
+    tmp_path: Path,
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Planning reads the registry with synchronous HTTP; the loop other trials run on must stay free."""
+    target, source, harness = world(tmp_path, deployment, monkeypatch, "tb9")
+    release = threading.Event()
+    planner_threads: list[int] = []
+    original = harbor_integration._role_environment
+
+    def blocking(fleet: Flotilla, task_root: Path, *, verifier: bool) -> TrialPlan:
+        planner_threads.append(threading.get_ident())
+        assert release.wait(5), "the loop was blocked in planning"
+        return original(fleet, task_root, verifier=verifier)
+
+    monkeypatch.setattr(harbor_integration, "_role_environment", blocking)
+    agent = environment(target, source, tmp_path / "trial", "tb9__env")
+    starting = asyncio.ensure_future(agent.start())
+    while not planner_threads:  # the planner is blocked in its thread while this loop keeps running
+        await asyncio.sleep(0.001)
+    release.set()
+    await starting
+    assert planner_threads[0] != threading.main_thread().ident
+    assert len(units(harness.platform)) == 1
+    await agent.stop()
+    await shutdown()
+    assert harness.platform.instances() == []
 
 
 @pytest.mark.asyncio

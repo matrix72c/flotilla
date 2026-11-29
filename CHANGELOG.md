@@ -57,6 +57,11 @@ All notable changes to this project are documented here. The format follows [Kee
 - The share check at client start reads only `RELEASE.json` and confirms `bin/busybox`.
 - `flotilla probe` and `gc` build their platform through the runtime's factory, so `opensandbox.privileged_extensions` applies to them too.
 - **Breaking:** tmpfs requires native support; the empty-directory approximation is gone.
+- The trial's `upload` stage uploads to every unit at the same time instead of unit after unit; within a unit the plan's order still holds.
+- The trial's `prepare` stage creates and seeds its volumes side by side, and opens the writable mounts of privileged-runtime units together; the trial directory is still created first and registered with the reaper before anything else.
+- `OpenSandboxPlatform.link` sends every member's network policy in one round trip; a failed or cancelled link takes the remaining requests down with it before the error surfaces.
+- `FlotillaTaskEnvironment.start` and `Deployment.validate` plan their tasks in a worker thread, so reading the registry no longer blocks the event loop other trials run on.
+- `Execd.write_file` builds the multipart body in a worker thread and no longer scans the uploaded payload for the boundary; only the metadata part may not contain it.
 
 ### Removed
 
