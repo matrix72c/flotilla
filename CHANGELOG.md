@@ -14,7 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `docs/SDK.md`: the import surface of `flotilla`, `flotilla.integrations.harbor` and `flotilla.testing`, stability commitments, and the error classification; a unit test checks each table against `__all__`. `CommandBusy` is exported at the top level.
 - `[platform]`: `list_visibility_s`, `max_ttl_s`, `max_label_value_len`, `link_max_members`, `implicit_egress` and `cluster_dns`, declared per deployment. `reaper.grace + platform.list_visibility_s < reaper.gc_window` and `reaper.anchor_ttl <= platform.max_ttl_s` are checked at load.
 - `flotilla.compose.plan_task.plan_task` and `PlatformConfig.plan_for(task, task_dir, configs)`, the single way a task directory becomes a `TrialPlan`; `Deployment.plan(task_dir)` and `Deployment.plan_environment(task, task_dir, options)` for consumers. The plan carries the task directory, where uploads and volume sources are read.
-- `Flotilla.with_options` / `with_resources` apply one run's overrides to a plan resolved without them.
+- `flotilla.runtime.client.with_options` applies one run's `OpenOptions` (`resources`, `external_mounts`) to a plan resolved without them.
 - `flotilla.registry.ImageConfigs` reads image configs from a registry over HTTP, by digest, with in-memory and optional on-disk caching. The token realm comes from the registry's `WWW-Authenticate` challenge.
 - `flotilla.inspect` (`inspect_source`, `sources_of`) and `flotilla inspect`: check task directories without creating anything; nonzero exit if any task would not open.
 - `Deployment.management_anchor()`: a temporary Anchor for shared-storage work outside a run.
