@@ -78,6 +78,7 @@ async def test_get_parses_state(clock: ManualClock) -> None:
         "status": {"state": "Running", "reason": "Started", "message": "ok"},
         "expiresAt": "2026-01-01T00:00:00Z",
         "metadata": {"flotilla/unit": "db"},
+        "podIP": "10.0.1.9",
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -90,6 +91,13 @@ async def test_get_parses_state(clock: ManualClock) -> None:
     assert state.reason == "Running: Started" and state.message is None
     assert state.labels == {"flotilla/unit": "db"}
     assert state.expires_at == datetime(2026, 1, 1, tzinfo=UTC)
+    assert state.internal_address == "10.0.1.9"
+
+
+@pytest.mark.parametrize("pod_ip", [None, "", "  ", 7])
+def test_internal_address_is_absent_without_a_pod_ip(pod_ip: object) -> None:
+    assert parse_state({"id": "x", "status": {"state": "Running"}, "podIP": pod_ip}).internal_address is None
+    assert parse_state({"id": "x", "status": {"state": "Pending"}}).internal_address is None
 
 
 @pytest.mark.parametrize(

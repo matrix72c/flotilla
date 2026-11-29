@@ -35,7 +35,7 @@ from flotilla.platform.opensandbox import address
 from flotilla.platform.opensandbox.execd import Execd, ExecdSettings
 from flotilla.platform.opensandbox.filesystem import SHM_SIZE_EXTENSION, UPSTREAM_FILESYSTEM, FilesystemSettings
 from flotilla.platform.opensandbox.http import DEFAULT_RETRY, Http, RetryPolicy
-from flotilla.platform.opensandbox.lifecycle import Lifecycle
+from flotilla.platform.opensandbox.lifecycle import Lifecycle, sandbox_path
 from flotilla.platform.opensandbox.network import NetworkSettings, compile_policy
 from flotilla.platform.opensandbox.storage import StorageSettings, compile_volumes
 
@@ -44,7 +44,6 @@ EXECD_PORT = 44772  # exec channel port
 EXECD_TOKEN_ENV = "EXECD_ACCESS_TOKEN"  # env var execd reads its access token from
 EXECD_TOKEN_HEADER = "X-EXECD-ACCESS-TOKEN"
 API_VERSION = "v1"
-MIN_TTL_SECONDS = 60  # minimum timeout
 #: Default per-request timeout (command streams have a total deadline, see `http.stream_post`). The 30s read
 #: timeout is well above execd's ping interval (3s).
 DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
@@ -150,7 +149,9 @@ class OpenSandboxPlatform:
         self._close = close
         self._units: dict[str, _Unit] = {}  # iid -> instance created by this process
         self._pending: dict[frozenset[tuple[str, str]], _Unit] = {}  # labels -> sent creates (for reconciliation)
-        self._addresses: dict[str, str] = {}  # iid -> internal address (fixed while alive)
+        # iid -> internal address (fixed while alive): the platform's `podIP`, else the address read inside the sandbox
+        self._addresses: dict[str, str] = {}
+        self._ready: set[str] = set()  # instances whose execd has been awaited once
 
     async def create(self, spec: InstanceSpec) -> InstanceHandle:
         # Filesystem/device compatibility is decided by admission (core/admission.py) before the
@@ -179,7 +180,6 @@ class OpenSandboxPlatform:
     async def probe_ready(self, handle: InstanceHandle) -> None:
         """Wait for the configured execd endpoint, not just platform Running."""
         execd = await self._execd_of(handle.iid, stage="create")
-        await self._await_execd(execd)
         await execd.ping()  # an exhausted readiness budget is an error, not readiness evidence
 
     async def _create(self, spec: InstanceSpec) -> InstanceHandle:
@@ -251,7 +251,7 @@ class OpenSandboxPlatform:
         return await execd.exec(proc, attempt=attempt)
 
     async def interrupt(self, handle: InstanceHandle, pid: str) -> None:
-        await (await self._execd_of(handle.iid, stage="run")).interrupt(pid)
+        await (await self._execd_of(handle.iid, stage="run", wait=False)).interrupt(pid)
 
     async def start_process(
         self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
@@ -260,7 +260,7 @@ class OpenSandboxPlatform:
         return await execd.start_process(proc, attempt=attempt)
 
     async def process_status(self, handle: InstanceHandle, pid: str) -> ProcessStatus:
-        return await (await self._execd_of(handle.iid, stage="run")).process_status(pid)
+        return await (await self._execd_of(handle.iid, stage="run", wait=False)).process_status(pid)
 
     async def write_file(
         self,
@@ -281,20 +281,23 @@ class OpenSandboxPlatform:
     async def internal_address(self, handle: InstanceHandle) -> str:
         cached = self._addresses.get(handle.iid)
         if cached is None:
+            # The address usually arrived with the readiness polls (`podIP`); ask once for a unit adopted without one.
+            await self.get(handle.iid)
+            cached = self._addresses.get(handle.iid)
+        if cached is None:
             execd = await self._execd_of(handle.iid, stage="address")
-            await self._await_execd(execd)
             cached = await address.read_internal_address(execd, handle.iid)
             self._addresses[handle.iid] = cached
         return cached
 
     async def _await_execd(self, execd: Execd, *, timeout_s: float = 30.0, interval_s: float = 1.0) -> None:
-        """Gate the first command on an instance behind an execd /ping readiness poll.
+        """Wait, bounded, for execd to answer `/ping`; past `timeout_s` let the request through all the same.
 
-        kata instances read Running before the platform injects execd; the address discovery
-        command would then hit a 503 from the proxy, and commands are never retried (not
-        idempotent), failing the environment at the address stage. Bounded here; the trial's
-        stage timeout still bounds the overall wait. Timeouts degrade to proceeding: the
-        original command error is more informative than a readiness timeout.
+        The platform reports `Running` before the sandbox takes requests: the proxy answers 409 `sandbox route
+        not active` until its route is up, and a kata guest starts execd some time after that. Commands are
+        never retried, so the first request to an instance waits here instead of failing. An exhausted budget
+        degrades to proceeding: the request's own error says more than a readiness timeout. A sandbox the
+        platform no longer lists (`not_found`) is not waited for at all.
         """
         clock = execd._http.clock  # package-internal; the injectable clock is virtual in tests
         deadline = clock.monotonic() + timeout_s
@@ -302,8 +305,8 @@ class OpenSandboxPlatform:
             try:
                 await execd.ping()
                 return
-            except FlotillaError:
-                if clock.monotonic() >= deadline:
+            except FlotillaError as exc:
+                if exc.category is ErrorCategory.NOT_FOUND or clock.monotonic() >= deadline:
                     return
                 await clock.sleep(interval_s)
 
@@ -344,6 +347,7 @@ class OpenSandboxPlatform:
             self._pending.clear()
             self._units.clear()
             self._addresses.clear()
+            self._ready.clear()
 
     def _create_body(self, spec: InstanceSpec, token: str) -> dict[str, Any]:
         """Create request: `env` holds only the execd token (workload env per exec); always has `networkPolicy`."""
@@ -369,7 +373,7 @@ class OpenSandboxPlatform:
             "image": {"uri": spec.image},
             "entrypoint": list(spec.entrypoint),
             "metadata": dict(spec.labels),
-            "timeout": max(int(spec.timeout_seconds), MIN_TTL_SECONDS),
+            "timeout": spec.timeout_seconds,
             "resourceLimits": resources,
             "resourceRequests": dict(resources),
             "volumes": compile_volumes(spec.volumes, self._storage, self._inputs),
@@ -381,11 +385,23 @@ class OpenSandboxPlatform:
             body["extensions"] = extensions
         return body
 
-    async def _execd_of(self, iid: str, *, stage: Stage, workload: bool = False) -> Execd:
-        token = (await self._unit_of(iid, stage=stage)).token
+    async def _execd_of(self, iid: str, *, stage: Stage, workload: bool = False, wait: bool = True) -> Execd:
+        """The instance's execd, over the workload pool for user commands and the maintenance pool otherwise.
+
+        With `wait`, the first request to an instance through either pool is held back until execd answers
+        (`_await_execd`), once per instance; the wait itself goes over the maintenance pool. Stop confirmation
+        (`interrupt`, `process_status`) passes `wait=False`: it must answer even when execd does not.
+        """
+        unit = await self._unit_of(iid, stage=stage)
+        if wait and iid not in self._ready:
+            await self._await_execd(self._execd_on(self._execd_http, iid, unit))
+            self._ready.add(iid)
         factory = self._workload_http if workload else self._execd_http
+        return self._execd_on(factory, iid, unit)
+
+    def _execd_on(self, factory: Callable[[str], Http], iid: str, unit: _Unit) -> Execd:
         return Execd(
-            factory(iid).with_headers({EXECD_TOKEN_HEADER: token}), self._execd, command_gate=self._command_gate
+            factory(iid).with_headers({EXECD_TOKEN_HEADER: unit.token}), self._execd, command_gate=self._command_gate
         )
 
     async def _unit_of(self, iid: str, *, stage: Stage) -> _Unit:
@@ -405,6 +421,8 @@ class OpenSandboxPlatform:
         return unit
 
     def _remember(self, state: InstanceState) -> None:
+        if state.internal_address is not None:
+            self._addresses[state.iid] = state.internal_address
         unit = self._pending.pop(_label_key(state.labels), None)
         if unit is not None:
             self._units[state.iid] = unit
@@ -412,6 +430,7 @@ class OpenSandboxPlatform:
     def _forget(self, iid: str) -> None:
         self._units.pop(iid, None)
         self._addresses.pop(iid, None)
+        self._ready.discard(iid)
 
 
 def _peers_of(name: str, topology: Topology, targets: Mapping[str, str]) -> list[str]:
@@ -477,11 +496,12 @@ def build(
     maintenance = Http(maintenance_client, clock, retry, slots=asyncio.Semaphore(max_connections))
     workload = Http(workload_client, clock, retry, slots=asyncio.Semaphore(max_connections))
 
-    def execd_http(iid: str) -> Http:
-        return maintenance.with_prefix(f"/sandboxes/{quote(iid, safe='')}/proxy/{execd_port}")
-
-    def workload_http(iid: str) -> Http:
-        return workload.with_prefix(f"/sandboxes/{quote(iid, safe='')}/proxy/{execd_port}")
+    def proxied(pool: Http, iid: str) -> Http:
+        # A proxy route that has gone missing is rebuilt by one detail read (`10-api-usage.md`); the same read
+        # tells a deleted sandbox from a missing route.
+        return pool.with_prefix(f"/sandboxes/{quote(iid, safe='')}/proxy/{execd_port}").with_route_rebuild(
+            lambda: control.request("GET", sandbox_path(iid), stage="run", idempotent=True)
+        )
 
     async def close() -> None:
         # Close all pools even if one transport close fails.
@@ -489,7 +509,7 @@ def build(
 
     return OpenSandboxPlatform(
         Lifecycle(control),
-        execd_http,
+        lambda iid: proxied(maintenance, iid),
         settings=settings,
         storage=storage,
         inputs=inputs,
@@ -502,7 +522,7 @@ def build(
         create_fields=create_fields,
         group_extension=group_extension,
         create_timeout_s=create_timeout_s,
-        workload_http=workload_http,
+        workload_http=lambda iid: proxied(workload, iid),
         command_gate=command_gate,
         close=close,
     )

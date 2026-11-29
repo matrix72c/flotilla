@@ -355,8 +355,8 @@ class Execd:
     async def ping(self) -> None:
         """`GET /ping`; raises `FlotillaError` until execd answers.
 
-        kata instances read Running while the guest is still bringing execd up; commands are
-        never retried, so callers gate their first command per instance behind this ping.
+        The platform reports Running while the proxy route and the guest's execd are still coming up; commands
+        are never retried, so the backend holds back the first request to each instance behind this ping.
         """
         await self._http.request("GET", "/ping", stage="run", idempotent=True)
 
@@ -364,7 +364,8 @@ class Execd:
         await self._http.request("DELETE", "/command", params={"id": pid}, stage="run", idempotent=False)
 
     async def process_status(self, pid: str) -> ProcessStatus:
-        """`GET /command/status/{id}`; 404 (record lost) -> `found=False`, which the core treats as `lost`."""
+        """`GET /command/status/{id}`. A 404 from execd (record lost), or for a sandbox the platform no longer lists,
+        gives `found=False`, which the core treats as `lost`."""
         try:
             result = await self._http.request(
                 "GET", f"/command/status/{quote(pid, safe='')}", stage="run", idempotent=True

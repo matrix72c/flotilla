@@ -155,7 +155,7 @@ Never include raw response bodies, credentials, environment values, or command o
 
 - `create(spec)` is not idempotent and is never retried by the core. Apply `spec.labels` as platform labels or metadata; `list(labels)` must find the instance by them, because a lost create response is recovered that way. Use `spec.timeout_seconds` as the instance expiry. `spec.group`, when set, asks for co-placement of one environment's instances; ignore it if the platform does not need it.
 - `InstanceHandle` holds only the instance ID. Anything else you need (an exec address, a node name) must be derivable from the ID, because the core rebuilds handles from `list` results.
-- `get` and `list` return `InstanceState` with a normalized `InstanceStatus`: `PENDING` (cannot run commands yet), `RUNNING` (can), `TERMINAL` (never returns to running), `UNKNOWN` (anything you cannot map; treated as unhealthy). Put the native state string in `reason`.
+- `get` and `list` return `InstanceState` with a normalized `InstanceStatus`: `PENDING` (cannot run commands yet), `RUNNING` (can), `TERMINAL` (never returns to running), `UNKNOWN` (anything you cannot map; treated as unhealthy). Put the native state string in `reason`. `internal_address` stays `None` unless the platform reports the instance's address with its state; the OpenSandbox backend answers `internal_address()` from that `podIP` without a command.
 - `delete` of a missing instance succeeds. A rejected delete must raise; the core only releases capacity after deletion is confirmed.
 - `list` pages internally and returns every match. The deployment declares the platform's worst-case delay before a new instance appears in listings as `[platform].list_visibility_s`; GC safety depends on it.
 

@@ -516,9 +516,9 @@ def test_create_fields_cannot_override_managed_fields(clock: ManualClock, caps: 
 
 
 @pytest.mark.asyncio
-async def test_create_clamps_timeout_floor(clock: ManualClock, caps: Capabilities) -> None:
-    body = await _create_body(clock, caps, dataclasses.replace(_spec("db"), timeout_seconds=10))  # below the floor
-    assert body["timeout"] == 60  # floor is 60
+async def test_create_sends_the_requested_timeout(clock: ManualClock, caps: Capabilities) -> None:
+    body = await _create_body(clock, caps, dataclasses.replace(_spec("db"), timeout_seconds=30))
+    assert body["timeout"] == 30  # sent as is: the platform takes it as the sandbox's lifetime in seconds
 
 
 @pytest.mark.asyncio
@@ -539,6 +539,8 @@ async def test_exec_routes_through_proxy_prefix(clock: ManualClock, caps: Capabi
 
     def handler(request: httpx.Request) -> httpx.Response:
         paths.append(request.url.path)
+        if request.url.path.endswith("/ping"):
+            return httpx.Response(200)
         return httpx.Response(200, content=b'{"type":"init","text":"c"}\n\n{"type":"execution_complete"}\n\n')
 
     platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
@@ -546,9 +548,9 @@ async def test_exec_routes_through_proxy_prefix(clock: ManualClock, caps: Capabi
     proc_spec = ProcessSpec(argv=("echo", "hi"), uid=0, gid=0, cwd="/", env={}, timeout_s=5.0)
     result = await clock.run(platform.exec(handle, proc_spec))
     assert result.exit_code == 0
-    # One exec sends a single request (env travels in the request envs, no env file written first), to that
-    # instance's execd proxy prefix.
-    assert paths == ["/v1/sandboxes/sb-1/proxy/44772/command"]
+    # The readiness ping (once per instance), then one command request (env travels in the request envs, no env
+    # file written first); both go to that instance's execd proxy prefix.
+    assert paths == ["/v1/sandboxes/sb-1/proxy/44772/ping", "/v1/sandboxes/sb-1/proxy/44772/command"]
 
 
 @pytest.mark.asyncio
@@ -620,7 +622,7 @@ async def test_sandbox_link_uses_exact_topology_and_same_upstream_endpoint(
 @pytest.mark.asyncio
 async def test_link_replaces_policy_with_peers(clock: ManualClock, caps: Capabilities) -> None:
     # Two members on the same network; link should PUT once each, take peer IPs from internal_address, and keep
-    # each one's external policy.
+    # each one's external policy. The Sandbox objects carry no `podIP` here, so the address is read in the sandbox.
     addresses = {"sb-a": "10.0.1.10", "sb-b": "10.0.1.11"}
     ids = iter(["sb-a", "sb-b"])
     policies: dict[str, dict[str, Any]] = {}
@@ -629,6 +631,8 @@ async def test_link_replaces_policy_with_peers(clock: ManualClock, caps: Capabil
         path = request.url.path
         if path == "/v1/sandboxes" and request.method == "POST":
             return httpx.Response(200, json={"id": next(ids)})
+        if request.method == "GET" and path.startswith("/v1/sandboxes/"):
+            return httpx.Response(200, json={"id": path.split("/")[3], "status": {"state": "Running"}})
         if path.endswith("/networkpolicy"):
             policies[path.split("/")[3]] = json.loads(request.content)
             return httpx.Response(200)
@@ -780,30 +784,59 @@ async def test_link_recovers_external_of_reconciled_instance(clock: ManualClock,
 
 
 @pytest.mark.asyncio
-async def test_internal_address_cached_and_forgotten_on_delete(clock: ManualClock, caps: Capabilities) -> None:
-    commands = 0
+async def test_internal_address_is_the_pod_ip_without_a_command(clock: ManualClock, caps: Capabilities) -> None:
+    # The address arrives with the detail read (`podIP`): nothing is run in the sandbox, later reads take the
+    # cache, and delete drops it with the other records.
+    proxied: list[str] = []
+    deleted = False
 
     def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal commands
-        if request.url.path.endswith("/command"):
-            commands += 1
-            argv = json.loads(request.content)["argv"]
-            text = "default via 10.0.1.1 dev eth0" if "route" in argv else "2: eth0 inet 10.0.1.9/24 scope global eth0"
-            event = json.dumps({"type": "stdout", "text": text})
-            return httpx.Response(200, content=f'{event}\n\n{{"type":"execution_complete"}}\n\n'.encode())
+        nonlocal deleted
+        if "/proxy/" in request.url.path:
+            proxied.append(request.url.path)
+            return httpx.Response(500)
         if request.method == "GET":
-            return httpx.Response(404)
+            if deleted:
+                return httpx.Response(404, json={"code": "NOT_FOUND"})
+            return httpx.Response(200, json={"id": "sb-1", "status": {"state": "Running"}, "podIP": "10.0.1.9"})
         return httpx.Response(204)
 
     platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
     handle = await clock.run(platform.create(_spec("db")))
     assert await clock.run(platform.internal_address(handle)) == "10.0.1.9"
     assert await clock.run(platform.internal_address(handle)) == "10.0.1.9"
-    assert commands == 2  # second read hits the cache (one route + one addr)
+    assert proxied == []
+    deleted = True
     await clock.run(platform.delete("sb-1"))
-    with pytest.raises(FlotillaError):  # delete clears all records: address cache and token are gone
+    with pytest.raises(FlotillaError) as exc:  # delete clears the records: the address is asked of the platform again
         await clock.run(platform.internal_address(handle))
-    assert commands == 2
+    assert exc.value.category is ErrorCategory.NOT_FOUND and proxied == []
+
+
+@pytest.mark.asyncio
+async def test_internal_address_is_read_inside_the_sandbox_without_a_pod_ip(
+    clock: ManualClock, caps: Capabilities
+) -> None:
+    commands = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal commands
+        path = request.url.path
+        if path.endswith("/command"):
+            commands += 1
+            argv = json.loads(request.content)["argv"]
+            text = "default via 10.0.1.1 dev eth0" if "route" in argv else "2: eth0 inet 10.0.1.9/24 scope global eth0"
+            event = json.dumps({"type": "stdout", "text": text})
+            return httpx.Response(200, content=f'{event}\n\n{{"type":"execution_complete"}}\n\n'.encode())
+        if request.method == "GET" and not path.endswith("/ping"):
+            return httpx.Response(200, json={"id": "sb-1", "status": {"state": "Running"}})
+        return httpx.Response(200)
+
+    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
+    handle = await clock.run(platform.create(_spec("db")))
+    assert await clock.run(platform.internal_address(handle)) == "10.0.1.9"
+    assert await clock.run(platform.internal_address(handle)) == "10.0.1.9"
+    assert commands == 2  # one route + one addr; the second read hits the cache
 
 
 @pytest.mark.asyncio
@@ -834,9 +867,167 @@ async def test_legacy_execd_settings_reach_command_and_upload(clock: ManualClock
     await clock.run(platform.exec(handle, proc_spec))
     await clock.run(platform.write_file(handle, "/etc/hosts", b"x", mode=0o644, uid=0, gid=0))
     prefix = "/v1/sandboxes/sb-1/proxy/44772"
-    assert [path for path, _ in seen] == [f"{prefix}/command", f"{prefix}/files/upload"]
-    command = seen[0][1]
+    assert [path for path, _ in seen] == [f"{prefix}/ping", f"{prefix}/command", f"{prefix}/files/upload"]
+    command = seen[1][1]
     assert command is not None and "argv" not in command and str(command["command"]).startswith(f"{BUSYBOX} sh -c")
+
+
+# ───────────────────────────── execd readiness and proxy routes ─────────────────────────────
+
+PROXY = "/v1/sandboxes/sb-1/proxy/44772"
+ROUTE_NOT_ACTIVE = httpx.Response(409, text="sandbox route not active")
+ROUTE_NOT_FOUND = httpx.Response(404, text="sandbox route not found\n")
+
+
+def _command_ok(*events: dict[str, object]) -> httpx.Response:
+    text = "".join(f"{json.dumps(event)}\n\n" for event in events)
+    return httpx.Response(200, content=text.encode())
+
+
+def _execd_ready(path: str) -> httpx.Response:
+    """execd's answers once it is up: a started process, its status, an upload, and a download."""
+    if path.endswith("/command"):
+        return _command_ok({"type": "init", "text": "cmd"}, {"type": "execution_complete"})
+    if "/command/status/" in path:
+        return httpx.Response(200, json={"running": False, "exit_code": 0})
+    if path.endswith("/files/download"):
+        return httpx.Response(200, content=b"x")
+    return httpx.Response(200)
+
+
+@pytest.mark.asyncio
+async def test_first_request_to_an_instance_waits_for_execd(clock: ManualClock, caps: Capabilities) -> None:
+    # The platform reports Running before the proxy route is active and before the guest's execd answers, and a
+    # command is never retried: the first request to an instance waits for `/ping`, once per instance.
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        sent.append(f"{request.method} {path}")
+        if path.endswith("/ping"):
+            return ROUTE_NOT_ACTIVE if len(sent) <= 2 else httpx.Response(200)
+        return _execd_ready(path)
+
+    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
+    handle = await clock.run(platform.create(_spec("db")))
+    await clock.run(platform.exec(handle, ProcessSpec(("true",), 0, 0, "/", {}, 5)))
+    assert sent == [f"GET {PROXY}/ping"] * 3 + [f"POST {PROXY}/command"]
+    assert clock.monotonic() == pytest.approx(2.0)  # two refused pings, one second apart
+    await clock.run(platform.write_file(handle, "/tmp/f", b"x", mode=0o644, uid=0, gid=0))
+    await clock.run(platform.read_file(handle, "/tmp/f"))
+    pid = await clock.run(platform.start_process(handle, ProcessSpec(("sleep", "1"), 0, 0, "/", {}, None)))
+    await clock.run(platform.process_status(handle, pid))
+    assert pid == "cmd"
+    assert sent[4:] == [
+        f"POST {PROXY}/v1/filesystem/0/0/files/upload",
+        f"GET {PROXY}/files/download",
+        f"POST {PROXY}/command",
+        f"GET {PROXY}/command/status/cmd",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_readiness_wait_is_bounded(clock: ManualClock, caps: Capabilities) -> None:
+    # An exhausted budget lets the request through: its own error says more than a readiness timeout.
+    pings = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal pings
+        if request.url.path.endswith("/ping"):
+            pings += 1
+            return ROUTE_NOT_ACTIVE
+        return _execd_ready(request.url.path)
+
+    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
+    handle = await clock.run(platform.create(_spec("db")))
+    result = await clock.run(platform.exec(handle, ProcessSpec(("true",), 0, 0, "/", {}, 5)))
+    assert result.exit_code == 0 and pings == 31 and clock.monotonic() == pytest.approx(30.0)
+
+
+@pytest.mark.asyncio
+async def test_stop_confirmation_does_not_wait_for_execd(clock: ManualClock, caps: Capabilities) -> None:
+    # Confirming a stop answers while execd is down; it does not queue behind the readiness wait.
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        sent.append(f"{request.method} {path}")
+        if path.startswith(f"{PROXY}/command"):
+            return httpx.Response(200, json={"running": True, "exit_code": None})
+        return ROUTE_NOT_ACTIVE
+
+    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
+    handle = await clock.run(platform.create(_spec("db")))
+    await clock.run(platform.interrupt(handle, "cmd"))
+    assert (await clock.run(platform.process_status(handle, "cmd"))).running
+    assert sent == [f"DELETE {PROXY}/command", f"GET {PROXY}/command/status/cmd"]
+    assert clock.monotonic() == 0.0
+
+
+@pytest.mark.asyncio
+async def test_missing_proxy_route_is_rebuilt_and_the_request_resent(clock: ManualClock, caps: Capabilities) -> None:
+    # The proxy answers a sandbox it holds no route for with a plain-text 404; one detail read rebuilds the route
+    # (`10-api-usage.md`), after which the request is sent again at once.
+    sent: list[str] = []
+    commands = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal commands
+        path = request.url.path
+        sent.append(f"{request.method} {path}")
+        if path == "/v1/sandboxes/sb-1":
+            return httpx.Response(200, json={"id": "sb-1", "status": {"state": "Running"}})
+        if path.endswith("/command"):
+            commands += 1
+            return ROUTE_NOT_FOUND if commands == 1 else _execd_ready(path)
+        return httpx.Response(200)
+
+    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
+    handle = await clock.run(platform.create(_spec("db")))
+    result = await clock.run(platform.exec(handle, ProcessSpec(("true",), 0, 0, "/", {}, 5)))
+    assert result.exit_code == 0
+    assert sent == [
+        f"GET {PROXY}/ping",
+        f"POST {PROXY}/command",
+        "GET /v1/sandboxes/sb-1",
+        f"POST {PROXY}/command",
+    ]
+    assert clock.monotonic() == 0.0
+
+
+@pytest.mark.asyncio
+async def test_deleted_sandbox_is_not_found_through_the_proxy(clock: ManualClock, caps: Capabilities) -> None:
+    # A deleted sandbox gets the proxy's missing-route answer as well. The detail read tells it apart, so stop
+    # confirmation still sees a lost record and a command fails as `not_found`, never as an unknown outcome.
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        sent.append(f"{request.method} {path}")
+        if path == "/v1/sandboxes/sb-1":
+            return httpx.Response(404, json={"detail": {"code": "NOT_FOUND", "message": "sandbox not found"}})
+        return ROUTE_NOT_FOUND
+
+    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
+    handle = await clock.run(platform.create(_spec("db")))
+    assert (await clock.run(platform.process_status(handle, "cmd"))).found is False
+    with pytest.raises(FlotillaError) as error:
+        await clock.run(platform.exec(handle, ProcessSpec(("hang",), 0, 0, "/", {}, 5)))
+    assert error.value.category is ErrorCategory.NOT_FOUND and not error.value.retryable
+    # The message carries the request's path, which starts at the proxy prefix.
+    assert str(error.value) == (
+        f"POST {PROXY.removeprefix('/v1')}/command: HTTP 404 (sandbox route not found): "
+        "the platform no longer lists the sandbox"
+    )
+    assert sent == [
+        f"GET {PROXY}/command/status/cmd",
+        "GET /v1/sandboxes/sb-1",
+        f"GET {PROXY}/ping",
+        "GET /v1/sandboxes/sb-1",
+        f"POST {PROXY}/command",
+        "GET /v1/sandboxes/sb-1",
+    ]
+    assert clock.monotonic() == 0.0
 
 
 # ───────────────────────────── execd access token ─────────────────────────────

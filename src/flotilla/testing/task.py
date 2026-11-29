@@ -22,7 +22,7 @@ from flotilla.platform.base import ExecResult, InstanceHandle, ProcessSpec
 from flotilla.testing.planning import APP
 from flotilla.testing.platform import FakePlatform
 
-#: The grading command `flotilla.compose.verification` derives for a task that ships `tests/`.
+#: The grading command for a task that ships `tests/`: the hidden tests are staged for the verifier only.
 VERIFY_COMMAND = ("bash", "/tests/test.sh")
 
 #: Harbor's conventional artifact directory: where the agent leaves what grading reads.
