@@ -46,14 +46,7 @@ class OpenSandboxBackend:
 
     def capabilities(self, settings: OpenSandbox, cfg: PlatformConfig, caps: Capabilities) -> Capabilities:
         caps = replace(caps, sandbox_ingress=caps.sandbox_ingress and settings.network.ingress == "sandbox")
-        caps = FilesystemSettings(settings.filesystem_protocol).capabilities(caps)
-        # The platform contract refuses tmpfsMounts under the kata and sysbox runtimes, and this
-        # table's runtimeClassName is the runtime every non-privileged instance gets.
-        runtime = str(settings.extensions.get("runtimeClassName", "")).lower()
-        family = runtime.replace("/", "-").partition("-")[0]
-        if family in ("kata", "sysbox"):
-            caps = replace(caps, native_tmpfs=False)
-        return caps
+        return FilesystemSettings(settings.filesystem_protocol).capabilities(caps)
 
     def image_configs(self, settings: OpenSandbox, cfg: PlatformConfig) -> ImageConfigSource:
         return ImageConfigs(credentials=cfg.registry.credentials(), store=cfg.registry.config_cache)
@@ -82,6 +75,7 @@ class OpenSandboxBackend:
             extensions=settings.extensions,
             create_fields=settings.create_fields,
             group_extension=settings.group_extension,
+            volume_ownership=settings.volume_ownership,
             privileged_extensions=settings.privileged_extensions,
             management_extensions=settings.management_extensions,
             create_timeout_s=cfg.timeouts.create_request,

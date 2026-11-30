@@ -65,20 +65,24 @@ class StorageSettings:
             return f"host:{self.host_path}" + suffix
         return f"pvc:{self.claim_name}" + suffix
 
-    def entry(self, index: int, volume: SharedVolume) -> dict[str, Any]:
+    def entry(self, index: int, volume: SharedVolume, *, ownership: bool = False) -> dict[str, Any]:
         backend: dict[str, Any]
         if self.volumes == "host":
             backend = {"host": {"path": self.host_path}}
         else:
             backend = {"pvc": {"claimName": self.claim_name, "createIfNotExists": False}}
-        return _entry(index, volume, backend, _under(self.root_subpath, volume.key))
+        return _entry(index, volume, backend, _under(self.root_subpath, volume.key), ownership=ownership)
 
-    def compile(self, volumes: Sequence[SharedVolume]) -> list[dict[str, Any]]:
-        return [self.entry(i, volume) for i, volume in enumerate(volumes)]
+    def compile(self, volumes: Sequence[SharedVolume], *, ownership: bool = False) -> list[dict[str, Any]]:
+        return [self.entry(i, volume, ownership=ownership) for i, volume in enumerate(volumes)]
 
 
 def compile_volumes(
-    volumes: Sequence[SharedVolume], work: StorageSettings, inputs: Mapping[str, StorageSettings] | None = None
+    volumes: Sequence[SharedVolume],
+    work: StorageSettings,
+    inputs: Mapping[str, StorageSettings] | None = None,
+    *,
+    ownership: bool = False,
 ) -> list[dict[str, Any]]:
     """Compile each volume against its configured root: `work` or a named read-only input root."""
     inputs = inputs or {}
@@ -90,7 +94,7 @@ def compile_volumes(
             settings = inputs[volume.root]
         else:
             raise ValueError(f"volume uses unconfigured storage root {volume.root!r}")
-        out.append(settings.entry(i, volume))
+        out.append(settings.entry(i, volume, ownership=ownership))
     return out
 
 
@@ -98,10 +102,15 @@ def _under(root_subpath: str, key: str) -> str:
     return posixpath.join(root_subpath, key) if root_subpath and key else root_subpath or key
 
 
-def _entry(i: int, vol: SharedVolume, backend: dict[str, Any], sub_path: str) -> dict[str, Any]:
+def _entry(
+    i: int, vol: SharedVolume, backend: dict[str, Any], sub_path: str, *, ownership: bool = False
+) -> dict[str, Any]:
     check_key(vol.key)
     check_mount_path(vol.mount_path)
     entry: dict[str, Any] = {"name": f"v{i}", **backend, "mountPath": vol.mount_path, "readOnly": vol.read_only}
     if sub_path:
         entry["subPath"] = sub_path
+    if ownership and vol.owner is not None:
+        entry["uid"], entry["gid"] = vol.owner
+        entry["mode"] = "0755"
     return entry
