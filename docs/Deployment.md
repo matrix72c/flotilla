@@ -11,7 +11,7 @@ Flotilla resolves a task where it runs it: it reads the published task directory
 Required on every deployment:
 
 - **Lifecycle API.** Server root with `/v1`; create, get, list by label, delete, and TTL renewal for single-container instances. Create must accept the common top-level `networkPolicy` field and the managed create fields (image digest, entrypoint, metadata, timeout, resource limits, volumes, env). A lost create response is reconciled by labels, so `list(labels)` must find an instance by them.
-- **Exec daemon.** One exec daemon per sandbox, reachable through the platform's sandbox proxy route (declare an explicit port in `opensandbox.create_fields` when required). It runs as root to initialize the sandbox and apply each command's numeric identity. Exactly one protocol is selected in `[opensandbox.execd]` — `current` or `legacy` — with no fallback. See [OpenSandbox backend](backends/opensandbox.md).
+- **Exec daemon.** One exec daemon per sandbox, reachable through the platform's sandbox proxy route (declare an explicit port in `opensandbox.create_fields` when required). It runs as root to initialize the sandbox and apply each command's numeric identity, and must be release 1.1.1 or later (argv requests and identity file routes). See [OpenSandbox backend](backends/opensandbox.md).
 - **Shared storage.** One shared root visible consistently to every sandbox worker and the Anchor: a host path backed by the same storage on each worker, or an existing RWX PVC with a subpath root. Instances receive only their declared mounts; undeclared volumes must not be auto-mounted.
 - **Image registry.** Reachable from the sandbox workers, with digest-pinned pulls and linux/amd64 selection. Flotilla reads registries and never writes to them, so client credentials need pull access only.
 - **Share release and anchor.** Flotilla publishes an immutable BusyBox share under the shared root and mounts it read-only at `/.flotilla`, so the binary is at `/.flotilla/bin/busybox`. The digest-pinned anchor image runs BusyBox for directory management, numeric metadata, renewal, and cleanup audits.
@@ -140,7 +140,7 @@ For HTTPS and NTP, probe resolves the hostname once under the allowed policy, pi
 
 ## Acceptance and maintenance
 
-Use real native tasks covering multi-service networking, separate verifier roles, non-root applications, seeded private state, real tmpfs/readonly rootfs, hidden tests, artifact handoff and failure cleanup. Both `current` and `legacy` must independently pass foreground/background execution, timeout and repeated cancellation, binary transfer, service networking, and cleanup, verified with an independent observer that confirms instances and owned directories disappear. Agent evaluation and GPU training are separate checks, not consequences of an image or probe success.
+Use real native tasks covering multi-service networking, separate verifier roles, non-root applications, seeded private state, real tmpfs/readonly rootfs, hidden tests, artifact handoff and failure cleanup. They must pass foreground/background execution, timeout and repeated cancellation, binary transfer, service networking, and cleanup, verified with an independent observer that confirms instances and owned directories disappear. Agent evaluation and GPU training are separate checks, not consequences of an image or probe success.
 
 `release()` and `close()` wait for confirmation; inspect `CleanupError.report`, since TTL is only a fallback. Independently confirm acceptance runs leave no owned instances or launch directories.
 

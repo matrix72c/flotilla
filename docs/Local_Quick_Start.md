@@ -124,9 +124,6 @@ link = "cidr"
 sandbox_cidrs = ["172.17.0.0/16"]      # bridge subnet
 platform_cidrs = ["172.17.0.1/32"]     # bridge gateway
 
-[opensandbox.execd]
-protocol = "current"
-
 [storage]
 volumes = "host"
 host_path = "/path/to/flotilla-local/shared"

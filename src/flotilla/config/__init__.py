@@ -63,7 +63,7 @@ from flotilla.platform.base import (
 from flotilla.platform.opensandbox import ExecdSettings, NetworkSettings, StorageSettings
 from flotilla.platform.opensandbox.backend import OpenSandboxBackend
 from flotilla.platform.opensandbox.filesystem import FilesystemSettings
-from flotilla.platform.opensandbox.settings import OpenSandbox, OpenSandboxExecd, OpenSandboxNetwork
+from flotilla.platform.opensandbox.settings import OpenSandbox, OpenSandboxNetwork
 
 if TYPE_CHECKING:
     # Modules, not packages: importing this file must not pull the Compose parser in at runtime.
@@ -475,9 +475,7 @@ class PlatformConfig(_Model):
         return self.inputs[root].settings()
 
     def execd_settings(self) -> ExecdSettings:
-        e = self.opensandbox_settings().execd
         return ExecdSettings(
-            protocol=e.protocol,
             output_limit_bytes=self.runtime.exec_output_limit_bytes,
             confirm_timeout_s=self.runtime.cancel_confirm_timeout_s,
         )
@@ -539,7 +537,6 @@ __all__ = [
     "Network",
     "OpenSandbox",
     "OpenSandboxBackend",
-    "OpenSandboxExecd",
     "OpenSandboxNetwork",
     "PlatformConfig",
     "PlatformFacts",

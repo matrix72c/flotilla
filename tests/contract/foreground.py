@@ -59,7 +59,6 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
         },
     )
     result: dict[str, Any] = {
-        "protocol": cfg.opensandbox_settings().execd.protocol,
         "service_count": services,
         "checks": [],
         "skipped": []

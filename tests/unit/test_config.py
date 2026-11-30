@@ -261,7 +261,6 @@ def test_translates_to_core_and_backend_settings() -> None:
     cfg = config(
         timeouts={"create": 300, "close": 5},
         reaper={**config_data()["reaper"], "trial_ttl": 7200},
-        opensandbox={**config_data()["opensandbox"], "execd": {"protocol": "legacy"}},
     )
     trial = cfg.trial_settings()
     assert trial.share_release == "2026-10-07.1" and trial.create_timeout_s == 300 and trial.ttl_s == 7200
@@ -269,7 +268,7 @@ def test_translates_to_core_and_backend_settings() -> None:
     assert cfg.reaper_settings().close_timeout_s == 5
     assert cfg.monitor_settings().ttl_s == 7200
     assert cfg.anchor_settings().grace_s == 90 and cfg.anchor_settings().image.startswith("reg/flotilla@")
-    assert cfg.execd_settings().protocol == "legacy"
+    assert cfg.execd_settings().output_limit_bytes == cfg.runtime.exec_output_limit_bytes
     assert cfg.network_settings().sandbox_cidrs == ("10.0.0.0/16",)
     assert cfg.resources.effective("task", "main", {})["memory"] == "2Gi"
 
