@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `Platform.ping`: a liveness read off the command channel, used by `check()` to review a probe the command channel never answered. The OpenSandbox backend answers it from execd's `GET /ping` over the maintenance pool without waiting for the daemon to come up; `FakePlatform` answers while the instance exists.
 - `Unit.uploads` and the trial `upload` stage: the client packs each unit's declared task files and directories locally, lands one archive through the platform's file channel, and extracts it with the pinned busybox as the unit's own identity, before its services start — a single-file source lands at its target itself. A `None` source creates an empty directory where a single-service named volume would sit. `timeouts.upload` (default 300 s) bounds the stage, and `[transfer].scratch_dir` (default `/tmp`) names the in-sandbox scratch directory for every unit-side transfer in both directions; a read-only-root unit ignores it and keeps its scratch on the runtime mount.
 - A multi-service shared volume's source is seeded through the anchor: the client packs the directory, `Anchor.upload` lands one staging archive, the anchor's busybox extracts it into the volume, and the staging file is removed. Only references that share live storage — a bind group with a writer and several referencing services, or any reference on a read-only-root service — become platform storage; everything else is uploaded per sandbox.
 
@@ -35,6 +36,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- A health check the command channel could not confirm no longer marks the trial lost at once. The no-op probe gets 15 s instead of 5 s, and when the check budget passes with probes taken in, or a probe's query fails, `check()` pings each unit whose probe was taken in (10 s budget, off the command channel): a daemon that answers leaves the trial unconfirmed (`TRANSIENT`, retryable, with the original failure as its cause) and only one that does not answer is lost. Units retired during the check are not pinged.
 - The first request to each OpenSandbox instance waits for execd to answer `/ping`: at most 30 s, once per instance, and stop confirmation does not wait. The platform reports `Running` before the proxy route is active and the guest's execd is up, and a command is never replayed, so a single-instance trial's first command could fail with 409 `sandbox route not active` or a transport error.
 - A proxied `404 sandbox route not found` is no longer read as a lost command record. It is `RouteMissing`; one `GET /v1/sandboxes/{id}` rebuilds the route and the request is sent again. Only a sandbox that read no longer lists fails as `NOT_FOUND`.
 - Create sends the requested expiry as `timeout` without a floor; an expiry below 60 s used to be raised to 60 s silently.

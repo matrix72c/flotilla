@@ -275,6 +275,11 @@ class Platform(Protocol):
         """Query background process status; return `found=False` when not found."""
         ...
 
+    async def ping(self, handle: InstanceHandle) -> None:
+        """Liveness read off the command channel: return once the instance's exec daemon answers, raise
+        `FlotillaError` when it does not. Must not wait for the daemon to come up."""
+        ...
+
     async def write_file(
         self,
         handle: InstanceHandle,
