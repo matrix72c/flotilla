@@ -32,6 +32,9 @@ log = logging.getLogger(__name__)
 
 ENTRYPOINT = (process.BUSYBOX, "sleep", "2147483647")  # placeholder entrypoint
 HOSTS_PATH = "/etc/hosts"
+# Waits before each recreation of a unit whose create failed. Platform trouble comes in windows of minutes, and a
+# retry that waits for nothing lands in the same one.
+RECREATE_DELAYS_S = (30.0, 60.0, 120.0, 240.0)
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,7 @@ class TrialSettings:
     external: ExternalPolicy  # caller egress policy `[network] external`
     ttl_s: int = 6 * 3600  # platform TTL per instance; capped at the deployment max_ttl_seconds
     create_timeout_s: float = 600.0
-    pending_timeout_s: float | None = None  # per instance: replace one still pending after this long (once)
+    pending_timeout_s: float | None = None  # per instance: replace one still pending after this long
     address_timeout_s: float = 30.0
     wire_timeout_s: float = 60.0
     hosts_timeout_s: float = 30.0
@@ -238,18 +241,28 @@ class Trial:
         await run_all(self._create_unit(u) for u in sorted(self._plan.units))
 
     async def _create_unit(self, unit: str) -> None:
-        try:
-            await self._create_once(unit)
-        except FlotillaError as exc:
-            # Recreation is refused once the launch is deactivated (lost); only retry failures a new instance may fix.
-            if not exc.retryable or exc.category is ErrorCategory.LOST:
-                raise
-            log.warning("trial %s unit %s create failed, deleting and recreating once: %s", self._trial_id, unit, exc)
-            old = self._handles.pop(unit, None)
-            if old is not None:
-                self._reaper.discard(self._trial_id, old.iid)
-            self._recreated.add(unit)
-            await self._create_once(unit)
+        delays = iter(RECREATE_DELAYS_S)
+        while True:
+            try:
+                await self._create_once(unit)
+                return
+            except FlotillaError as exc:
+                wait_s = next(delays, None)
+                # No recreation once the launch is deactivated (lost), nor for failures a new instance cannot fix.
+                if wait_s is None or not exc.retryable or exc.category is ErrorCategory.LOST:
+                    raise
+                log.warning(
+                    "trial %s unit %s create failed, deleting and recreating in %.0fs: %s",
+                    self._trial_id,
+                    unit,
+                    wait_s,
+                    exc,
+                )
+                old = self._handles.pop(unit, None)
+                if old is not None:
+                    self._reaper.discard(self._trial_id, old.iid)
+                self._recreated.add(unit)
+                await self._clock.sleep(wait_s)
 
     async def _create_once(self, unit: str) -> None:
         spec = self._specs[unit]

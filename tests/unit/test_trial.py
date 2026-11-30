@@ -15,7 +15,7 @@ from flotilla.core import labels
 from flotilla.core.anchor import Anchor, AnchorSettings
 from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper, ReaperSettings
-from flotilla.core.trial import Trial, TrialSettings
+from flotilla.core.trial import RECREATE_DELAYS_S, Trial, TrialSettings
 from flotilla.models.plan import (
     Dependency,
     ExecContext,
@@ -584,33 +584,56 @@ async def test_uploads_run_unit_by_unit_concurrently_in_plan_order(
 
 
 @pytest.mark.asyncio
-async def test_unit_terminal_before_running_is_recreated_once(
-    platform: FakePlatform,
-    clock: ManualClock,
-    anchor: Anchor,
-    reaper: Reaper,
-    shell: Shell,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_unit_terminal_before_running_is_recreated_after_a_wait(
+    platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper, shell: Shell
 ) -> None:
     _seed_hosts(platform)
-    failed: list[str] = []
+    created: list[tuple[str, float]] = []
 
     def fail_first_db(iid: str, spec: InstanceSpec) -> None:
-        if spec.labels.get(labels.UNIT) == "db" and not failed:
-            platform.set_status(iid, InstanceStatus.TERMINAL, reason="Failed")
-            failed.append(iid)
+        if spec.labels.get(labels.UNIT) == "db":
+            created.append((iid, clock.monotonic()))
+            if len(created) == 1:
+                platform.set_status(iid, InstanceStatus.TERMINAL, reason="Failed")
 
     platform.on_create = fail_first_db
     ready = await clock.run(_new_trial(platform, clock, anchor, reaper, _three()).start())
     assert ready.recreated == {"db"}
-    assert ready.handles["db"].iid != failed[0]
+    assert ready.handles["db"].iid == created[1][0] != created[0][0]
+    # Platform trouble comes in windows: the replacement does not land in the one that took the first instance.
+    assert created[1][1] - created[0][1] >= RECREATE_DELAYS_S[0]
     assert platform.spec_of(ready.handles["db"].iid).group == platform.spec_of(ready.handles["main"].iid).group
     await clock.advance(5.0)
-    assert failed[0] not in {s.iid for s in platform.instances()}  # old instance deleted
+    assert created[0][0] not in {s.iid for s in platform.instances()}  # old instance deleted
 
 
 @pytest.mark.asyncio
-async def test_unit_stuck_pending_is_replaced_once(
+async def test_unit_terminal_every_time_gives_up_after_the_last_wait(
+    platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper, shell: Shell
+) -> None:
+    # The trouble outlasts the waits: the last recreation's error is the trial's, and every instance is reaped.
+    _seed_hosts(platform)
+    created: list[str] = []
+
+    def fail_every_db(iid: str, spec: InstanceSpec) -> None:
+        if spec.labels.get(labels.UNIT) == "db":
+            created.append(iid)
+            platform.set_status(iid, InstanceStatus.TERMINAL, reason="Failed")
+
+    platform.on_create = fail_every_db
+    began = clock.monotonic()
+    with pytest.raises(FlotillaError, match="terminated before becoming ready") as exc:
+        await clock.run(_new_trial(platform, clock, anchor, reaper, _three()).start())
+    assert exc.value.stage == "create" and exc.value.retryable
+    assert len(created) == len(RECREATE_DELAYS_S) + 1
+    assert clock.monotonic() - began >= sum(RECREATE_DELAYS_S)
+    reaper.release("t1")
+    await clock.run(reaper.close())
+    assert not [s for s in platform.instances() if s.labels.get(labels.ROLE) == labels.ROLE_UNIT]
+
+
+@pytest.mark.asyncio
+async def test_unit_stuck_pending_is_replaced_after_the_pending_limit(
     platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper, shell: Shell
 ) -> None:
     # The platform never starts the first db sandbox. It is replaced after the pending limit, long before the
@@ -633,15 +656,25 @@ async def test_unit_stuck_pending_is_replaced_once(
 
 
 @pytest.mark.asyncio
-async def test_replacement_also_pending_fails_before_the_create_deadline(
+async def test_every_replacement_pending_gives_up_after_the_last_wait(
     platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper, shell: Shell
 ) -> None:
-    platform.create_status = InstanceStatus.PENDING  # never RUNNING
-    settings = replace(SETTINGS, pending_timeout_s=60.0)
+    # Nothing the platform starts runs: each instance is replaced at the pending limit until the waits run out,
+    # well inside a create stage budget that leaves room for them.
+    platform.create_status = InstanceStatus.PENDING
+    settings = replace(SETTINGS, pending_timeout_s=60.0, create_timeout_s=1800.0)
+    created: list[str] = []
+
+    def count_db(iid: str, spec: InstanceSpec) -> None:
+        if spec.labels.get(labels.UNIT) == "db":
+            created.append(iid)
+
+    platform.on_create = count_db
     began = clock.monotonic()
     with pytest.raises(FlotillaError, match="still pending") as exc:
         await clock.run(_new_trial(platform, clock, anchor, reaper, _three(), settings).start())
     assert exc.value.stage == "create" and exc.value.retryable
+    assert len(created) == len(RECREATE_DELAYS_S) + 1
     assert clock.monotonic() - began < settings.create_timeout_s
     reaper.release("t1")
     await clock.run(reaper.close())
