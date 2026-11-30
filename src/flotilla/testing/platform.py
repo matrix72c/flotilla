@@ -38,7 +38,7 @@ _LABEL_VALUE = re.compile(r"(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]*[A-Za-z0-9])?)?")
 # Programmable exec behavior: given instance iid and process spec, return the foreground execution result.
 ExecHandler = Callable[[str, ProcessSpec], ExecResult]
 
-# The 12 method names of `Platform`. Fault injection and call counting are keyed by them, so mypy catches a misspelled
+# The 13 method names of `Platform`. Fault injection and call counting are keyed by them, so mypy catches a misspelled
 # method name instead of the fault silently never firing.
 PlatformMethod = Literal[
     "create",
@@ -49,6 +49,7 @@ PlatformMethod = Literal[
     "exec",
     "start_process",
     "process_status",
+    "ping",
     "write_file",
     "read_file",
     "internal_address",
@@ -534,6 +535,14 @@ class FakePlatform:
         if proc is None:
             return ProcessStatus(found=False, running=False, exit_code=None)
         return ProcessStatus(found=True, running=proc.running, exit_code=proc.exit_code)
+
+    async def ping(self, handle: InstanceHandle) -> None:
+        # The daemon answers as long as the instance exists, whatever the command channel does: a stalled `exec`
+        # (latency, handler) does not reach here.
+        fault = await self._call("ping")
+        if fault is not None:
+            raise fault.error
+        self._require(handle.iid)
 
     async def write_file(
         self,

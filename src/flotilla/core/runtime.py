@@ -28,6 +28,13 @@ from flotilla.platform.base import (
 
 log = logging.getLogger(__name__)
 
+# How long a no-op probe may take before it counts as timed out. execd answers in well under a second even with the
+# sandbox's CPUs saturated, so a slow answer still proves the channel; past this, `check()` retries and then reviews
+# the verdict with a ping before marking the trial lost.
+NOOP_PROBE_TIMEOUT_S = 15.0
+# Budget for that review: a ping that does not answer in time counts as not answered.
+PING_TIMEOUT_S = 10.0
+
 
 @dataclass(frozen=True)
 class MonitorSettings:
@@ -149,12 +156,39 @@ class Monitor:
                     category=ErrorCategory.TRANSIENT,
                     retryable=True,
                 )
-            return self.mark_lost(f"check() could not confirm health within {self._settings.check_timeout_s}s")
+            why = f"check() could not confirm health within {self._settings.check_timeout_s}s"
+            return await self._judge(evidence, why)
         except (
             FlotillaError
-        ) as exc:  # the query itself failed: health unconfirmed, treat as lost (_check returns service errors)
-            return self.mark_lost(f"check() failed: {exc}", cause=exc)
+        ) as exc:  # the query itself failed: health unconfirmed, judged below (_check returns service errors)
+            return await self._judge(evidence, f"check() failed: {exc}", cause=exc)
         return result
+
+    async def _judge(self, evidence: set[str], why: str, *, cause: FlotillaError | None = None) -> FlotillaError:
+        """Verdict for a check the command channel could not confirm: `lost` unless every live unit whose probe was
+        taken in still answers a maintenance ping, in which case the trial is alive but unconfirmed (retryable).
+
+        A no-op that never answers says the command channel is degraded, not that the daemon is gone; a daemon that
+        answers may be slow, so the next check decides. Without evidence no live unit was probed, so the error stands.
+        """
+        live = sorted(evidence - self._retired)
+        if not live:
+            return self.mark_lost(why, cause=cause)
+        units = ", ".join(live)
+        try:
+            await within(self._clock, PING_TIMEOUT_S, run_all(self._platform.ping(self._handles[u]) for u in live))
+        except (Expired, FlotillaError) as exc:
+            return self.mark_lost(f"{why}; execd on {units} did not answer /ping either", cause=cause or exc)
+        log.warning("health unconfirmed through the command channel but execd answered /ping on %s: %s", units, why)
+        unconfirmed = FlotillaError(
+            f"{why}; execd on {units} answered /ping, so it is slow rather than gone",
+            stage="run",
+            category=ErrorCategory.TRANSIENT,
+            retryable=True,
+        )
+        if cause is not None:
+            unconfirmed.__cause__ = cause
+        return unconfirmed
 
     async def _check_with_retry(self, evidence: set[str]) -> FlotillaError | None:
         # These operations only read state or execute `true`; repeating them
@@ -217,7 +251,7 @@ class Monitor:
         refused = False
         try:
             noop = await self._platform.exec(
-                handle, process.own_spec((process.BUSYBOX, "true"), timeout_s=5.0), attempt=attempt
+                handle, process.own_spec((process.BUSYBOX, "true"), timeout_s=NOOP_PROBE_TIMEOUT_S), attempt=attempt
             )
             pid = self._pids.get(unit)
             main = await self._platform.process_status(handle, pid) if pid is not None else None

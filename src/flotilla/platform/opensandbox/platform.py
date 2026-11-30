@@ -262,6 +262,9 @@ class OpenSandboxPlatform:
     async def process_status(self, handle: InstanceHandle, pid: str) -> ProcessStatus:
         return await (await self._execd_of(handle.iid, stage="run", wait=False)).process_status(pid)
 
+    async def ping(self, handle: InstanceHandle) -> None:
+        await (await self._execd_of(handle.iid, stage="run", wait=False)).ping()
+
     async def write_file(
         self,
         handle: InstanceHandle,
@@ -390,7 +393,8 @@ class OpenSandboxPlatform:
 
         With `wait`, the first request to an instance through either pool is held back until execd answers
         (`_await_execd`), once per instance; the wait itself goes over the maintenance pool. Stop confirmation
-        (`interrupt`, `process_status`) passes `wait=False`: it must answer even when execd does not.
+        (`interrupt`, `process_status`) and the liveness `ping` pass `wait=False`: they must answer even when execd
+        does not.
         """
         unit = await self._unit_of(iid, stage=stage)
         if wait and iid not in self._ready:

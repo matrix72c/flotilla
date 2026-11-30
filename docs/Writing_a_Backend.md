@@ -166,6 +166,7 @@ Never include raw response bodies, credentials, environment values, or command o
 - Record progress in `attempt` when given: set `attempt.sent = True` once the request may have reached the platform, and `attempt.command_id` once the platform assigns an ID. Cancellation uses these to decide whether it must interrupt and confirm.
 - An explicit "busy, not accepted" rejection from the exec channel is `CommandBusy`. Use it only when the platform guarantees the command did not start.
 - `start_process` returns a process ID that `process_status` and `interrupt` accept. `process_status` returns `found=False` when the platform has no record, which the core treats as lost.
+- `ping` asks the instance's exec daemon for liveness without running a command. Return as soon as it answers and raise otherwise; do not wait for the daemon to come up, since the core uses it to review a probe the command channel never answered.
 
 **Files.** `write_file` creates the file with the given numeric `uid`, `gid`, and `mode`, and `read_file` returns raw bytes. Both are binary-safe.
 
