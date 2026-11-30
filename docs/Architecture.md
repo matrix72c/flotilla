@@ -53,7 +53,7 @@ flowchart LR
     API --> Manager[Runtime manager]
     Manager --> Core[Lifecycle core]
     Core --> Platform
-    Platform --> Backend[OpenSandbox current / legacy]
+    Platform --> Backend[OpenSandbox]
     Platform --> Plugin[Backend plugins]
     Harbor[Harbor adapter] --> Open
 ```

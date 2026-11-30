@@ -32,7 +32,7 @@ from flotilla.platform.base import (
     TmpfsMount,
     Topology,
 )
-from flotilla.platform.opensandbox import ExecdSettings, OpenSandboxPlatform, StorageSettings, build
+from flotilla.platform.opensandbox import OpenSandboxPlatform, StorageSettings, build
 from flotilla.platform.opensandbox.execd import BUSYBOX
 from flotilla.platform.opensandbox.filesystem import SHM_SIZE_EXTENSION, UPSTREAM_FILESYSTEM, FilesystemSettings
 from flotilla.platform.opensandbox.network import NetworkSettings
@@ -66,7 +66,6 @@ def _platform(
     *,
     caps: Capabilities,
     storage: StorageSettings = HOST_STORAGE,
-    execd: ExecdSettings | None = None,
     create_fields: dict[str, object] | None = None,
     extensions: dict[str, object] | None = None,
     privileged_extensions: dict[str, object] | None = None,
@@ -82,7 +81,6 @@ def _platform(
         settings=settings,
         storage=storage,
         caps=caps,
-        execd=execd,
         extensions={"project": "p1"} if extensions is None else extensions,
         privileged_extensions=privileged_extensions,
         management_extensions=management_extensions,
@@ -851,7 +849,7 @@ async def test_aclose_closes_shared_client(clock: ManualClock, caps: Capabilitie
 
 
 @pytest.mark.asyncio
-async def test_legacy_execd_settings_reach_command_and_upload(clock: ManualClock, caps: Capabilities) -> None:
+async def test_execd_settings_reach_command_and_upload(clock: ManualClock, caps: Capabilities) -> None:
     seen: list[tuple[str, dict[str, object] | None]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -861,15 +859,21 @@ async def test_legacy_execd_settings_reach_command_and_upload(clock: ManualClock
             return httpx.Response(200, content=b'{"type":"execution_complete"}\n\n')
         return httpx.Response(200)
 
-    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps, execd=ExecdSettings(protocol="legacy"))
+    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
     handle = await clock.run(platform.create(_spec("db")))
     proc_spec = ProcessSpec(argv=("mkdir", "-p", "/x"), uid=0, gid=0, cwd="/", env={}, timeout_s=5.0)
     await clock.run(platform.exec(handle, proc_spec))
     await clock.run(platform.write_file(handle, "/etc/hosts", b"x", mode=0o644, uid=0, gid=0))
     prefix = "/v1/sandboxes/sb-1/proxy/44772"
-    assert [path for path, _ in seen] == [f"{prefix}/ping", f"{prefix}/command", f"{prefix}/files/upload"]
+    assert [path for path, _ in seen] == [
+        f"{prefix}/ping",
+        f"{prefix}/command",
+        f"{prefix}/v1/filesystem/0/0/files/upload",
+    ]
     command = seen[1][1]
-    assert command is not None and "argv" not in command and str(command["command"]).startswith(f"{BUSYBOX} sh -c")
+    assert isinstance(command, dict)
+    argv = command["argv"]
+    assert "command" not in command and isinstance(argv, list) and argv[:2] == [BUSYBOX, "sh"]
 
 
 # ───────────────────────────── execd readiness and proxy routes ─────────────────────────────

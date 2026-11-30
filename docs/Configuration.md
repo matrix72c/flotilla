@@ -44,14 +44,6 @@ A configuration contains exactly one backend table: `[opensandbox]` for the buil
 | `platform_cidrs` | `[]` | Platform infrastructure ranges excluded from `external = "any"`. Required for `external = "any"` with `link = "cidr"` |
 | `max_rules` | `4096` | Maximum rules in one network policy |
 
-`[opensandbox.execd]`:
-
-| Key | Default | Meaning |
-|---|---|---|
-| `protocol` | `"current"` | execd protocol of the deployment: `"current"` or `"legacy"`. There is no automatic fallback |
-
-See the [OpenSandbox backend](backends/opensandbox.md) for the differences.
-
 Filesystem checks run when the explicitly selected backend protocol can express them. An unsupported dialect is `skipped`; behavior that violates the request is `failed`; unavailable tools or an incomplete test are `error`. There is no protocol or runtime fallback. Configuration selects a path but never grants a capability, including `ingress = "sandbox"`.
 
 ### `[storage]` (required)

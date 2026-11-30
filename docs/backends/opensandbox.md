@@ -4,17 +4,11 @@ Set `opensandbox.endpoint` to the server root; the backend appends `/v1`. Creden
 
 Authentication and other non-retryable failures stop readiness/reconciliation polling. A rejected cleanup request stays unconfirmed and never counts as a successful deletion. A definitively rejected create needs no reconciliation; a lost create response or a deadline during creation still does.
 
-## execd protocols
+## execd protocol
 
-| Setting | `current` | `legacy` |
-|---|---|---|
-| Command representation | argv and numeric identity fields | Quoted command string; wrapper applies identity/environment |
-| File routes | `/v1/filesystem/{uid}/{gid}/...` | `/files/...` |
-| Upload ownership | Route selects writing identity | Root writes, then chown and chmod restore requested metadata |
-| Literal upload paths | Identity route contract | Absolute path without `$`; remote expansion is rejected |
-| execd version | 1.1.1 or later (argv requests and identity file routes) | Older execd releases |
+The execd must be release 1.1.1 or later: commands are sent as `argv` requests with numeric identity fields, and file operations use the identity routes `/v1/filesystem/{uid}/{gid}/...`, where the route's identity writes the file with the requested mode. There is no fallback to older command-string or plain `/files/...` routes.
 
-Choose the deployment's actual protocol in `[opensandbox.execd]`; there is no speculative retry using a different protocol. Both paths use the configured BusyBox wrapper (default `/.flotilla/bin/busybox`). Task images must provide the shell/tools their own commands need; Flotilla does not inject a missing `/bin/sh` into arbitrary images.
+Commands run through the configured BusyBox wrapper (default `/.flotilla/bin/busybox`). Task images must provide the shell/tools their own commands need; Flotilla does not inject a missing `/bin/sh` into arbitrary images.
 
 The exec daemon runs as root so it can initialize the sandbox and apply each command's numeric identity, so every task image must declare a root `USER`. Preparation rejects one that does not, rather than deriving a `USER 0:0` image from it: publish the image with `USER 0:0` and declare the application identity with Compose `user`. The deployment must permit the daemon to run as root.
 
@@ -46,7 +40,7 @@ No-network policies use `defaultAction="deny"` with no external allow rules. The
 
 ## Read-only root filesystems, tmpfs and shared memory
 
-Lifecycle filesystem extensions are selected with `opensandbox.filesystem_protocol`, independent of `[opensandbox.execd].protocol`. The default `"upstream"` sends no extension fields and rejects any task requiring these capabilities. `"sandbox-system-v1"` maps Compose `read_only: true`, `tmpfs` and `shm_size` to the internal lifecycle API, checks effective configuration before startup, and treats unsupported requests as non-retryable. These are three independent capabilities; a task requiring any of them is rejected at planning unless the protocol can express it. Flotilla never retries a create after removing filesystem restrictions, and never substitutes a regular directory for tmpfs.
+Lifecycle filesystem extensions are selected with `opensandbox.filesystem_protocol`. The default `"upstream"` sends no extension fields and rejects any task requiring these capabilities. `"sandbox-system-v1"` maps Compose `read_only: true`, `tmpfs` and `shm_size` to the internal lifecycle API, checks effective configuration before startup, and treats unsupported requests as non-retryable. These are three independent capabilities; a task requiring any of them is rejected at planning unless the protocol can express it. Flotilla never retries a create after removing filesystem restrictions, and never substitutes a regular directory for tmpfs.
 
 Nothing measures these capabilities first, and `flotilla probe` does not check them: a platform that cannot honor the fields refuses the create, and the probe measures only isolation. Selecting the protocol is not evidence a server implements it, so before relying on it, open a task declaring `read_only` and `tmpfs` on the actual deployment and observe from inside the sandbox — writes to `/` fail with EROFS, each tmpfs mount has type `tmpfs` with the declared size, mode and owner, and declared writable volumes stay writable.
 
@@ -78,7 +72,7 @@ Service `read_only` protects the root filesystem, including against ordinary roo
 
 ## Compatibility verification
 
-Select each protocol explicitly and run the opt-in real contracts; record server/execd image versions and protocol configuration privately with the results. A local mock contract is not evidence for a real gateway's stream, interrupt, upload, or policy behavior.
+Select each protocol explicitly and run the opt-in real contracts; record server and execd image versions privately with the results. A local mock contract is not evidence for a real gateway's stream, interrupt, upload, or policy behavior.
 
 ```sh
 python -m tests.contract.foreground --config myproject/platform.toml \

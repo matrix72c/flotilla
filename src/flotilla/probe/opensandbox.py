@@ -48,11 +48,14 @@ async def unmounted_mountinfo(platform: Platform, handle: InstanceHandle) -> str
 
     unit = await platform._unit_of(handle.iid, stage="run")
     http = platform._execd_http(handle.iid).with_headers({EXECD_TOKEN_HEADER: unit.token})
-    body = {"cwd": "/", "uid": 0, "gid": 0, "background": False, "timeout": 30000}
-    if platform._execd.protocol == "legacy":
-        body["command"] = "/bin/sh -c 'cat /proc/self/mountinfo'"
-    else:
-        body["argv"] = ["/bin/sh", "-c", "cat /proc/self/mountinfo"]
+    body = {
+        "cwd": "/",
+        "uid": 0,
+        "gid": 0,
+        "background": False,
+        "timeout": 30000,
+        "argv": ["/bin/sh", "-c", "cat /proc/self/mountinfo"],
+    }
     result = fold_exec(parse_events(await http.stream_post("/command", json=body, stage="run", deadline_s=30)))
     if result.exit_code != 0 or result.timed_out:
         raise ValueError("unmounted inspection failed")
@@ -67,7 +70,7 @@ async def authentication(platform: Platform, handle: InstanceHandle, *, run_id: 
 
     unit = await platform._unit_of(handle.iid, stage="run")
     http = platform._execd_http(handle.iid)
-    body = command_body(_sh("true"), background=False, settings=platform._execd)
+    body = command_body(_sh("true"), background=False)
     # Use an owned regular file as the download positive control. System-file access is
     # measured separately; failure there must not obscure authentication on this route.
     file_path = "/tmp/flotilla-auth-probe"

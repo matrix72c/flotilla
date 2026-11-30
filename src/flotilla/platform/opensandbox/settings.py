@@ -34,10 +34,6 @@ class OpenSandboxNetwork(_Model):
         return value
 
 
-class OpenSandboxExecd(_Model):
-    protocol: Literal["current", "legacy"] = "current"
-
-
 class OpenSandbox(BackendSettings):
     """`[opensandbox]`: the built-in backend's table."""
 
@@ -45,7 +41,6 @@ class OpenSandbox(BackendSettings):
     privileged_extensions: dict[str, Any] = Field(default_factory=dict)
     management_extensions: dict[str, Any] = Field(default_factory=dict)
     network: OpenSandboxNetwork = OpenSandboxNetwork()
-    execd: OpenSandboxExecd = OpenSandboxExecd()
     filesystem_protocol: FilesystemProtocol = "upstream"
     create_fields: dict[str, Any] = Field(default_factory=dict)
     group_extension: str | None = (

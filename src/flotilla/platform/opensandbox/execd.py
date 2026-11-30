@@ -1,4 +1,4 @@
-"""Explicit current/legacy execution and file protocols; commands are never replayed."""
+"""Explicit execution and file protocols; commands are never replayed."""
 
 from __future__ import annotations
 
@@ -7,13 +7,12 @@ import base64
 import binascii
 import json
 import math
-import posixpath
 import re
 import secrets
 import shlex
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import quote
 
 from flotilla.platform.base import (
@@ -35,23 +34,15 @@ _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # variable names referenceable
 #: Other names (Docker allows `discovery.type`) travel in `envs` under this prefix plus an index; the wrapper
 #: restores the original name for `env -i`, which clears the alias.
 _ENV_ALIAS = "FLOTILLA_ENV_"
-_CHOWN_TIMEOUT_S = 30.0  # chown after legacy upload
 _SYSTEM_FILES = frozenset({"/etc/hosts", "/etc/resolv.conf"})
 _SYSTEM_FILE_LIMIT = 1024 * 1024
 _SYSTEM_FILE_TIMEOUT_S = 30.0
-#: Under legacy, `envs` first enter execd's outer (non-interactive) bash, where these change the shell itself --
-#: `BASH_ENV` is sourced, `SHELLOPTS=noexec` makes every command silently return 0 (false health check passes),
-#: likewise `BASHOPTS` / `ENV`. Docker has no such layer; reject them.
-LEGACY_UNSAFE_ENV = frozenset({"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"})
-
-ExecdProtocol = Literal["current", "legacy"]
 
 
 @dataclass(frozen=True)
 class ExecdSettings:
-    """Deployment config `[opensandbox.execd]`."""
+    """Exec channel limits, from the `[runtime]` table."""
 
-    protocol: ExecdProtocol = "current"
     output_limit_bytes: int = 8 * 1024 * 1024
     #: One budget for confirming that a timed-out or cancelled command stopped; `runtime.cancel_confirm_timeout_s`.
     confirm_timeout_s: float = 15.0
@@ -92,7 +83,7 @@ def fold_exec(events: Sequence[Mapping[str, Any]]) -> ExecResult:
     gains `\n`; line-based callers (directory listing, log tails, address parsing) are unaffected, but byte-exact
     output must be written to a file and fetched with `read_file`.
 
-    `error.evalue` (or legacy flat `evalue`) must be an integer; success requires `execution_complete`.
+    `error.evalue` (or flat `evalue`) must be an integer; success requires `execution_complete`.
     A missing or invalid terminal event raises ExecOutcomeUnknown with partial output. A negative exit code only
     means signal termination and cannot alone confirm a timeout; the runtime sets timed_out from the local
     deadline plus confirmed remote termination.
@@ -277,7 +268,7 @@ class Execd:
         # The remote deadline is a crash fallback. The local deadline determines
         # timeout attribution, so ordinary signal exits are never called timeouts.
         remote = replace(proc, timeout_s=proc.timeout_s + self.HTTP_SLACK_S)
-        body = command_body(remote, background=False, settings=self.settings)
+        body = command_body(remote, background=False)
         sent = asyncio.Event()
         work = asyncio.create_task(
             self._stream_command(
@@ -340,7 +331,7 @@ class Execd:
 
     async def start_process(self, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> str:
         attempt = attempt if attempt is not None else ExecAttempt()
-        body = command_body(proc, background=True, settings=self.settings)
+        body = command_body(proc, background=True)
         try:
             text = await self._stream_command(body, stage="start", deadline_s=self.HTTP_SLACK_S, attempt=attempt)
             for event in parse_events(text):
@@ -392,30 +383,17 @@ class Execd:
     async def write_file(self, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
         """Fixed-length multipart upload, overwriting with `O_TRUNC`. Not retried.
 
-        `current`: `/v1/filesystem/{uid}/{gid}/files/upload`, written as the target identity.
-        `legacy`: `/files/upload` written by execd (root); for a non-root target, one more exec runs `chown` and
-        resets mode (the kernel clears setuid / setgid when root changes ownership). Unlike `current`: written as
-        root without checking the target's directory write permission; if upload succeeds but `chown` fails, the
-        file exists owned by root and this is reported as `invalid`.
+        `/v1/filesystem/{uid}/{gid}/files/upload`: the route's identity writes the file with the requested mode.
         """
         content_type, body = await asyncio.to_thread(multipart_upload, path, data, mode)
-        if self.settings.protocol == "legacy":
-            # Legacy upload expands `$VAR` in paths via execd's env (`pathutil.ExpandPath`); chown takes it literally.
-            if not posixpath.isabs(path) or "$" in path:
-                raise ValueError(f"legacy execd write_file requires an absolute path without `$`: {path!r}")
-            route = "/files/upload"
-        else:
-            route = f"{identity_prefix(uid, gid)}/files/upload"
         await self._http.request(
             "POST",
-            route,
+            f"{identity_prefix(uid, gid)}/files/upload",
             stage="run",
             idempotent=False,
             content=body,
             headers={"Content-Type": content_type},
         )
-        if self.settings.protocol == "legacy" and (uid, gid) != (0, 0):
-            await self._chown(path, mode=mode, uid=uid, gid=gid)
 
     async def read_file(self, path: str) -> bytes:
         """Download ordinary files; use encoded exec for platform-managed hosts/resolver files.
@@ -464,29 +442,6 @@ class Execd:
             )
         return content
 
-    async def _chown(self, path: str, *, mode: int, uid: int, gid: int) -> None:
-        """Set owner and mode after legacy upload. Applets run via the wrapper's absolute path, not image PATH/tools."""
-        w = BUSYBOX
-        script = '"$0" chown "$1" "$3" && "$0" chmod "$2" "$3"'
-        argv = (w, "sh", "-c", script, w, f"{uid}:{gid}", format(mode & 0o7777, "o"), path)
-        proc = ProcessSpec(argv=argv, uid=0, gid=0, cwd="/", env={}, timeout_s=_CHOWN_TIMEOUT_S)
-        result = await self.exec(proc)
-        if result.timed_out or result.exit_code < 0:
-            raise FlotillaError(
-                f"{path} was written, but setting owner and mode timed out ({_CHOWN_TIMEOUT_S}s)",
-                stage="run",
-                category=ErrorCategory.TRANSIENT,
-                retryable=True,
-            )
-        if result.exit_code != 0:
-            raise FlotillaError(
-                f"{path} was written, but chown {uid}:{gid} / chmod {mode:o} failed (execd must run as root and the"
-                f" wrapper must include both applets): {result.stderr.decode(errors='replace').strip()[-300:]}",
-                stage="run",
-                category=ErrorCategory.INVALID,
-                retryable=False,
-            )
-
     async def _stream_command(
         self,
         body: Mapping[str, Any],
@@ -510,27 +465,14 @@ class Execd:
         )
 
 
-def command_body(proc: ProcessSpec, *, background: bool, settings: ExecdSettings) -> dict[str, Any]:
+def command_body(proc: ProcessSpec, *, background: bool) -> dict[str, Any]:
     """`RunCommandRequest`: the command holds only variable names, values go in `envs`; timeout is in ms.
 
-    `current` sends the wrapped command as `argv`; `legacy` sends `command`: `shlex.join`, split once by execd's
-    shell back into the same argv. Difference: under `legacy`, `envs` enter execd's outer shell before the wrapper
-    clears them, so variables that change outer shell behavior (`LEGACY_UNSAFE_ENV`) are rejected as `invalid`.
+    The wrapped command is sent as `argv`.
     """
     check_env_keys(proc.env)
-    if settings.protocol == "legacy" and (unsafe := sorted(LEGACY_UNSAFE_ENV & set(proc.env))):
-        raise FlotillaError(
-            f"under legacy execd these variables would alter execd's outer shell and cannot be passed: {unsafe}",
-            stage="run",
-            category=ErrorCategory.INVALID,
-            retryable=False,
-        )
     argv = wrap_argv(proc.argv, list(proc.env))
-    body: dict[str, Any] = {"cwd": proc.cwd, "background": background, "uid": proc.uid, "gid": proc.gid}
-    if settings.protocol == "legacy":
-        body["command"] = shlex.join(argv)
-    else:
-        body["argv"] = argv
+    body: dict[str, Any] = {"cwd": proc.cwd, "background": background, "uid": proc.uid, "gid": proc.gid, "argv": argv}
     if proc.env:
         aliases = env_aliases(list(proc.env))
         body["envs"] = {aliases[key]: value for key, value in proc.env.items()}

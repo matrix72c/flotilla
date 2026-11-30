@@ -3,17 +3,14 @@
 Runs against `httpx.MockTransport`. Focus: NDJSON event parsing, line-wise output reconstruction, exit
 code/timeout normalization, `env -i` restoring the environment by name only (values go via `envs`), no
 command retries plus an overall deadline, fixed-length multipart upload (avoiding streamed chunking),
-downloading bytes; `command` quoting and post-upload `chown` for the `legacy` protocol. See
-docs/backends/opensandbox.md.
+downloading bytes. See docs/backends/opensandbox.md.
 """
 
 from __future__ import annotations
 
 import base64
 import json
-import os
 import secrets
-import shlex
 import subprocess
 import sys
 import threading
@@ -43,7 +40,6 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 CURRENT = ExecdSettings()
-LEGACY = ExecdSettings(protocol="legacy")
 
 
 def _execd(handler: Handler, clock: ManualClock, settings: ExecdSettings = CURRENT) -> Execd:
@@ -175,9 +171,7 @@ def test_check_env_keys_accepts_docker_style_names() -> None:
 
 
 def test_names_sh_cannot_reference_travel_under_aliases() -> None:
-    body = command_body(
-        _proc(("true",), env={"K": "1", "discovery.type": "single-node"}), background=False, settings=CURRENT
-    )
+    body = command_body(_proc(("true",), env={"K": "1", "discovery.type": "single-node"}), background=False)
     assert body["envs"] == {"K": "1", "FLOTILLA_ENV_0": "single-node"}
     assert "single-node" not in json.dumps(body["argv"])  # values only in envs
 
@@ -447,20 +441,16 @@ async def test_read_file_404_is_not_found(clock: ManualClock) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["/etc/hosts", "/etc/resolv.conf"])
 @pytest.mark.parametrize("payload", [b"", b"no newline", b"CR\r\nLF\n", bytes(range(256))])
-@pytest.mark.parametrize("settings", [CURRENT, LEGACY])
-async def test_system_file_encoded_exec_is_byte_exact(
-    clock: ManualClock, path: str, payload: bytes, settings: ExecdSettings
-) -> None:
+async def test_system_file_encoded_exec_is_byte_exact(clock: ManualClock, path: str, payload: bytes) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/command"
         body = json.loads(request.content)
-        command = body["argv"] if settings.protocol == "current" else body["command"]
-        assert "base64" in command and path in command
+        assert "base64" in body["argv"] and path in body["argv"]
         encoded = base64.b64encode(payload).decode()
         events = [json.dumps({"type": "stdout", "text": encoded[i : i + 64]}) for i in range(0, len(encoded), 64)]
         return httpx.Response(200, text=_sse(*events, '{"type":"execution_complete"}'))
 
-    assert await clock.run(_execd(handler, clock, settings).read_file(path)) == payload
+    assert await clock.run(_execd(handler, clock).read_file(path)) == payload
 
 
 @pytest.mark.asyncio
@@ -502,210 +492,6 @@ async def test_system_file_auth_failure_never_falls_back(clock: ManualClock) -> 
     assert calls == ["/command"]
 
 
-# ───────────────────────────── legacy protocol ─────────────────────────────
-
-
-HOSTILE_ARGS = (
-    "",  # empty argument
-    "a b",
-    "tab\there",
-    "nl\nx",
-    "crlf\r\n",
-    "back\\\nslash",
-    "-n",
-    "--",
-    "$HOME",
-    "${HOME}",
-    "$(id)",
-    "`id`",
-    "!!",
-    "~",
-    "a=~",
-    "*",
-    "{a,b}",
-    "#c",
-    "'\"",
-    "non-ASCII café-ünïcode\u2028😀",
-)
-
-
-@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
-def test_legacy_command_reproduces_argv_and_env_in_a_real_shell(
-    shell: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """execd's legacy mode runs `<shell> -c <command>` with the request envs layered over execd's environment:
-    verify against a real shell that one round of word splitting yields the original argv, and that the
-    process environment is exactly `proc.env`.
-
-    The wrapper is a script forwarding sh / env / awk / id to the system tools instead of busybox.
-    """
-    import flotilla.platform.opensandbox.execd as execd_module
-
-    if not Path(shell).exists():
-        pytest.skip(f"no {shell}")
-    bb = tmp_path / "bb"
-    bb.write_text(
-        '#!/bin/sh\napp=$1; shift\ncase $app in sh) exec /bin/sh "$@";; env) exec /usr/bin/env "$@";;\n'
-        '  awk) exec /usr/bin/awk "$@";; id) exec /usr/bin/id "$@";; esac\nexit 99\n'
-    )
-    bb.chmod(0o755)
-    monkeypatch.setattr(execd_module, "BUSYBOX", str(bb))
-    settings = ExecdSettings(protocol="legacy")
-    for env in (
-        {"K": "s3cr'et $(id) `id` value", "PATH": "/usr/bin:/bin", "HOME": "/explicit"},
-        {"K": "s3cr'et", "discovery.type": "single-node $(id)", "APT::Get::X": "true", "a b'c": "v", "PATH": "/bin"},
-    ):
-
-        def run(argv: tuple[str, ...], env: dict[str, str] = env) -> list[str]:
-            body = command_body(_proc(argv, env=env), background=False, settings=settings)
-            assert "canary" not in body["command"] and "s3cr" not in body["command"]  # values only in envs
-            noisy = {"PATH": "/usr/bin:/bin", "IFS": "x", "NOISE": "1", **body["envs"]}
-            out = subprocess.run([shell, "-c", body["command"]], env=noisy, capture_output=True, check=True).stdout
-            return out.decode().split("\0")[:-1]
-
-        assert run(("/usr/bin/printf", "%s\\0", *HOSTILE_ARGS)) == list(HOSTILE_ARGS)
-        expected = [f"{k}={v}" for k, v in env.items()]
-        if "HOME" not in env:
-            expected.append(f"HOME={_passwd_home()}")
-        assert sorted(run(("/usr/bin/env", "-0"))) == sorted(expected)
-
-
-def _passwd_home() -> str:
-    """HOME the wrapper resolves for the current uid when the request sets none."""
-    import pwd
-
-    try:
-        return pwd.getpwuid(os.getuid()).pw_dir or "/"
-    except KeyError:
-        return "/"
-
-
-def test_legacy_and_current_bodies_differ_only_in_command_field() -> None:
-    proc = _proc(("true",), env={"A": "1"}, timeout_s=2.0)
-    current = command_body(proc, background=True, settings=CURRENT)
-    legacy = command_body(proc, background=True, settings=LEGACY)
-    assert current.pop("argv") == shlex.split(legacy.pop("command"))
-    assert (
-        current
-        == legacy
-        == {"cwd": "/work", "background": True, "uid": 1000, "gid": 1000, "envs": {"A": "1"}, "timeout": 2000}
-    )
-
-
-@pytest.mark.asyncio
-async def test_legacy_write_file_as_root_uses_plain_route_without_chown(clock: ManualClock) -> None:
-    paths: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
-        return httpx.Response(200)
-
-    await clock.run(_execd(handler, clock, LEGACY).write_file("/etc/hosts", b"x", mode=0o644, uid=0, gid=0))
-    assert paths == ["/files/upload"]
-
-
-@pytest.mark.asyncio
-async def test_legacy_write_file_non_root_chowns_then_restores_mode(clock: ManualClock) -> None:
-    calls: list[tuple[str, object]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/files/upload":
-            calls.append(("upload", bytes(request.content)))
-            return httpx.Response(200)
-        calls.append(("command", json.loads(request.content)))
-        return httpx.Response(200, content=_sse('{"type":"execution_complete"}'))
-
-    await clock.run(_execd(handler, clock, LEGACY).write_file("/srv/a b.txt", b"data", mode=0o4750, uid=1000, gid=1001))
-    assert [kind for kind, _ in calls] == ["upload", "command"]
-    assert b'{"path": "/srv/a b.txt", "mode": 4750}' in calls[0][1]  # type: ignore[operator]
-    cmd = calls[1][1]
-    assert isinstance(cmd, dict) and cmd["uid"] == 0 and cmd["gid"] == 0 and "envs" not in cmd
-    # Original argv after wrapping: chown and chmod via busybox (root changing the owner clears the setuid
-    # bit, so mode must be reset); paths with spaces are safe too.
-    inner = shlex.split(cmd["command"])
-    inner = inner[inner.index("flotilla") + 1 :]
-    assert inner == [
-        BUSYBOX,
-        "sh",
-        "-c",
-        '"$0" chown "$1" "$3" && "$0" chmod "$2" "$3"',
-        BUSYBOX,
-        "1000:1001",
-        "4750",
-        "/srv/a b.txt",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_legacy_write_file_chown_failure_is_invalid(clock: ManualClock) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/files/upload":
-            return httpx.Response(200)
-        return httpx.Response(
-            200,
-            content=_sse(
-                '{"type":"stderr","text":"chown: Operation not permitted"}', '{"type":"error","error":{"evalue":"1"}}'
-            ),
-        )
-
-    with pytest.raises(FlotillaError) as exc:
-        await clock.run(_execd(handler, clock, LEGACY).write_file("/f", b"x", mode=0o600, uid=1000, gid=1000))
-    assert exc.value.category is ErrorCategory.INVALID and not exc.value.retryable
-    assert "Operation not permitted" in str(exc.value)
-
-
-@pytest.mark.asyncio
-async def test_legacy_write_file_upload_failure_skips_chown(clock: ManualClock) -> None:
-    paths: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
-        return httpx.Response(500)
-
-    with pytest.raises(FlotillaError):
-        await clock.run(_execd(handler, clock, LEGACY).write_file("/f", b"x", mode=0o600, uid=1000, gid=1000))
-    assert paths == ["/files/upload"]  # no retry, and no chown after the failure
-
-
-@pytest.mark.parametrize("path", ["rel", "/srv/$HOME/f", "/srv/${X}"])
-@pytest.mark.asyncio
-async def test_legacy_write_file_rejects_relative_or_expandable_path(clock: ManualClock, path: str) -> None:
-    # Legacy upload expands `$VAR` using execd's environment while the following chown takes the literal
-    # path: the two steps would hit different files.
-    calls = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        return httpx.Response(200)
-
-    with pytest.raises(ValueError):
-        await clock.run(_execd(handler, clock, LEGACY).write_file(path, b"", mode=0o600, uid=1000, gid=1000))
-    assert calls == 0
-
-
-@pytest.mark.parametrize("key", ["BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"])
-def test_legacy_rejects_env_that_alters_outer_shell(key: str) -> None:
-    # E.g. SHELLOPTS=noexec makes the outer bash silently return 0 and a health check falsely pass; the
-    # current protocol has no outer shell and is unaffected.
-    with pytest.raises(FlotillaError) as exc:
-        command_body(_proc(("true",), env={key: "x"}), background=False, settings=LEGACY)
-    assert exc.value.category is ErrorCategory.INVALID
-    command_body(_proc(("true",), env={key: "x"}), background=False, settings=CURRENT)
-
-
-@pytest.mark.asyncio
-async def test_legacy_write_file_chown_timeout_is_transient(clock: ManualClock) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/files/upload":
-            return httpx.Response(200)
-        return httpx.Response(200, content=_sse('{"type":"error","error":{"evalue":"-1"}}'))
-
-    with pytest.raises(FlotillaError) as exc:
-        await clock.run(_execd(handler, clock, LEGACY).write_file("/f", b"x", mode=0o600, uid=1000, gid=1000))
-    assert exc.value.category is ErrorCategory.TRANSIENT and exc.value.retryable
-
-
 @pytest.mark.asyncio
 async def test_download_stops_oversized_stream_without_retry(clock: ManualClock) -> None:
     calls = 0
@@ -724,10 +510,8 @@ async def test_download_stops_oversized_stream_without_retry(clock: ManualClock)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("protocol", ["current", "legacy"])
-async def test_command_id_is_observed_before_stream_finishes(protocol: str) -> None:
+async def test_command_id_is_observed_before_stream_finishes() -> None:
     import asyncio
-    from typing import Literal, cast
 
     from flotilla.platform.base import ExecAttempt
     from flotilla.platform.clock import SystemClock
@@ -744,7 +528,7 @@ async def test_command_id_is_observed_before_stream_finishes(protocol: str) -> N
         base_url="http://execd.test",
         transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=Stream())),
     ) as client:
-        execd = Execd(Http(client, SystemClock()), ExecdSettings(protocol=cast(Literal["current", "legacy"], protocol)))
+        execd = Execd(Http(client, SystemClock()), ExecdSettings())
         attempt = ExecAttempt()
         task = asyncio.create_task(execd.exec(_proc(("true",)), attempt=attempt))
         async with asyncio.timeout(1):
@@ -764,10 +548,9 @@ async def test_execution_output_is_bounded_without_fabricating_exit(clock: Manua
         await clock.run(_execd(handler, clock, ExecdSettings(output_limit_bytes=128)).exec(_proc(("noisy",))))
 
 
-@pytest.mark.parametrize("protocol", ["current", "legacy"])
 @pytest.mark.parametrize("background", [False, True])
 def test_home_defaults_follow_execution_user_and_preserve_overrides(
-    protocol: str, background: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    background: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Execute the wire command, with passwd/id fixtures standing in for the sandbox."""
     import flotilla.platform.opensandbox.execd as execd_module
@@ -787,15 +570,13 @@ def test_home_defaults_follow_execution_user_and_preserve_overrides(
     )
     bb.chmod(0o755)
     monkeypatch.setattr(execd_module, "BUSYBOX", str(bb))
-    settings = ExecdSettings(protocol=protocol)  # type: ignore[arg-type]
 
     def execute(uid: int, explicit: dict[str, str] | None = None) -> dict[str, str]:
         uid_file.write_text(str(uid))
         proc = ProcessSpec(("/usr/bin/env", "-0"), uid, uid, "/", explicit or {}, 10)
-        body = command_body(proc, background=background, settings=settings)
-        argv = body.get("argv") or ["/bin/bash", "-c", body["command"]]
+        body = command_body(proc, background=background)
         result = subprocess.run(
-            argv,
+            body["argv"],
             env={"HOME": "/daemon-home", "EXECD_ACCESS_TOKEN": "must-not-leak", **body.get("envs", {})},
             capture_output=True,
             check=True,
