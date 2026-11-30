@@ -965,47 +965,13 @@ async def test_stop_confirmation_does_not_wait_for_execd(clock: ManualClock, cap
 
 
 @pytest.mark.asyncio
-async def test_missing_proxy_route_is_rebuilt_and_the_request_resent(clock: ManualClock, caps: Capabilities) -> None:
-    # The proxy answers a sandbox it holds no route for with a plain-text 404; one detail read rebuilds the route
-    # (`10-api-usage.md`), after which the request is sent again at once.
-    sent: list[str] = []
-    commands = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal commands
-        path = request.url.path
-        sent.append(f"{request.method} {path}")
-        if path == "/v1/sandboxes/sb-1":
-            return httpx.Response(200, json={"id": "sb-1", "status": {"state": "Running"}})
-        if path.endswith("/command"):
-            commands += 1
-            return ROUTE_NOT_FOUND if commands == 1 else _execd_ready(path)
-        return httpx.Response(200)
-
-    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
-    handle = await clock.run(platform.create(_spec("db")))
-    result = await clock.run(platform.exec(handle, ProcessSpec(("true",), 0, 0, "/", {}, 5)))
-    assert result.exit_code == 0
-    assert sent == [
-        f"GET {PROXY}/ping",
-        f"POST {PROXY}/command",
-        "GET /v1/sandboxes/sb-1",
-        f"POST {PROXY}/command",
-    ]
-    assert clock.monotonic() == 0.0
-
-
-@pytest.mark.asyncio
 async def test_deleted_sandbox_is_not_found_through_the_proxy(clock: ManualClock, caps: Capabilities) -> None:
-    # A deleted sandbox gets the proxy's missing-route answer as well. The detail read tells it apart, so stop
-    # confirmation still sees a lost record and a command fails as `not_found`, never as an unknown outcome.
+    # A deleted sandbox gets the proxy's plain-text 404. Like every 404 it is `not_found` at once, with no detail
+    # read: stop confirmation sees a lost record and a command fails as `not_found`, never as an unknown outcome.
     sent: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        path = request.url.path
-        sent.append(f"{request.method} {path}")
-        if path == "/v1/sandboxes/sb-1":
-            return httpx.Response(404, json={"detail": {"code": "NOT_FOUND", "message": "sandbox not found"}})
+        sent.append(f"{request.method} {request.url.path}")
         return ROUTE_NOT_FOUND
 
     platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
@@ -1015,18 +981,8 @@ async def test_deleted_sandbox_is_not_found_through_the_proxy(clock: ManualClock
         await clock.run(platform.exec(handle, ProcessSpec(("hang",), 0, 0, "/", {}, 5)))
     assert error.value.category is ErrorCategory.NOT_FOUND and not error.value.retryable
     # The message carries the request's path, which starts at the proxy prefix.
-    assert str(error.value) == (
-        f"POST {PROXY.removeprefix('/v1')}/command: HTTP 404 (sandbox route not found): "
-        "the platform no longer lists the sandbox"
-    )
-    assert sent == [
-        f"GET {PROXY}/command/status/cmd",
-        "GET /v1/sandboxes/sb-1",
-        f"GET {PROXY}/ping",
-        "GET /v1/sandboxes/sb-1",
-        f"POST {PROXY}/command",
-        "GET /v1/sandboxes/sb-1",
-    ]
+    assert str(error.value) == f"POST {PROXY.removeprefix('/v1')}/command: HTTP 404"
+    assert sent == [f"GET {PROXY}/command/status/cmd", f"GET {PROXY}/ping", f"POST {PROXY}/command"]
     assert clock.monotonic() == 0.0
 
 

@@ -35,7 +35,7 @@ from flotilla.platform.opensandbox import address
 from flotilla.platform.opensandbox.execd import Execd, ExecdSettings
 from flotilla.platform.opensandbox.filesystem import SHM_SIZE_EXTENSION, UPSTREAM_FILESYSTEM, FilesystemSettings
 from flotilla.platform.opensandbox.http import DEFAULT_RETRY, Http, RetryPolicy
-from flotilla.platform.opensandbox.lifecycle import Lifecycle, sandbox_path
+from flotilla.platform.opensandbox.lifecycle import Lifecycle
 from flotilla.platform.opensandbox.network import NetworkSettings, compile_policy
 from flotilla.platform.opensandbox.storage import StorageSettings, compile_volumes
 
@@ -501,11 +501,7 @@ def build(
     workload = Http(workload_client, clock, retry, slots=asyncio.Semaphore(max_connections))
 
     def proxied(pool: Http, iid: str) -> Http:
-        # A proxy route that has gone missing is rebuilt by one detail read (`10-api-usage.md`); the same read
-        # tells a deleted sandbox from a missing route.
-        return pool.with_prefix(f"/sandboxes/{quote(iid, safe='')}/proxy/{execd_port}").with_route_rebuild(
-            lambda: control.request("GET", sandbox_path(iid), stage="run", idempotent=True)
-        )
+        return pool.with_prefix(f"/sandboxes/{quote(iid, safe='')}/proxy/{execd_port}")
 
     async def close() -> None:
         # Close all pools even if one transport close fails.
