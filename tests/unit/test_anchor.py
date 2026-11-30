@@ -1,4 +1,4 @@
-"""Unit tests for `Anchor`: startup order, renewal, grace-period pause, TTL-bound loss, directory ops."""
+"""Unit tests for `Anchor`: startup order, renewal, grace-period pause, TTL-bound loss, directory ops, replacement."""
 
 from __future__ import annotations
 
@@ -8,7 +8,15 @@ from datetime import datetime
 import pytest
 
 from flotilla.core import labels
-from flotilla.core.anchor import EXPIRY_MARGIN_S, Anchor, AnchorSettings
+from flotilla.core.anchor import (
+    EXPIRY_MARGIN_S,
+    REPLACE_MIN_INTERVAL_S,
+    REPLACE_RETRY_S,
+    SICK_AFTER_S,
+    SICK_MIN_FAILURES,
+    Anchor,
+    AnchorSettings,
+)
 from flotilla.platform.base import (
     ErrorCategory,
     ExecOutcomeUnknown,
@@ -875,3 +883,157 @@ def test_management_mounts_must_not_overlap_the_inputs_mount() -> None:
     AnchorSettings(image="x", management_mounts=(mount,))  # no input roots: path is free
     with pytest.raises(ValueError, match="overlap"):
         AnchorSettings(image="x", management_mounts=(mount,), inputs=("datasets",))
+
+
+# ───────────────────────────── Replacement ─────────────────────────────
+
+
+def _iid(anchor: Anchor) -> str:
+    assert anchor.iid is not None
+    return anchor.iid
+
+
+def _lose_commands(platform: FakePlatform, iid: str, count: int) -> None:
+    """Make the next `count` commands to `iid` lose their response; the instance answers normally around them."""
+    answer = platform.exec_handler
+    left = count
+
+    def execute(current: str, proc: ProcessSpec) -> ExecResult:
+        nonlocal left
+        if current == iid and left > 0:
+            left -= 1
+            raise ExecOutcomeUnknown("command response was lost")
+        return answer(current, proc)
+
+    platform.set_exec_handler(execute)
+
+
+async def _lose(
+    anchor: Anchor, platform: FakePlatform, clock: ManualClock, count: int, *, read_only: bool = False
+) -> None:
+    """Run `count` operations on the anchor, each losing its response."""
+    _lose_commands(platform, _iid(anchor), count)
+    for _ in range(count):
+        operation = (
+            anchor.exists("launches/L1/t1", stage="run")
+            if read_only
+            else anchor.mkdir("launches/L1/t1", stage="prepare")
+        )
+        with pytest.raises(FlotillaError):
+            await clock.run(operation)
+
+
+@pytest.mark.asyncio
+async def test_anchor_that_loses_its_requests_is_replaced(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree
+) -> None:
+    anchor = await _started(platform, clock)
+    old = _iid(anchor)
+    await _lose(anchor, platform, clock, SICK_MIN_FAILURES)
+    await clock.advance(60.0)
+    assert platform.calls["create"] == 2
+    assert anchor.iid != old and platform.iids() == [anchor.iid]
+    [state] = await platform.list(labels.anchor_labels("L1"))
+    assert state.iid == anchor.iid
+    await anchor.mkdir("launches/L1/t1", stage="prepare")  # the launch goes on
+    await clock.advance(SETTINGS.lost_after_s)  # on a replacement that is renewed as the anchor was
+    anchor.ensure_alive("prepare")
+
+
+@pytest.mark.asyncio
+async def test_a_hiccup_does_not_replace_the_anchor(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree
+) -> None:
+    anchor = await _started(platform, clock)
+    old = _iid(anchor)
+    await _lose(anchor, platform, clock, SICK_MIN_FAILURES - 1)
+    await clock.advance(1.0)
+    assert platform.calls["create"] == 1
+    await clock.advance(SICK_AFTER_S)
+    await _lose(anchor, platform, clock, 1)  # the earlier losses are out of the window now
+    await clock.advance(60.0)
+    assert platform.calls["create"] == 1 and anchor.iid == old
+
+
+@pytest.mark.asyncio
+async def test_paused_launch_is_left_to_the_ttl_logic(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree
+) -> None:
+    for _ in range(1000):  # every renewal fails: the whole platform may be down
+        platform.inject_fault("renew", _transient())
+    anchor = await _started(platform, clock)
+    await clock.advance(SETTINGS.grace_s)
+    assert anchor.paused
+    await _lose(anchor, platform, clock, SICK_MIN_FAILURES, read_only=True)
+    await clock.advance(1.0)
+    assert platform.calls["create"] == 1
+    platform.clear_faults()
+    await clock.advance(SETTINGS.retry_interval_s)
+    assert not anchor.paused
+    await _lose(anchor, platform, clock, 1)
+    await clock.advance(1.0)
+    assert platform.calls["create"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_is_not_replaced_again_at_once(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree
+) -> None:
+    anchor = await _started(platform, clock)
+    await _lose(anchor, platform, clock, SICK_MIN_FAILURES)
+    await clock.advance(60.0)
+    fresh = _iid(anchor)
+    await _lose(anchor, platform, clock, SICK_MIN_FAILURES)  # it loses requests as well
+    await clock.advance(1.0)
+    assert platform.calls["create"] == 2 and anchor.iid == fresh
+    await clock.advance(REPLACE_MIN_INTERVAL_S)
+    await _lose(anchor, platform, clock, 1)
+    await clock.advance(60.0)
+    assert platform.calls["create"] == 3 and anchor.iid != fresh
+
+
+@pytest.mark.asyncio
+async def test_close_during_a_replacement_leaves_no_instance(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree
+) -> None:
+    anchor = await _started(platform, clock)
+    platform.create_status = InstanceStatus.PENDING  # the replacement never gets running
+    await _lose(anchor, platform, clock, SICK_MIN_FAILURES)
+    await clock.advance(5.0)
+    assert len(platform.instances()) == 2
+    await anchor.close()
+    assert platform.instances() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("category", [ErrorCategory.INVALID, ErrorCategory.RATE_LIMITED])
+async def test_answered_failures_do_not_count_towards_a_replacement(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree, category: ErrorCategory
+) -> None:
+    anchor = await _started(platform, clock)
+    for _ in range(SICK_MIN_FAILURES):
+        platform.inject_fault(
+            "exec",
+            FlotillaError("refused", stage="run", category=category, retryable=category is ErrorCategory.RATE_LIMITED),
+        )
+        with pytest.raises(FlotillaError):
+            await clock.run(anchor.mkdir("launches/L1/t1", stage="prepare"))
+    await clock.advance(1.0)
+    assert platform.calls["create"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_that_cannot_start_is_retried_without_holding_back_the_anchor(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree
+) -> None:
+    anchor = await _started(platform, clock)
+    old = _iid(anchor)
+    await _lose(anchor, platform, clock, SICK_MIN_FAILURES - 1)
+    platform.inject_fault("create", _transient())
+    await _lose(anchor, platform, clock, 1)
+    await clock.advance(1.0)
+    assert platform.calls["create"] == 2 and len(platform.instances()) == 1
+    await anchor.mkdir("launches/L1/t1", stage="prepare")  # it answers again; nothing waits for the replacement
+    assert anchor.iid == old
+    await clock.advance(REPLACE_RETRY_S + 60.0)
+    assert platform.calls["create"] == 3 and anchor.iid != old
