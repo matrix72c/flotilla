@@ -6,6 +6,8 @@ import asyncio
 import contextlib
 import logging
 import posixpath
+from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -41,6 +43,19 @@ _ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
 # The launch is lost this long before the anchor's TTL, measured from the send time of the last successful renewal:
 # covers clock skew between the client's absolute expiry and the platform clock.
 EXPIRY_MARGIN_S = 60.0
+
+# The command service of an anchor can degrade for the rest of the launch's life while the control plane keeps
+# renewing it, and every directory operation of the launch goes through that one instance. A healthy anchor loses
+# a few requests a minute at most and a hiccup some forty in two minutes; a degraded one lost about sixty a minute
+# for good, next to requests it still answered. An anchor with at least SICK_MIN_FAILURES lost requests in the last
+# SICK_AFTER_S is replaced by a fresh instance on the same storage: requests that fail stay failed, later ones go to
+# the replacement. One replaced less than REPLACE_MIN_INTERVAL_S ago is left alone, so an outage of the whole
+# platform cannot cycle anchors.
+SICK_AFTER_S = 600.0
+SICK_MIN_FAILURES = 100
+REPLACE_ATTEMPTS = 5
+REPLACE_RETRY_S = 60.0
+REPLACE_MIN_INTERVAL_S = 300.0
 
 
 @dataclass(frozen=True)
@@ -134,6 +149,9 @@ class Anchor:
         self._slots = asyncio.Semaphore(settings.concurrency)  # bounds requests to the command service
         self._pause_reported = False
         self._renewer: asyncio.Task[None] | None = None
+        self._requests: deque[float] = deque()  # completion time of each request lost in the last SICK_AFTER_S
+        self._replacing: asyncio.Task[None] | None = None
+        self._replaced_at: float | None = None  # t of the last adoption of a replacement
         self._started = False
         self._ready = False
         self._closed = False
@@ -173,6 +191,9 @@ class Anchor:
         if self._renewer is not None and not self._renewer.done():
             self._renewer.cancel()
             await asyncio.wait({self._renewer})
+        if self._replacing is not None and not self._replacing.done():  # its start deletes what it created
+            self._replacing.cancel()
+            await asyncio.wait({self._replacing})
         if self._handle is not None:
             try:
                 await self._platform.delete(self._handle.iid)
@@ -231,6 +252,8 @@ class Anchor:
         self.deactivated.set()
         if self._renewer is not None and self._renewer is not asyncio.current_task():
             self._renewer.cancel()
+        if self._replacing is not None:
+            self._replacing.cancel()
 
     async def mkdir(self, key: str, *, stage: Stage) -> None:
         await self._run(("mkdir", "-p", "--", self._path(key)), stage)
@@ -263,7 +286,9 @@ class Anchor:
         assert self._handle is not None
         try:
             async with self._slots:
-                await self._platform.write_file(self._handle, self._path(key), data, mode=mode, uid=0, gid=0)
+                await self._request(
+                    lambda: self._platform.write_file(self._current(), self._path(key), data, mode=mode, uid=0, gid=0)
+                )
         except FlotillaError as exc:
             raise at_stage(exc, stage) from exc
         if (uid, gid) != (0, 0):
@@ -273,10 +298,9 @@ class Anchor:
     async def download(self, key: str, *, stage: Stage) -> bytes:
         """Read back `key` from shared storage."""
         self.ensure_alive(stage)
-        assert self._handle is not None
         try:
             async with self._slots:
-                return await self._platform.read_file(self._handle, self._path(key))
+                return await self._request(lambda: self._platform.read_file(self._current(), self._path(key)))
         except FlotillaError as exc:
             raise at_stage(exc, stage) from exc
 
@@ -292,10 +316,9 @@ class Anchor:
         ):
             raise ValueError(f"not an Anchor image path: {path!r}")
         self.ensure_alive(stage)
-        assert self._handle is not None
         try:
             async with self._slots:
-                return await self._platform.read_file(self._handle, path)
+                return await self._request(lambda: self._platform.read_file(self._current(), path))
         except FlotillaError as exc:
             raise at_stage(exc, stage) from exc
 
@@ -480,9 +503,83 @@ class Anchor:
         return result
 
     async def _exec(self, proc: ProcessSpec) -> ExecResult:
-        assert self._handle is not None
         async with self._slots:
-            return await self._platform.exec(self._handle, proc)
+            return await self._request(lambda: self._platform.exec(self._current(), proc))
+
+    def _current(self) -> InstanceHandle:
+        assert self._handle is not None
+        return self._handle
+
+    async def _request[T](self, send: Callable[[], Awaitable[T]]) -> T:
+        """One request to the anchor's command service; a lost one counts towards replacing the anchor."""
+        try:
+            result = await send()
+        except FlotillaError as exc:
+            # Only a lost response or a transport failure leaves the service unanswered; any other error is its answer.
+            if isinstance(exc, ExecOutcomeUnknown) or (exc.retryable and exc.category is ErrorCategory.TRANSIENT):
+                self._lost()
+            raise
+        return result
+
+    def _lost(self) -> None:
+        now = self._clock.monotonic()
+        self._requests.append(now)
+        while self._requests and self._requests[0] <= now - SICK_AFTER_S:
+            self._requests.popleft()
+        if len(self._requests) < SICK_MIN_FAILURES or self._replacing is not None:
+            return
+        # A pause (renewal overdue) may be the whole platform and is left to the TTL logic.
+        if self.paused or self._closed or self.deactivated.is_set():
+            return
+        if self._replaced_at is not None and now - self._replaced_at < REPLACE_MIN_INTERVAL_S:
+            return
+        log.error(
+            "anchor %s lost %d requests in %.0fs; replacing it", self._current().iid, len(self._requests), SICK_AFTER_S
+        )
+        self._replacing = asyncio.create_task(self._replace())
+        self._replacing.add_done_callback(self._replaced)
+
+    def _replaced(self, task: asyncio.Task[None]) -> None:
+        self._replacing = None
+        if not task.cancelled() and task.exception() is not None:
+            log.error("Replacing anchor %s failed: %r", self.launch_id, task.exception())
+
+    async def _replace(self) -> None:
+        old = self._current()
+        for attempt in range(1, REPLACE_ATTEMPTS + 1):
+            if self._closed or self.deactivated.is_set():
+                return
+            replacement = Anchor(self._platform, self._clock, self.launch_id, self._settings)
+            try:
+                await replacement.start()
+            except FlotillaError as exc:
+                log.warning("anchor %s: replacement %d/%d could not start: %s", old.iid, attempt, REPLACE_ATTEMPTS, exc)
+                if attempt < REPLACE_ATTEMPTS:
+                    await self._clock.sleep(REPLACE_RETRY_S)
+                continue
+            if self._closed or self.deactivated.is_set():
+                await replacement.close()
+                return
+            await self._adopt(replacement)
+            log.warning("anchor %s replaced by %s", old.iid, self._current().iid)
+            try:
+                await self._platform.delete(old.iid)
+            except FlotillaError as exc:
+                log.warning("Deleting the replaced anchor %s failed, leaving it to the platform TTL: %s", old.iid, exc)
+            return
+        log.error("anchor %s lost its requests and none of %d replacements could start", old.iid, REPLACE_ATTEMPTS)
+
+    async def _adopt(self, replacement: Anchor) -> None:
+        """Take over the replacement's instance and renewal clock; this anchor's renewer continues from there."""
+        renewers = {t for anchor in (self, replacement) if (t := anchor._renewer) is not None}
+        for renewer in renewers:
+            renewer.cancel()
+        self._handle, self._last_renewed = replacement._handle, replacement._last_renewed
+        self._pause_reported = False
+        self._requests.clear()
+        self._replaced_at = self._clock.monotonic()
+        self._renewer = asyncio.create_task(self._renew_loop())
+        await asyncio.wait(renewers)
 
     async def _start(self) -> None:
         s = self._settings
