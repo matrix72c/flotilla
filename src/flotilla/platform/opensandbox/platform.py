@@ -74,6 +74,12 @@ def _label_key(labels: Mapping[str, str]) -> frozenset[tuple[str, str]]:
     return frozenset(labels.items())
 
 
+def _runtime_family(extensions: Mapping[str, Any]) -> str:
+    """Family prefix of the runtime an extension set selects ("" when it does not say)."""
+    runtime = str(extensions.get("runtimeClassName", "")).lower()
+    return runtime.replace("/", "-").partition("-")[0]
+
+
 def _filesystem_matches(effective: FilesystemState | None, requested: FilesystemState) -> bool:
     """An explicit shm size must be echoed exactly; without one, any platform default is acceptable."""
     if effective is None:
@@ -372,6 +378,8 @@ class OpenSandboxPlatform:
             extensions[self._group_extension] = spec.group
         extensions.update(self._filesystem.extensions(spec))
         extensions.update({DEVICE_EXTENSIONS[device]: "true" for device in sorted(spec.devices)})
+        # The platform's create API refuses volume ownership declarations on sysbox runtimes (sandbox-docs 42 §6).
+        ownership = self._volume_ownership and _runtime_family(extensions) != "sysbox"
         resources = {"cpu": spec.resources.cpu, "memory": spec.resources.memory}
         body: dict[str, Any] = {
             **self._create_fields,
@@ -381,7 +389,7 @@ class OpenSandboxPlatform:
             "timeout": spec.timeout_seconds,
             "resourceLimits": resources,
             "resourceRequests": dict(resources),
-            "volumes": compile_volumes(spec.volumes, self._storage, self._inputs, ownership=self._volume_ownership),
+            "volumes": compile_volumes(spec.volumes, self._storage, self._inputs, ownership=ownership),
             "networkPolicy": compile_policy(spec.external, [], self._settings),
             "env": {EXECD_TOKEN_ENV: token},
             **self._filesystem.compile(spec),

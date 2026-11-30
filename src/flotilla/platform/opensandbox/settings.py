@@ -51,5 +51,6 @@ class OpenSandbox(BackendSettings):
     max_connections: PositiveInt = 100
     # Declare uid/gid/mode on volume entries so the mount point is owned by the service uid instead of the
     # platform default root. Requires platform support for declared volume ownership; off keeps the wire
-    # unchanged.
+    # unchanged. Instances the extension set places on a sysbox runtime are never declared: the create API
+    # refuses the fields there.
     volume_ownership: bool = False
