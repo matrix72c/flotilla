@@ -33,7 +33,7 @@ A configuration contains exactly one backend table: `[opensandbox]` for the buil
 | `create_fields` | `{}` | Extra top-level create-request fields. Fields managed by Flotilla (`image`, `entrypoint`, `metadata`, `timeout`, `resourceLimits`, `resourceRequests`, `volumes`, `networkPolicy`, `extensions`, `env`, `readOnlyRootFilesystem`, `tmpfsMounts`) are rejected |
 | `group_extension` | unset | Extension key used to place all sandboxes of one environment in one scheduling group. Set only if the deployment implements it |
 | `max_connections` | `100` | HTTP connections per pool. There are three pools: control plane, internal commands (health probes, address and hosts setup), and user commands. Requests beyond this wait in Flotilla; a command's timeout starts when it is sent, not while it waits |
-| `volume_ownership` | `false` | Declare `uid`/`gid`/`mode` on writable volume entries so the platform creates the mount point owned by the service instead of root. Requires a platform that accepts the fields; otherwise the create is refused |
+| `volume_ownership` | `false` | Declare `uid`/`gid`/`mode` on writable volume entries so the platform creates the mount point owned by the service instead of root. Requires a platform that accepts the fields; otherwise the create is refused. Instances on a sysbox runtime are never declared: the create API refuses the fields there |
 
 `[opensandbox.network]`:
 
