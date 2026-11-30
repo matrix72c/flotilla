@@ -470,10 +470,11 @@ def test_unit_volumes_share_first_then_mounts_in_order() -> None:
         task_dir=TASK_DIR,
         units={
             "app": _unit(
+                context=replace(CTX, uid=33, gid=33),
                 mounts=(
                     Mount("static", "/srv/static", False),
                     Mount("binds/0", "/etc/app.conf", True),
-                )
+                ),
             )
         },
         volumes=(TrialVolume("static", owner=(33, 33)), TrialVolume("binds/0", copy_from="binds/0")),
@@ -485,6 +486,8 @@ def test_unit_volumes_share_first_then_mounts_in_order() -> None:
         ("launches/L1/t1/static", "/srv/static", False),
         ("launches/L1/t1/binds/0", "/etc/app.conf", True),
     ]
+    # Writable mounts carry the service identity for platforms that declare volume ownership.
+    assert [v.owner for v in vols] == [None, (33, 33), None]
 
 
 def test_unit_volumes_reject_bad_key() -> None:

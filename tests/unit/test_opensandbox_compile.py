@@ -175,6 +175,30 @@ def test_pvc_volumes_at_claim_root() -> None:
     assert [v.get("subPath") for v in out] == ["share/releases/r1", "launches/L/t/static", None]
 
 
+def test_volume_ownership_is_declared_only_for_owned_mounts() -> None:
+    work = StorageSettings(host_path="/mnt/shared")
+    owned = SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, owner=(33, 33))
+    plain = SharedVolume(key="launches/L/t/conf", mount_path="/etc/conf", read_only=True)
+    assert compile_volumes([owned, plain], work) == [
+        {
+            "name": "v0",
+            "host": {"path": "/mnt/shared"},
+            "mountPath": "/srv",
+            "readOnly": False,
+            "subPath": "launches/L/t/data",
+        },
+        {
+            "name": "v1",
+            "host": {"path": "/mnt/shared"},
+            "mountPath": "/etc/conf",
+            "readOnly": True,
+            "subPath": "launches/L/t/conf",
+        },
+    ]
+    (entry, _) = compile_volumes([owned, plain], work, ownership=True)
+    assert entry["uid"] == 33 and entry["gid"] == 33 and entry["mode"] == "0755"
+
+
 @pytest.mark.parametrize(
     "vol",
     [

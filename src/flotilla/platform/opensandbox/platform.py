@@ -113,6 +113,7 @@ class OpenSandboxPlatform:
         management_extensions: Mapping[str, Any] | None = None,
         create_fields: Mapping[str, Any] | None = None,
         group_extension: str | None = None,
+        volume_ownership: bool = False,
         create_timeout_s: float | None = None,
         close: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
@@ -145,6 +146,7 @@ class OpenSandboxPlatform:
         self._privileged_extensions = dict(privileged_extensions or {})
         self._management_extensions = dict(management_extensions or {})
         self._group_extension = group_extension
+        self._volume_ownership = volume_ownership
         self._create_timeout_s = create_timeout_s
         self._close = close
         self._units: dict[str, _Unit] = {}  # iid -> instance created by this process
@@ -379,7 +381,7 @@ class OpenSandboxPlatform:
             "timeout": spec.timeout_seconds,
             "resourceLimits": resources,
             "resourceRequests": dict(resources),
-            "volumes": compile_volumes(spec.volumes, self._storage, self._inputs),
+            "volumes": compile_volumes(spec.volumes, self._storage, self._inputs, ownership=self._volume_ownership),
             "networkPolicy": compile_policy(spec.external, [], self._settings),
             "env": {EXECD_TOKEN_ENV: token},
             **self._filesystem.compile(spec),
@@ -462,6 +464,7 @@ def build(
     management_extensions: Mapping[str, Any] | None = None,
     create_fields: Mapping[str, Any] | None = None,
     group_extension: str | None = None,
+    volume_ownership: bool = False,
     transport: httpx.AsyncBaseTransport | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
     execd_port: int = EXECD_PORT,
@@ -521,6 +524,7 @@ def build(
         management_extensions=management_extensions,
         create_fields=create_fields,
         group_extension=group_extension,
+        volume_ownership=volume_ownership,
         create_timeout_s=create_timeout_s,
         workload_http=lambda iid: proxied(workload, iid),
         command_gate=command_gate,

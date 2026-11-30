@@ -73,6 +73,7 @@ def _platform(
     group_extension: str | None = None,
     settings: NetworkSettings = SETTINGS,
     filesystem: FilesystemSettings = UPSTREAM_FILESYSTEM,
+    volume_ownership: bool = False,
 ) -> OpenSandboxPlatform:
     return build(
         endpoint="http://os.test",
@@ -86,6 +87,7 @@ def _platform(
         management_extensions=management_extensions,
         create_fields=create_fields,
         group_extension=group_extension,
+        volume_ownership=volume_ownership,
         transport=httpx.MockTransport(handler),
         filesystem=filesystem,
     )
@@ -165,6 +167,27 @@ async def test_create_builds_request_body(clock: ManualClock, caps: Capabilities
     # env holds only the execd access token (workload environment is passed per exec).
     assert list(body["env"]) == ["EXECD_ACCESS_TOKEN"] and len(body["env"]["EXECD_ACCESS_TOKEN"]) >= 32
     assert "ports" not in body  # only added via the deployment's create_fields
+
+
+@pytest.mark.asyncio
+async def test_create_declares_volume_ownership_when_enabled(clock: ManualClock, caps: Capabilities) -> None:
+    spec = dataclasses.replace(
+        _spec("db"),
+        volumes=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, owner=(33, 33)),),
+    )
+    body = await _create_body(clock, caps, spec, volume_ownership=True)
+    assert body["volumes"] == [
+        {
+            "name": "v0",
+            "host": {"path": "/mnt/shared"},
+            "mountPath": "/srv",
+            "readOnly": False,
+            "subPath": "launches/L/t/data",
+            "uid": 33,
+            "gid": 33,
+            "mode": "0755",
+        }
+    ]
 
 
 @pytest.mark.asyncio

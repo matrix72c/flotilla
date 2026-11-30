@@ -37,8 +37,14 @@ def unit_volumes(
 ) -> tuple[SharedVolume, ...]:
     """All shared volumes of a unit: share first, then manifest order (outer nested mounts first)."""
     out = [SharedVolume(key=share_key(share_release), mount_path=SHARE_MOUNT, read_only=True)]
+    ctx = plan.units[unit].context
     for m in plan.units[unit].mounts:
-        out.append(SharedVolume(key=_resolve(m.key, launch_id, trial_id), mount_path=m.target, read_only=m.read_only))
+        owner = None if m.read_only else (ctx.uid, ctx.gid)
+        out.append(
+            SharedVolume(
+                key=_resolve(m.key, launch_id, trial_id), mount_path=m.target, read_only=m.read_only, owner=owner
+            )
+        )
     out.extend(plan.external_mounts.get(unit, ()))
     return tuple(out)
 

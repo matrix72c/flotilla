@@ -82,6 +82,7 @@ class OpenSandboxBackend:
             extensions=settings.extensions,
             create_fields=settings.create_fields,
             group_extension=settings.group_extension,
+            volume_ownership=settings.volume_ownership,
             privileged_extensions=settings.privileged_extensions,
             management_extensions=settings.management_extensions,
             create_timeout_s=cfg.timeouts.create_request,

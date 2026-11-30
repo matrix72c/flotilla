@@ -77,6 +77,13 @@ def test_group_extension_is_optional() -> None:
     assert PlatformConfig.from_mapping(data).opensandbox_settings().group_extension == "sandboxGroup"
 
 
+def test_volume_ownership_is_off_by_default() -> None:
+    assert config().opensandbox_settings().volume_ownership is False
+    data = config_data()
+    data["opensandbox"] = {**data["opensandbox"], "volume_ownership": True}
+    assert PlatformConfig.from_mapping(data).opensandbox_settings().volume_ownership is True
+
+
 def test_pvc_storage_translates_to_settings() -> None:
     cfg = config(storage={"volumes": "pvc", "claim_name": "project-data", "root_subpath": "opt/flotilla"})
     settings = cfg.storage_settings()

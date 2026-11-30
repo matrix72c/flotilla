@@ -164,6 +164,9 @@ class SharedVolume:
     mount_path: str
     read_only: bool
     root: StorageRoot = WORK_ROOT
+    #: uid/gid the mount point is owned by when the platform declares volume ownership (backend setting);
+    #: None keeps the platform default. Read-only mounts never set it.
+    owner: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
         check_root_name(self.root)
