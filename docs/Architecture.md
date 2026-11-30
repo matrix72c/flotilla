@@ -64,7 +64,7 @@ flowchart LR
 
 `backends` defines the settings table and the `Backend` protocol; `BACKENDS` in the `flotilla/config` package selects the platform: the built-in OpenSandbox backend or another in-tree backend, and every caller (runtime, probe, GC, share) constructs it through `PlatformConfig.build_platform`. See [Writing a backend](Writing_a_Backend.md).
 
-`core` depends on the Platform protocol and injected Clock. Its anchor is a renewable sandbox mounting the shared root. Launch and trial labels allow reconciliation after uncertain creates; a create response timeout does not imply that creation failed. Startup reserves replacement capacity and uses actual dependency gates. Cleanup releases capacity only after deletion is confirmed.
+`core` depends on the Platform protocol and injected Clock. Its anchor is a renewable sandbox mounting the shared root. Launch and trial labels allow reconciliation after uncertain creates; a create response timeout does not imply that creation failed. Startup reserves replacement capacity and uses actual dependency gates. Cleanup releases capacity only after deletion is confirmed. Listing runs few requests at a time and pauses for a growing interval after repeated failures, so a listing the platform keeps failing cannot hold the connections that create, get and renew need.
 
 A ready environment has a finite lifetime. Operations verify ownership and service health. Cancellation tracks remote execution attempts, interrupts identified commands, and confirms their status. If stopping cannot be proved, the environment becomes unusable and deletion takes over. Background-result delivery has the same responsibility. Commands are never replayed automatically.
 

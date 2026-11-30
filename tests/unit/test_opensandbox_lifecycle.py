@@ -7,6 +7,7 @@ deletion, renewal bodies and status normalization. Pure compilation and HTTP ret
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -16,7 +17,15 @@ import pytest
 from flotilla.core.waiting import describe
 from flotilla.platform.base import ErrorCategory, FlotillaError, InstanceStatus
 from flotilla.platform.opensandbox.http import Http, RetryPolicy
-from flotilla.platform.opensandbox.lifecycle import MESSAGE_LIMIT, Lifecycle, metadata_filter, parse_state
+from flotilla.platform.opensandbox.lifecycle import (
+    LIST_AT_ONCE,
+    LIST_FAILURES,
+    LIST_PAUSE_S,
+    MESSAGE_LIMIT,
+    Lifecycle,
+    metadata_filter,
+    parse_state,
+)
 from flotilla.testing.platform import ManualClock
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -193,6 +202,87 @@ async def test_list_dedupes_across_pages(clock: ManualClock) -> None:
     states = await clock.run(_lifecycle(handler, clock).list({}))
     assert len(states) == 1 and states[0].iid == "dup"
     assert states[0].status is InstanceStatus.RUNNING  # the later one wins
+
+
+@pytest.mark.asyncio
+async def test_list_pauses_after_repeated_failures(clock: ManualClock) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(500, json={"code": "INTERNAL_ERROR", "message": "x"})
+
+    lifecycle = _lifecycle(handler, clock)
+
+    async def failing() -> float:
+        """One failing listing; how many virtual seconds it took, and how many requests it sent."""
+        nonlocal calls
+        started, calls = clock.monotonic(), 0
+        with pytest.raises(FlotillaError):
+            await clock.run(lifecycle.list({}))
+        return clock.monotonic() - started
+
+    backoff = 3.0  # the HTTP layer's own retries (attempts=3, 1s then 2s)
+
+    for _ in range(LIST_FAILURES):
+        assert await failing() < LIST_PAUSE_S[0]  # no pause yet
+    assert await failing() >= LIST_PAUSE_S[0]
+    assert calls == 3  # the gate waits before the request; it sends nothing itself
+    assert await failing() >= LIST_PAUSE_S[0] * 2  # the pause doubles while listings keep failing
+    assert await failing() >= LIST_PAUSE_S[0] * 4 - backoff
+    assert await failing() >= LIST_PAUSE_S[0] * 8 - backoff
+    assert await failing() >= LIST_PAUSE_S[1] - backoff  # and stops at the longest pause
+    assert await failing() >= LIST_PAUSE_S[1] - backoff
+
+
+@pytest.mark.asyncio
+async def test_list_pause_clears_after_a_success(clock: ManualClock) -> None:
+    broken = True
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if broken:
+            return httpx.Response(500, json={"code": "INTERNAL_ERROR", "message": "x"})
+        return httpx.Response(200, json={"items": [], "pagination": {"hasNextPage": False}})
+
+    lifecycle = _lifecycle(handler, clock)
+
+    async def failing() -> float:
+        started = clock.monotonic()
+        with pytest.raises(FlotillaError):
+            await clock.run(lifecycle.list({}))
+        return clock.monotonic() - started
+
+    for _ in range(LIST_FAILURES):
+        await failing()
+    assert await failing() >= LIST_PAUSE_S[0]
+    broken = False
+    assert await clock.run(lifecycle.list({})) == []
+    broken = True
+    for _ in range(LIST_FAILURES - 1):
+        assert await failing() < LIST_PAUSE_S[0]
+
+
+@pytest.mark.asyncio
+async def test_list_runs_few_at_a_time(clock: ManualClock) -> None:
+    release = asyncio.Event()
+    live = peak = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal live, peak
+        live += 1
+        peak = max(peak, live)
+        await release.wait()
+        live -= 1
+        return httpx.Response(200, json={"items": [], "pagination": {"hasNextPage": False}})
+
+    client = httpx.AsyncClient(base_url="http://os.test/v1", transport=httpx.MockTransport(handler))
+    lifecycle = Lifecycle(Http(client, clock, RetryPolicy(attempts=1)))
+    tasks = [asyncio.ensure_future(lifecycle.list({})) for _ in range(LIST_AT_ONCE * 3)]
+    await asyncio.sleep(0.05)
+    assert peak == LIST_AT_ONCE
+    release.set()
+    assert await asyncio.gather(*tasks) == [[]] * (LIST_AT_ONCE * 3)
 
 
 # ───────────────────────────── renew / put_policy ─────────────────────────────
