@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from flotilla.platform.base import ErrorCategory, FlotillaError, InstanceState, InstanceStatus, Stage
+from flotilla.platform.base import Clock, ErrorCategory, FlotillaError, InstanceState, InstanceStatus, Stage
 from flotilla.platform.opensandbox.filesystem import parse_effective
 from flotilla.platform.opensandbox.http import Http
 
 PAGE_SIZE = 100  # 10-api-usage.md §4 (batch filtering / pagination): the maximum pageSize
 MESSAGE_LIMIT = 500  # platform diagnostics are kept to one bounded line in error messages
 MAX_PAGES = 10_000  # fail if paging does not converge instead of looping forever
+LIST_AT_ONCE = 4  # listings in flight; the rest wait in line
+LIST_FAILURES = 3  # consecutive failed listings after which listing pauses
+LIST_PAUSE_S = (30.0, 300.0)  # pause after the first such run of failures, and the longest pause
 
 _STATUS = {
     "Pending": InstanceStatus.PENDING,
@@ -68,9 +72,41 @@ def metadata_filter(labels: Mapping[str, str]) -> str:
     return urlencode(sorted(labels.items()))
 
 
+class _ListingGate:
+    """Few listings at a time, and a pause once the platform keeps failing them.
+
+    A listing can hold its connection for a long time before failing. Cleanups retry a listing for every uncertain
+    create; without a limit they take the whole control pool, and create, get and renew wait behind them.
+    """
+
+    def __init__(self, clock: Clock) -> None:
+        self._clock = clock
+        self._slots = asyncio.Semaphore(LIST_AT_ONCE)
+        self._failures = 0
+        self._pause_s = LIST_PAUSE_S[0]
+        self._paused_until = 0.0
+
+    async def run[T](self, listing: Callable[[], Awaitable[T]]) -> T:
+        async with self._slots:
+            while (left := self._paused_until - self._clock.monotonic()) > 0:
+                await self._clock.sleep(left)
+            try:
+                listed = await listing()
+            except FlotillaError as exc:
+                if exc.retryable:
+                    self._failures += 1
+                    if self._failures >= LIST_FAILURES:
+                        self._paused_until = self._clock.monotonic() + self._pause_s
+                        self._pause_s = min(self._pause_s * 2, LIST_PAUSE_S[1])
+                raise
+            self._failures, self._pause_s = 0, LIST_PAUSE_S[0]
+            return listed
+
+
 class Lifecycle:
     def __init__(self, http: Http) -> None:
         self._http = http
+        self._listing = _ListingGate(http.clock)
         self.probe_token_disclosure: dict[str, bool] = {}
 
     async def create(self, body: Mapping[str, Any], *, timeout: float | None) -> str:
@@ -107,20 +143,27 @@ class Lifecycle:
                 raise
 
     async def list(self, labels: Mapping[str, str]) -> list[InstanceState]:
-        """Filter by labels, paging to fetch all."""
-        out: list[InstanceState] = []
+        """Filter by labels, paging to fetch all, through `_ListingGate`."""
         params: dict[str, str | int] = {"pageSize": PAGE_SIZE}
         if labels:
             params["metadata"] = metadata_filter(labels)
-        for page in range(1, MAX_PAGES + 1):
-            params["page"] = page
-            result = await self._http.request("GET", "/sandboxes", stage="run", idempotent=True, params=params)
-            out.extend(parse_state(item) for item in result.get("items") or [])
-            if not (result.get("pagination") or {}).get("hasNextPage"):
-                return _dedupe(out)
-        raise FlotillaError(
-            "instance listing exceeded the page limit", stage="run", category=ErrorCategory.TRANSIENT, retryable=True
-        )
+
+        async def pages() -> list[InstanceState]:
+            out: list[InstanceState] = []
+            for page in range(1, MAX_PAGES + 1):
+                params["page"] = page
+                result = await self._http.request("GET", "/sandboxes", stage="run", idempotent=True, params=params)
+                out.extend(parse_state(item) for item in result.get("items") or [])
+                if not (result.get("pagination") or {}).get("hasNextPage"):
+                    return _dedupe(out)
+            raise FlotillaError(
+                "instance listing exceeded the page limit",
+                stage="run",
+                category=ErrorCategory.TRANSIENT,
+                retryable=True,
+            )
+
+        return await self._listing.run(pages)
 
     async def renew(self, iid: str, expires_at: datetime) -> None:
         body = {"expiresAt": expires_at.isoformat().replace("+00:00", "Z")}
