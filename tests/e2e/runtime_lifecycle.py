@@ -1,6 +1,6 @@
 """Live public-runtime acceptance with independent remote cleanup verification.
 
-Requires a deployed share, accepted capability report, credential environment variable,
+Requires an accepted capability report, credential environment variable,
 plus a digest-pinned images/probe image. This tests lifecycle, not dataset conversion.
 Creates CPU instances (0.5 CPU / 512Mi each) and only cleans its own launch IDs.
 

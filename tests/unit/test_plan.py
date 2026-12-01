@@ -104,7 +104,6 @@ def test_external_mount_rejects_invalid_keys(key: str) -> None:
         "/a\x00b",
         "/.flotilla",
         "/.flotilla/x",
-        "/.flotilla-runtime/x",
     ],
 )
 def test_external_mount_rejects_invalid_targets(target: str) -> None:
@@ -136,7 +135,7 @@ def test_external_mounts_are_service_scoped_and_not_trial_volumes() -> None:
     plan = replace(_web_app_db(), external_mounts={"app": (mount,)})
     plan.validate()
     assert plan.volumes == ()
-    args = dict(share_release="r", launch_id="l", trial_id="t")
+    args = dict(launch_id="l", trial_id="t")
     assert volumes.unit_volumes(plan, "app", **args)[-1] == mount
     assert mount not in volumes.unit_volumes(plan, "web", **args)
     with pytest.raises(ValueError, match="unknown"):
@@ -217,8 +216,8 @@ def test_cycle_rejected_by_validate() -> None:
         (Path("a"), "relative"),  # a sandbox target is an absolute directory
         (Path("a"), "//x"),
         (Path("a"), "/a/../b"),
-        (Path("a"), "/.flotilla"),  # flotilla's own mount
-        (Path("a"), "/.flotilla-runtime/x"),
+        (Path("a"), "/.flotilla"),  # flotilla's own directory
+        (Path("a"), "/.flotilla/bin"),
     ],
     ids=[
         "absolute-source",
@@ -229,7 +228,7 @@ def test_cycle_rejected_by_validate() -> None:
         "double-slash-target",
         "escape-target",
         "reserved-target",
-        "runtime-target",
+        "reserved-subdirectory-target",
     ],
 )
 def test_uploads_are_confined(source: Path, target: str) -> None:
@@ -464,7 +463,7 @@ def test_hosts_merge_keeps_lines_after_block() -> None:
 # ───────────────────────────── Volumes ─────────────────────────────
 
 
-def test_unit_volumes_share_first_then_mounts_in_order() -> None:
+def test_unit_volumes_follow_mount_order() -> None:
     plan = TrialPlan(
         task="vols",
         task_dir=TASK_DIR,
@@ -480,14 +479,13 @@ def test_unit_volumes_share_first_then_mounts_in_order() -> None:
         volumes=(TrialVolume("static", owner=(33, 33)), TrialVolume("binds/0", copy_from="binds/0")),
     )
     plan.validate()
-    vols = volumes.unit_volumes(plan, "app", share_release="2026-09-28.1", launch_id="L1", trial_id="t1")
+    vols = volumes.unit_volumes(plan, "app", launch_id="L1", trial_id="t1")
     assert [(v.key, v.mount_path, v.read_only) for v in vols] == [
-        ("share/releases/2026-09-28.1", "/.flotilla", True),
         ("launches/L1/t1/static", "/srv/static", False),
         ("launches/L1/t1/binds/0", "/etc/app.conf", True),
     ]
     # Writable mounts carry the service identity for platforms that declare volume ownership.
-    assert [v.owner for v in vols] == [None, (33, 33), None]
+    assert [v.owner for v in vols] == [(33, 33), None]
 
 
 def test_unit_volumes_reject_bad_key() -> None:
@@ -497,7 +495,7 @@ def test_unit_volumes_reject_bad_key() -> None:
         units={"app": _unit(mounts=(Mount("../escape", "/x", True),))},
     )
     with pytest.raises(ValueError):
-        volumes.unit_volumes(plan, "app", share_release="r", launch_id="L1", trial_id="t1")
+        volumes.unit_volumes(plan, "app", launch_id="L1", trial_id="t1")
 
 
 # ─────────────────────────── Real-shape regression: fixture-suite cve-2024-3234-zero-day ───────────────────────────
@@ -585,7 +583,7 @@ def test_cve_shape_layers_network_and_hosts() -> None:
 
     # secrets_init and target mount the same trial volume and see the same data.
     keys = {
-        u: [v.key for v in volumes.unit_volumes(plan, u, share_release="r", launch_id="L1", trial_id="t1")[1:]]
+        u: [v.key for v in volumes.unit_volumes(plan, u, launch_id="L1", trial_id="t1")]
         for u in ("secrets_init", "target")
     }
     assert keys == {"secrets_init": ["launches/L1/t1/secret_file_data"], "target": ["launches/L1/t1/secret_file_data"]}

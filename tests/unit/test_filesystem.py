@@ -35,7 +35,7 @@ def test_compose_filesystem_fields_roundtrip_to_the_plan(tmp_path: Path) -> None
     read_only: true
     user: "1000:1001"
     tmpfs: ["/tmp:size=16m,mode=0750,uid=1000,gid=1001"]
-    mem_limit: 128m
+    mem_limit: 1g
     cpus: 1
     volumes:
       - type: tmpfs
@@ -54,7 +54,7 @@ def test_compose_filesystem_fields_roundtrip_to_the_plan(tmp_path: Path) -> None
         TmpfsMount("/tmp", 16 * 1024**2, 0o750, 1000, 1001),
         TmpfsMount("/cache", 8 * 1024**2, 0o700),
     )
-    # Mount points and the readonly runtime dir are runtime responsibilities: no derived image build.
+    # Mount points and the framework's /.flotilla are runtime responsibilities: no derived image build.
     assert not any(f.kind == "note" and "tmpfs" in f.path for f in task.project.findings)
 
 
@@ -69,7 +69,7 @@ def test_compose_filesystem_fields_roundtrip_to_the_plan(tmp_path: Path) -> None
         {"tmpfs": ["/tmp/../run"]},
         {"tmpfs": ["/tmp", "/tmp/sub"]},
         {"tmpfs": ["/tmp", "/tmp"]},
-        {"tmpfs": ["/.flotilla-runtime/tmp"]},
+        {"tmpfs": ["/.flotilla/tmp"]},
         {"tmpfs": ["/tmp"], "volumes": ["./seed:/tmp/sub"]},
         {"volumes": [{"type": "tmpfs", "target": "/tmp", "read_only": True}]},
         {"volumes": [{"type": "tmpfs", "target": "/tmp", "tmpfs": {"unknown": True}}]},
@@ -78,6 +78,19 @@ def test_compose_filesystem_fields_roundtrip_to_the_plan(tmp_path: Path) -> None
 def test_tmpfs_invalid_or_unrepresentable_options_are_rejected(fields: dict[str, Any]) -> None:
     project = normalize({"services": {"main": {"image": APP, **fields}}})
     assert project.rejected, project
+
+
+def test_readonly_rootfs_budgets_the_framework_tmpfs(caps: Capabilities) -> None:
+    """A read-only root gets the framework's /.flotilla tmpfs, which counts toward the sandbox memory."""
+    supported = replace(caps, readonly_rootfs=True, native_tmpfs=True, filesystem_limits=INTERNAL_LIMITS)
+
+    def service(memory: str) -> Any:
+        return normalize({"services": {"main": {"image": APP, "read_only": True, "mem_limit": memory}}})
+
+    assert _errors(service("512m"), supported) == [
+        "main: tmpfs and shm_size capacities exceed the sandbox requested memory"
+    ]
+    assert not _errors(service("1g"), supported)
 
 
 def test_filesystem_admission_and_internal_limits(caps: Capabilities) -> None:

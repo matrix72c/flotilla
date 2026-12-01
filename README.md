@@ -170,7 +170,7 @@ Then pick a path:
 
 **Operating a deployment**
 
-- [Deployment guide](docs/Deployment.md): one-time setup of the anchor and share release, the isolation probe, and feature enablement.
+- [Deployment guide](docs/Deployment.md): one-time setup of the anchor, the isolation probe, and feature enablement.
 - [Configuration reference](docs/Configuration.md): every field of a deployment spec.
 - [OpenSandbox backend](docs/backends/opensandbox.md): the execd protocol, storage/network mapping, and read-only rootfs, tmpfs and shared memory.
 

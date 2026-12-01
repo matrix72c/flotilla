@@ -311,18 +311,3 @@ async def test_platform_only_mode_deletes_sandboxes_and_reports_directories(
     assert second.directories_skipped == {"L0"} and not second.removed
     assert _of(platform, "L0") == []
     assert "launches/L0" in tree.dirs  # nothing on shared storage is touched without an anchor
-
-
-@pytest.mark.asyncio
-async def test_staging_collection_removes_only_old_timestamped_entries(
-    clock: ManualClock, tree: SharedTree, gc: Gc
-) -> None:
-    now = int(clock.now().timestamp())
-    old, fresh = f"a.{now - 90_000}.0123456789ab", f"b.{now - 60}.0123456789ab"
-    tree.dirs.update(
-        {"share", "share/staging", f"share/staging/{old}", f"share/staging/{fresh}", "share/staging/unnamed"}
-    )
-    report = await clock.run(gc.collect_staging(24 * 3600))
-    assert report.removed == (f"share/staging/{old}",)
-    assert report.unrecognized == ("share/staging/unnamed",)
-    assert f"share/staging/{fresh}" in tree.dirs and "share/staging/unnamed" in tree.dirs

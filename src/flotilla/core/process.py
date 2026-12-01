@@ -22,7 +22,6 @@ from flotilla.platform.base import (
 
 log = logging.getLogger(__name__)
 
-BUSYBOX = "/.flotilla/bin/busybox"
 TAIL_BYTES = 4096
 _OWN_TIMEOUT_S = 30.0  # the orchestration core's own execs (no-op liveness probes in core/runtime.py)
 

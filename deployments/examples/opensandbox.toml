@@ -36,13 +36,6 @@ host_path = "/srv/flotilla"
 # claim_name = "flotilla-shared"
 # root_subpath = "flotilla"
 
-# [share] is optional: without it, probe and runtime start publish the built-in BusyBox release
-# from the Anchor image. For a custom release, publish it inside a management anchor and record
-# the release name and its sha256 here.
-# [share]
-# release = "2026-10-07.1"
-# release_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
-
 [network]
 external = []
 

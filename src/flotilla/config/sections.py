@@ -18,14 +18,11 @@ from flotilla.models.platform import cpu, memory
 from flotilla.platform.base import RESERVED_MOUNTS, ExternalPolicy, InstanceProfile, Resources, SharedVolume, overlaps
 from flotilla.platform.network import cluster_dns_address
 from flotilla.platform.opensandbox.storage import StorageSettings, check_claim_name, check_host_path, check_root_subpath
-from flotilla.share.release import BUILTIN_RELEASE, BUILTIN_RELEASE_SHA256
 
 #: Anchor renewal retry interval (`AnchorSettings.retry_interval_s`); the renew interval cannot be shorter.
 ANCHOR_RETRY_S = AnchorSettings(image="x").retry_interval_s
 PositiveFloat = Annotated[float, Field(gt=0)]
 PositiveInt = Annotated[int, Field(gt=0)]
-_RELEASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class ConfigError(ValueError):
@@ -95,32 +92,6 @@ class Registry(_Model):
                 raise ConfigError([f"{variable} must hold `username:password` for registry {host}"])
             out[host] = (user, password)
         return out
-
-
-class Share(_Model):
-    """Shared tools mounted at /.flotilla. Omit `[share]` to use the built-in BusyBox release."""
-
-    release: str = BUILTIN_RELEASE
-    release_sha256: str = BUILTIN_RELEASE_SHA256
-
-    @property
-    def builtin(self) -> bool:
-        """Whether this is the built-in release, which runtime and probe start publish when missing."""
-        return (self.release, self.release_sha256) == (BUILTIN_RELEASE, BUILTIN_RELEASE_SHA256)
-
-    @field_validator("release")
-    @classmethod
-    def _release(cls, value: str) -> str:
-        if not _RELEASE.fullmatch(value):
-            raise ValueError(f"share.release must be a single path segment (alphanumerics and ._-): {value!r}")
-        return value
-
-    @field_validator("release_sha256")
-    @classmethod
-    def _sha(cls, value: str) -> str:
-        if not _SHA256.fullmatch(value):
-            raise ValueError("share.release_sha256 must be 64 lowercase hex characters")
-        return value
 
 
 class Network(_Model):
@@ -199,7 +170,7 @@ class Timeouts(_Model):
     prepare: PositiveFloat = 600.0
     start_max: PositiveFloat = 1800.0
     close: PositiveFloat = 60.0
-    client_start: PositiveFloat = 300.0  # starting the client's anchor and checking the share, once per client
+    client_start: PositiveFloat = 300.0  # starting the client's anchor, once per client
 
     @model_validator(mode="after")
     def _create_request(self) -> Timeouts:
@@ -223,8 +194,8 @@ class Process(_Model):
 class Transfer(_Model):
     """Client-side transfer settings: where a sandbox keeps its transfer scratch.
 
-    A read-only-root sandbox ignores `scratch_dir` and keeps its scratch on the runtime mount,
-    the one writable directory it has.
+    A read-only-root sandbox ignores `scratch_dir` and keeps its scratch in its `/.flotilla` tmpfs,
+    the one writable directory it is sure to have.
     """
 
     scratch_dir: str = "/tmp"

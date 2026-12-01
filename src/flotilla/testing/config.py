@@ -6,8 +6,6 @@ from typing import Any
 
 from flotilla.config import PlatformConfig
 
-SHA = "0" * 64
-
 
 def config_data(**sections: Any) -> dict[str, Any]:
     """Minimal working config: cidr policy, host volumes, allowlist egress; `sections` replace or add sections."""
@@ -20,7 +18,6 @@ def config_data(**sections: Any) -> dict[str, Any]:
         "storage": {"host_path": "/mnt/shared"},
         # A read-only input root: an external payload shared with this deployment.
         "inputs": {"datasets": {"host_path": "/mnt/datasets"}},
-        "share": {"release": "2026-10-07.1", "release_sha256": SHA},
         "network": {"external": ["gateway.example.com", "10.20.0.0/24"]},
         "reaper": {"anchor_image": "reg/flotilla@sha256:" + "a" * 64},
     }

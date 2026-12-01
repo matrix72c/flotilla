@@ -130,7 +130,7 @@ A bind group referenced by one service, or read-only by every service, is upload
 - `/tmp` must stay writable (framework file transfers and the exec daemon write there), so a read-only mount on it is rejected.
 - A named volume always starts empty. Docker copies the image content under the mount target into a fresh volume; flotilla does not, because emulating that means reading every service image and shipping its content with the release. `volume.nocopy: true` is therefore recorded as equivalent — it asks for what already happens. A task that needs content in a volume should bind-mount it from the task directory, where it is visible and versioned.
 
-Framework scratch space on a read-only-root sandbox is mounted explicitly at `/.flotilla-runtime`, the one writable directory it has; this path and `/.flotilla` are reserved. See the [OpenSandbox backend](backends/opensandbox.md#read-only-root-filesystems-tmpfs-and-shared-memory) for deployment selection, supported syntax, limits and defaults.
+A read-only-root sandbox gets Flotilla's own tmpfs at `/.flotilla` for BusyBox and transfer scratch, counted against its memory; `/.flotilla` is reserved on every service. See the [OpenSandbox backend](backends/opensandbox.md#read-only-root-filesystems-tmpfs-and-shared-memory) for deployment selection, supported syntax, limits and defaults.
 
 ## Secrets and configs
 

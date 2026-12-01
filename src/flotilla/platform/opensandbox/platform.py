@@ -276,6 +276,10 @@ class OpenSandboxPlatform:
     async def ping(self, handle: InstanceHandle) -> None:
         await (await self._execd_of(handle.iid, stage="run", wait=False)).ping()
 
+    async def make_dir(self, handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
+        execd = await self._execd_of(handle.iid, stage="run")
+        await execd.make_dir(path, mode=mode, uid=uid, gid=gid)
+
     async def write_file(
         self,
         handle: InstanceHandle,

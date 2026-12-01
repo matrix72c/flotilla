@@ -19,9 +19,6 @@ from flotilla.models.filesystem import (
     RESERVED_MOUNTS as RESERVED_MOUNTS,
 )
 from flotilla.models.filesystem import (
-    RUNTIME_MOUNT as RUNTIME_MOUNT,
-)
-from flotilla.models.filesystem import (
     FilesystemLimits as FilesystemLimits,
 )
 from flotilla.models.filesystem import (
@@ -163,9 +160,13 @@ class Capabilities:
         memory: str | None = None,
         volume_paths: tuple[str, ...] = (),
         shm_size_bytes: int | None = None,
+        framework_tmpfs: tuple[TmpfsMount, ...] = (),
     ) -> None:
         if readonly_rootfs and not self.readonly_rootfs:
             raise ValueError("deployment does not support readonly_rootfs")
+        if readonly_rootfs and not self.native_tmpfs:
+            # The framework's own /.flotilla (BusyBox, transfer scratch) is a tmpfs on a read-only root.
+            raise ValueError("readonly_rootfs requires native_tmpfs for the framework's /.flotilla")
         if tmpfs_mounts and not self.native_tmpfs:
             raise ValueError("deployment does not support native_tmpfs; directory emulation is not supported")
         if shm_size_bytes is not None and not self.shm_size:
@@ -182,6 +183,7 @@ class Capabilities:
             limits=self.filesystem_limits,
             memory=memory,
             shm_size_bytes=shm_size_bytes,
+            framework=framework_tmpfs,
         )
 
     @property
@@ -287,6 +289,11 @@ class Platform(Protocol):
     async def ping(self, handle: InstanceHandle) -> None:
         """Liveness read off the command channel: return once the instance's exec daemon answers, raise
         `FlotillaError` when it does not. Must not wait for the daemon to come up."""
+        ...
+
+    async def make_dir(self, handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
+        """Create directory `path` with any missing parents, owned by `uid:gid` with `mode`, through the file
+        interface: no command runs, so it works before the instance has any tools."""
         ...
 
     async def write_file(

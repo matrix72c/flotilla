@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from flotilla._io import owned_io
+from flotilla.core import volumes
 from flotilla.platform.base import (
-    RUNTIME_MOUNT,
     ErrorCategory,
     ExecAttempt,
     ExecOutcomeUnknown,
@@ -305,7 +305,7 @@ class Service:
     async def _temporary_path(self) -> str:
         async def call(manager: Manager) -> str:
             unit = manager.get(self._env.id).plan.units[self.name]
-            return RUNTIME_MOUNT if unit.readonly_rootfs else manager.cfg.transfer.scratch_dir
+            return volumes.scratch_dir(unit, manager.cfg.transfer.scratch_dir)
 
         directory = await self._env._client._call(call)
         return f"{directory}/flotilla-{uuid.uuid4().hex}.tar"

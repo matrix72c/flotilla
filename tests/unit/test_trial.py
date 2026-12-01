@@ -16,6 +16,7 @@ from flotilla.core.anchor import Anchor, AnchorSettings
 from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper, ReaperSettings
 from flotilla.core.trial import RECREATE_DELAYS_S, Trial, TrialSettings
+from flotilla.core.volumes import FRAMEWORK_TMPFS
 from flotilla.models.plan import (
     Dependency,
     ExecContext,
@@ -42,10 +43,11 @@ from flotilla.platform.base import (
     TmpfsMount,
     Topology,
 )
+from flotilla.platform.sandbox_root import BUSYBOX, busybox_binary
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 CTX = ExecContext(env={"PATH": "/usr/bin:/bin"}, uid=0, gid=0, cwd="/")
-SETTINGS = TrialSettings(share_release="2026-09-28.1", external=ExternalPolicy(mode="any"))
+SETTINGS = TrialSettings(external=ExternalPolicy(mode="any"))
 SYSTEM_HOSTS = b"127.0.0.1\tlocalhost\n10.99.0.1\tsandbox-host\n"
 
 
@@ -181,7 +183,7 @@ async def test_three_unit_trial_reaches_ready(
 
 
 @pytest.mark.asyncio
-async def test_readonly_runtime_scratch_is_private_per_attempt_owned_and_reaped(
+async def test_readonly_root_gets_the_framework_tmpfs_and_busybox_on_every_attempt(
     platform: FakePlatform,
     clock: ManualClock,
     anchor: Anchor,
@@ -203,23 +205,22 @@ async def test_readonly_runtime_scratch_is_private_per_attempt_owned_and_reaped(
     platform.on_create = fail_first
     ready = await clock.run(_new_trial(platform, clock, anchor, reaper, plan).start())
     assert ready.recreated == {"main"} and len(attempts) == 2
-    scratch = [next(v for v in spec.volumes if v.mount_path == "/.flotilla-runtime") for spec in attempts]
-    assert scratch[0].key != scratch[1].key
-    assert all(v.key.startswith("launches/L1/t1/_runtime/") and not v.read_only for v in scratch)
-    assert all(tree.owners[v.key] == "1000:1001" for v in scratch)
-    assert all(spec.readonly_rootfs and spec.tmpfs_mounts == main.tmpfs_mounts for spec in attempts)
+    assert all(spec.readonly_rootfs and not spec.volumes for spec in attempts)
+    assert all(spec.tmpfs_mounts == (*main.tmpfs_mounts, FRAMEWORK_TMPFS) for spec in attempts)
+    assert FRAMEWORK_TMPFS.mount_path == "/.flotilla" and FRAMEWORK_TMPFS.mode == 0o1777
     handle = ready.handles["main"]
+    assert platform.file(handle.iid, BUSYBOX) == busybox_binary()  # written again into the replacement
     with pytest.raises(FlotillaError, match="read-only"):
         await platform.write_file(handle, "/root-write", b"no", mode=0o600, uid=0, gid=0)
     await platform.write_file(handle, "/tmp/works", b"yes", mode=0o600, uid=1000, gid=1001)
     assert await platform.read_file(handle, "/tmp/works") == b"yes"
-    assert not any("/.flotilla-runtime" in arg for _, p in shell.unit_calls for arg in p.argv)
+    await platform.write_file(handle, "/.flotilla/scratch.tar", b"yes", mode=0o600, uid=1000, gid=1001)
     process = platform.process_spec(handle.iid, ready.pids["main"])
     assert process.argv == ("serve",)  # the unit command itself; no wrapper, no log file
     assert process.uid == 1000 and process.gid == 1001 and process.env == CTX.env
     reaper.release("t1")
     await clock.run(reaper.close())
-    assert not any(d.startswith("launches/L1/t1") for d in tree.dirs)
+    assert not any(d.startswith("launches/L1/t1") for d in tree.dirs)  # a read-only root needs no shared storage
 
 
 @pytest.mark.asyncio
@@ -259,16 +260,16 @@ async def test_filesystem_readiness_rejection_does_not_retry_or_leak_adopted_ins
 
 
 @pytest.mark.asyncio
-async def test_spec_has_placeholder_entrypoint_labels_share_and_policy(
+async def test_spec_has_placeholder_entrypoint_labels_and_policy(
     platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper, shell: Shell
 ) -> None:
     _seed_hosts(platform)
     ready = await clock.run(_new_trial(platform, clock, anchor, reaper, _three()).start())
     spec = platform.spec_of(ready.handles["app"].iid)
-    assert spec.entrypoint == ("/.flotilla/bin/busybox", "sleep", "2147483647")
+    assert spec.entrypoint == ("tail", "-f", "/dev/null")
     assert spec.labels[labels.TRIAL] == "t1" and spec.labels[labels.UNIT] == "app"
     assert spec.labels[labels.ROLE] == labels.ROLE_UNIT and spec.labels[labels.LAUNCH] == "L1"
-    assert spec.volumes[0].key == "share/releases/2026-09-28.1" and spec.volumes[0].read_only
+    assert spec.volumes == () and spec.tmpfs_mounts == ()
     assert spec.external.mode == "any"
     assert spec.timeout_seconds == min(SETTINGS.ttl_s, platform.caps.max_ttl_seconds or SETTINGS.ttl_s)
 
@@ -323,7 +324,51 @@ async def test_business_starts_only_after_wire_and_hosts(
     await clock.run(_new_trial(platform, clock, anchor, reaper, _three()).start())
     first_start = order.index("start_process")
     assert order.index("link") < first_start
-    assert order.count("write_file") == 3 and all(i < first_start for i, op in enumerate(order) if op == "write_file")
+    # BusyBox and the hosts file per unit.
+    assert order.count("write_file") == 6 and all(i < first_start for i, op in enumerate(order) if op == "write_file")
+
+
+@pytest.mark.asyncio
+async def test_busybox_is_written_into_each_unit_before_its_first_command(
+    platform: FakePlatform,
+    clock: ManualClock,
+    anchor: Anchor,
+    reaper: Reaper,
+    shell: Shell,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two file-interface requests per unit, as root: `/.flotilla/bin`, then the packaged binary at mode 0755."""
+    _seed_hosts(platform)
+    requests: list[tuple[str, str, str, int, int, int]] = []
+    make_dir, write_file, execute = platform.make_dir, platform.write_file, platform.exec
+
+    async def record_dir(handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
+        requests.append(("make_dir", handle.iid, path, mode, uid, gid))
+        await make_dir(handle, path, mode=mode, uid=uid, gid=gid)
+
+    async def record_write(handle: InstanceHandle, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
+        if path == BUSYBOX:
+            assert data == busybox_binary()
+            requests.append(("write_file", handle.iid, path, mode, uid, gid))
+        await write_file(handle, path, data, mode=mode, uid=uid, gid=gid)
+
+    async def record_exec(
+        handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
+    ) -> ExecResult:
+        requests.append(("exec", handle.iid, proc.argv[0], 0, 0, 0))
+        return await execute(handle, proc, attempt=attempt)
+
+    monkeypatch.setattr(platform, "make_dir", record_dir)
+    monkeypatch.setattr(platform, "write_file", record_write)
+    monkeypatch.setattr(platform, "exec", record_exec)
+    ready = await clock.run(_new_trial(platform, clock, anchor, reaper, _three()).start())
+    for handle in ready.handles.values():
+        mine = [r for r in requests if r[1] == handle.iid]
+        assert mine[:2] == [
+            ("make_dir", handle.iid, "/.flotilla/bin", 0o755, 0, 0),
+            ("write_file", handle.iid, BUSYBOX, 0o755, 0, 0),
+        ]
+        assert platform.file(handle.iid, BUSYBOX) == busybox_binary()
 
 
 @pytest.mark.asyncio

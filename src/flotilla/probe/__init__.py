@@ -41,7 +41,7 @@ from flotilla.platform.base import (
     Resources,
     SharedVolume,
 )
-from flotilla.share.release import ensure_builtin_release
+from flotilla.platform.sandbox_root import install_busybox
 
 PROBE_LABEL = "flotilla/probe"  # run id; with the launch and unit labels it identifies a probed instance
 _EXEC_TIMEOUT_S = 30.0
@@ -70,9 +70,6 @@ async def probe_deployment(config: PlatformConfig, *, image: str | None = None) 
     directory = f"launches/{anchor.launch_id}"
     try:
         await anchor.start()
-        if cfg.share.builtin:
-            # Every probe sandbox mounts the share tools, so the release must exist first.
-            await ensure_builtin_release(anchor.root)
         await anchor.root.mkdir(directory, stage="prepare")
         evidence = await probe(platform, clock, anchor, settings)
     finally:
@@ -167,17 +164,14 @@ class _Run:
         external: ExternalPolicy = _NONE,
         group: str | None = None,
     ) -> InstanceSpec:
-        share = SharedVolume(
-            key=f"share/releases/{self.settings.share_release}", mount_path="/.flotilla", read_only=True
-        )
         return InstanceSpec(
             image=self.settings.privileged_image if self.privileged else self.settings.image,
             privileged=self.privileged,
-            entrypoint=("/.flotilla/bin/busybox", "sleep", "2147483647"),
+            entrypoint=("tail", "-f", "/dev/null"),
             labels={labels.LAUNCH: self.anchor.launch_id, PROBE_LABEL: self.run_id, labels.UNIT: name},
             timeout_seconds=self.settings.ttl_s,
             resources=Resources(cpu="1", memory=_MEMORY),
-            volumes=(share, *volumes),
+            volumes=volumes,
             external=external,
             group=group,
         )
@@ -195,6 +189,7 @@ class _Run:
             ready = getattr(self.platform, "probe_ready", None)
             if ready is not None:
                 await ready(handle)
+            await install_busybox(self.platform, handle)
         return handle
 
     async def _wait_running(self, handle: InstanceHandle) -> None:

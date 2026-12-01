@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from flotilla.core.labels import ROLE, ROLE_UNIT
 from flotilla.platform.base import (
     WORK_ROOT,
     Capabilities,
@@ -29,11 +30,11 @@ from flotilla.platform.base import (
     ProcessSpec,
     ProcessStatus,
     SharedVolume,
+    TmpfsMount,
     Topology,
     refused_before_effect,
 )
-
-_BUSYBOX = "/.flotilla/bin/busybox"
+from flotilla.platform.sandbox_root import BUSYBOX as _BUSYBOX
 
 # Kubernetes label value: empty, or starts and ends with an alphanumeric, with -_. allowed in between (length is checked
 # separately against the capability report).
@@ -42,7 +43,7 @@ _LABEL_VALUE = re.compile(r"(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]*[A-Za-z0-9])?)?")
 # Programmable exec behavior: given instance iid and process spec, return the foreground execution result.
 ExecHandler = Callable[[str, ProcessSpec], ExecResult]
 
-# The 14 method names of `Platform`. Fault injection and call counting are keyed by them, so mypy catches a misspelled
+# The 15 method names of `Platform`. Fault injection and call counting are keyed by them, so mypy catches a misspelled
 # method name instead of the fault silently never firing.
 PlatformMethod = Literal[
     "create",
@@ -55,6 +56,7 @@ PlatformMethod = Literal[
     "process_status",
     "process_logs",
     "ping",
+    "make_dir",
     "write_file",
     "read_file",
     "internal_address",
@@ -66,6 +68,10 @@ def _default_exec_handler(iid: str, proc: ProcessSpec) -> ExecResult:
     if proc.argv in (("true",), (_BUSYBOX, "true")):
         return ExecResult(0, b"", b"")
     raise AssertionError(f"unconfigured fake execution: {proc.argv!r}")
+
+
+def _read_only() -> FlotillaError:
+    return FlotillaError("read-only file system", stage="run", category=ErrorCategory.INVALID, retryable=False)
 
 
 def _has_short_flag(argv: tuple[str, ...], flag: str) -> bool:
@@ -231,6 +237,7 @@ class _Instance:
     expires_at: datetime | None
     address: str
     files: dict[str, bytes] = field(default_factory=dict)
+    dirs: set[str] = field(default_factory=set)
     processes: dict[str, _Process] = field(default_factory=dict)
     topology: Topology | None = None  # topology applied by the most recent link
     reason: str | None = None
@@ -406,6 +413,30 @@ class FakePlatform:
         the instance covers it."""
         return None if self.shared_tree is None else self.shared_tree.resolve(iid, path)
 
+    @staticmethod
+    def _local_tmpfs(inst: _Instance, path: str) -> TmpfsMount | None:
+        """The tmpfs `path` lands on, if any; raise as the kernel would when it lands on a read-only filesystem."""
+
+        def under(target: str) -> bool:
+            return path == target or path.startswith(target.rstrip("/") + "/")
+
+        if not (inst.spec.readonly_rootfs or inst.spec.tmpfs_mounts):
+            return None
+        tmpfs = next((m for m in inst.spec.tmpfs_mounts if under(m.mount_path)), None)
+        mounts = sorted((m for m in inst.spec.volumes if under(m.mount_path)), key=lambda m: -len(m.mount_path))
+        writable = not mounts[0].read_only if mounts else not inst.spec.readonly_rootfs
+        if not writable and tmpfs is None and path != "/etc/hosts":
+            raise _read_only()
+        return tmpfs
+
+    @staticmethod
+    def _missing_tool(inst: _Instance, proc: ProcessSpec) -> ExecResult | None:
+        """A unit has no BusyBox until one is written into it (its image does not ship one): a command naming it
+        fails the way a missing executable does."""
+        if inst.spec.labels.get(ROLE) != ROLE_UNIT or proc.argv[0] != _BUSYBOX or _BUSYBOX in inst.files:
+            return None
+        return ExecResult(127, b"", f"{_BUSYBOX}: not found".encode())
+
     def _visible(self, inst: _Instance) -> bool:
         return self.clock.monotonic() >= inst.visible_at
 
@@ -524,7 +555,9 @@ class FakePlatform:
             if attempt is not None and refused_before_effect(fault.error):
                 attempt.sent = False
             raise fault.error
-        self._require(handle.iid)
+        missing = self._missing_tool(self._require(handle.iid), proc)
+        if missing is not None:
+            return missing
         return self._exec_handler(handle.iid, proc)
 
     async def start_process(
@@ -539,6 +572,10 @@ class FakePlatform:
         pid = f"p{self._pid_counter}"
         self._pid_counter += 1
         inst.processes[pid] = _Process(pid=pid, spec=proc)
+        missing = self._missing_tool(inst, proc)
+        if missing is not None:
+            # execd reports an argv that never started as exited 255, with the reason as its error.
+            inst.processes[pid] = _Process(pid, proc, running=False, exit_code=255, error=missing.stderr.decode())
         if attempt is not None:
             attempt.command_id = pid
         return pid
@@ -581,6 +618,16 @@ class FakePlatform:
             raise fault.error
         self._require(handle.iid)
 
+    async def make_dir(self, handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
+        """`mkdir -p` on the instance's own filesystem (directories are recorded, not their owner or mode)."""
+        fault = await self._call("make_dir")
+        if fault is not None:
+            raise fault.error
+        inst = self._require(handle.iid)
+        self._local_tmpfs(inst, path)
+        parts = posixpath.normpath(path).split("/")
+        inst.dirs.update("/".join(parts[:i]) or "/" for i in range(2, len(parts) + 1))
+
     async def write_file(
         self,
         handle: InstanceHandle,
@@ -599,9 +646,7 @@ class FakePlatform:
         if shared is not None:
             key, read_only = shared
             if read_only:
-                raise FlotillaError(
-                    "read-only file system", stage="run", category=ErrorCategory.INVALID, retryable=False
-                )
+                raise _read_only()
             tree = self.shared_tree
             assert tree is not None
             self.tree_contents[key] = data
@@ -609,24 +654,13 @@ class FakePlatform:
             tree.modes[key] = f"{mode:04o}"
             tree.owners[key] = f"{uid}:{gid}"
             return
-        if inst.spec.readonly_rootfs or inst.spec.tmpfs_mounts:
-
-            def under(target: str) -> bool:
-                return path == target or path.startswith(target.rstrip("/") + "/")
-
-            candidates = sorted((m for m in inst.spec.volumes if under(m.mount_path)), key=lambda m: -len(m.mount_path))
-            tmpfs = next((m for m in inst.spec.tmpfs_mounts if under(m.mount_path)), None)
-            writable = not candidates[0].read_only if candidates else not inst.spec.readonly_rootfs
-            if not writable and tmpfs is None and path != "/etc/hosts":
+        tmpfs = self._local_tmpfs(inst, path)
+        if tmpfs is not None and tmpfs.size_bytes is not None:
+            used = sum(len(b) for p, b in inst.files.items() if p != path and p.startswith(tmpfs.mount_path + "/"))
+            if used + len(data) > tmpfs.size_bytes:
                 raise FlotillaError(
-                    "read-only file system", stage="run", category=ErrorCategory.INVALID, retryable=False
+                    "no space left on device", stage="run", category=ErrorCategory.INVALID, retryable=False
                 )
-            if tmpfs is not None:
-                used = sum(len(b) for p, b in inst.files.items() if p != path and p.startswith(tmpfs.mount_path + "/"))
-                if tmpfs.size_bytes is not None and used + len(data) > tmpfs.size_bytes:
-                    raise FlotillaError(
-                        "no space left on device", stage="run", category=ErrorCategory.INVALID, retryable=False
-                    )
         inst.files[path] = data
 
     async def read_file(self, handle: InstanceHandle, path: str) -> bytes:

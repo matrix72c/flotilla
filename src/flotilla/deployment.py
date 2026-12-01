@@ -177,7 +177,7 @@ class Deployment:
 
     @asynccontextmanager
     async def management_anchor(self) -> AsyncIterator[Anchor]:
-        """A temporary Anchor for shared-storage work outside a run: publishing or checking a share release.
+        """A temporary Anchor for shared-storage work outside a run.
 
         It is the only way to reach shared storage, because nothing else may write there, and it is
         deliberately not a client: a bounded management anchor claims none of the capabilities a task

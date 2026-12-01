@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -27,20 +26,6 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Platfor
         timeouts={"close": 1},
         platform={"list_visibility_s": 0.01, "implicit_egress": [], "link_max_members": 10},
     )
-    busybox = b"fake-busybox"
-    blob = json.dumps(
-        {
-            "release": "test",
-            "files": {
-                "bin/busybox": {
-                    "size": len(busybox),
-                    "mode": "0755",
-                    "sha256": hashlib.sha256(busybox).hexdigest(),
-                }
-            },
-        }
-    ).encode()
-    data["share"] = {"release": "test", "release_sha256": hashlib.sha256(blob).hexdigest()}
     cfg = PlatformConfig.from_mapping(data)
     clock = SystemClock()
     platform = FakePlatform(cfg.platform_capabilities(), clock=clock)
@@ -53,13 +38,9 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Platfor
     # anything else a unit runs answers with its own argv and environment.
     platform.set_exec_handler(execute)
     tree = SharedTree(platform)
-    tree.dirs.update({"", "share", "share/releases", "share/releases/test", "share/releases/test/bin"})
+    tree.dirs.add("")
     # Each declared read-only input root must exist before the client starts.
     tree.dirs.update(SharedTree.input_key(name) for name in cfg.inputs)
-    for path, content in [("share/releases/test/RELEASE.json", blob), ("share/releases/test/bin/busybox", busybox)]:
-        tree.files.add(path)
-        platform.tree_contents[path] = content
-    tree.modes["share/releases/test/bin/busybox"] = "0755"
 
     def manager(config: PlatformConfig) -> Manager:
         return Manager(config, platform=platform, clock=clock)

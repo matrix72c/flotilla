@@ -11,7 +11,7 @@ from flotilla.probe import _Run
 from flotilla.probe.checks import _mountinfo, attempt, storage
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
-SETTINGS = ProbeSettings(image="probe@sha256:" + "a" * 64, share_release="r1", endpoint="http://os.test")
+SETTINGS = ProbeSettings(image="probe@sha256:" + "a" * 64, endpoint="http://os.test")
 
 
 @pytest.mark.asyncio

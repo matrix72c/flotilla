@@ -69,7 +69,6 @@ class ExternalTarget:
 @dataclass(frozen=True)
 class ProbeSettings:
     image: str
-    share_release: str
     endpoint: str
     privileged_image: str = ""
     external_targets: tuple[ExternalTarget | tuple[str, int, str], ...] = ()

@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from flotilla.config import ConfigError, PlatformConfig
 from flotilla.platform.base import ExternalPolicy
-from flotilla.testing.config import SHA, config, config_data
+from flotilla.testing.config import config, config_data
 from flotilla.testing.reports import evidence, no
 
 # ───────────────────────────── Loading ─────────────────────────────
@@ -27,7 +27,6 @@ def test_a_spec_is_constructed_not_parsed() -> None:
                 "create_fields": {"ports": [{"containerPort": 44772, "name": "execd", "protocol": "tcp"}]},
             },
             "storage": {"volumes": "host", "host_path": "/srv/flotilla"},
-            "share": {"release": "2026-10-07.1", "release_sha256": SHA},
         }
     )
     assert cfg.opensandbox_settings().create_fields["ports"][0]["containerPort"] == 44772
@@ -127,8 +126,6 @@ def test_endpoint_trailing_slash_normalized() -> None:
         },  # credentials must not be in the config
         {"opensandbox": {**config_data()["opensandbox"], "credential_env": "ak:sk"}},
         {"opensandbox": {**config_data()["opensandbox"], "endpoint": "os.test"}},
-        {"share": {"release": "../x", "release_sha256": SHA}},
-        {"share": {"release": "r1", "release_sha256": "abc"}},
         {"network": {"external": ["0.0.0.0/0"]}},  # unrestricted egress must be written as "any"
         {"network": {"external": ["any"]}},  # "any" inside a list is not unrestricted egress
         {"network": {"external": ["1.2.3"]}},  # a truncated IP is not a domain name
@@ -270,7 +267,7 @@ def test_translates_to_core_and_backend_settings() -> None:
         reaper={**config_data()["reaper"], "trial_ttl": 7200},
     )
     trial = cfg.trial_settings()
-    assert trial.share_release == "2026-10-07.1" and trial.create_timeout_s == 300 and trial.ttl_s == 7200
+    assert trial.create_timeout_s == 300 and trial.ttl_s == 7200
     assert trial.external.mode == "allowlist"
     assert cfg.reaper_settings().close_timeout_s == 5
     assert cfg.monitor_settings().ttl_s == 7200
@@ -558,13 +555,6 @@ def test_a_client_side_path_must_be_absolute() -> None:
             inputs={"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}},
             agent_runtime={"input": "runtimes", "layers": {"node": {"platform_root": "n", "local_root": "layers/n"}}},
         )
-
-
-def test_share_defaults_to_the_builtin_release() -> None:
-    data = config_data()
-    del data["share"]
-    assert PlatformConfig.from_mapping(data).share.builtin
-    assert not config().share.builtin  # an explicit custom pin stays custom
 
 
 def test_runtime_layer_local_root_is_optional() -> None:
