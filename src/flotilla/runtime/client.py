@@ -85,11 +85,6 @@ def reservation(plan: TrialPlan) -> ResourceReservation:
     return ResourceReservation(resources, copies=ENVIRONMENT_RESERVATION_COPIES)
 
 
-def client_reservation(config: PlatformConfig) -> ResourceReservation:
-    """Per-client overhead, in addition to environment reservations: none, a client keeps no sandbox of its own."""
-    return ResourceReservation({})
-
-
 class Flotilla:
     def __init__(self, *, config: PlatformConfig, on_event: Callable[[RuntimeEvent], None] | None = None) -> None:
         self._deployment = config.model_copy(deep=True)
@@ -162,10 +157,6 @@ class Flotilla:
     def reservation(self, plan: TrialPlan) -> ResourceReservation:
         """Admission budget of one environment, at the resources its plan resolved to."""
         return reservation(plan)
-
-    def client_reservation(self) -> ResourceReservation:
-        """Per-client overhead, in addition to environment reservations: none, a client keeps no sandbox of its own."""
-        return client_reservation(self._deployment)
 
     async def open(self, plan: TrialPlan, options: OpenOptions | None = None) -> Environment:
         """Open an environment for a plan resolved from a task directory. Builds and uploads nothing.

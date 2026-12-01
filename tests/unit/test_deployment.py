@@ -18,7 +18,6 @@ from flotilla.config import PlatformConfig
 from flotilla.deployment import Deployment, RuntimeLayers, memory_gib
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import Resources
-from flotilla.runtime.client import client_reservation
 from flotilla.testing.config import toml_file
 from flotilla.testing.planning import FakeConfigs
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
@@ -118,7 +117,6 @@ def test_budgets_and_limits(published: tuple[Path, Path]) -> None:
     assert deployment.run_timeout() == config.runtime.run_timeout_s
     assert deployment.trial_concurrency == config.limits.trial_concurrency
     assert deployment.instance_budget == config.limits.instance_budget
-    assert client_reservation(config).resources == {}  # a client keeps no sandbox of its own
 
 
 @pytest.mark.parametrize("startup_timeout_s", [100.0, 100_000.0])

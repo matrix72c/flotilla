@@ -131,10 +131,9 @@ Before opening many environments, compute what they will reserve. This is local 
 
 ```python
 per_episode = fleet.reservation(plan).instances  # services x 2: one active generation plus one for retries
-overhead = fleet.client_reservation().instances  # 0: a client keeps no sandbox of its own
 ```
 
-Use these numbers when sizing a worker pool against `limits.instance_budget` and `limits.trial_concurrency`, especially when one episode opens a main and a verifier environment. They are upper bounds computed locally, not a remote quota check. Flotilla also enforces the limits itself: excess opens wait in its admission queue for up to `admission_timeout` and then raise `AdmissionTimeout`. Time spent queued does not count against `startup_timeout`.
+A client keeps no sandbox of its own, so episodes are all a worker pool has to size against `limits.instance_budget` and `limits.trial_concurrency`, especially when one episode opens a main and a verifier environment. These are upper bounds computed locally, not a remote quota check. Flotilla also enforces the limits itself: excess opens wait in its admission queue for up to `admission_timeout` and then raise `AdmissionTimeout`. Time spent queued does not count against `startup_timeout`.
 
 ## Running an episode
 
