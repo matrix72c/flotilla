@@ -100,8 +100,6 @@ _REJECT: dict[str, tuple[Category, str]] = {
     "runtime": ("no-model", "the runtime is a deployment property, not something a task selects"),
     "extends": ("unimplemented", "the input gate stops it before the Compose CLI, which would expand it"),
     "profiles": ("unimplemented", "not implemented yet (not seen in task data)"),
-    "secrets": ("unimplemented", "would expand to mounts; not implemented yet (not seen in task data)"),
-    "configs": ("unimplemented", "would expand to mounts; not implemented yet (not seen in task data)"),
     "domainname": ("docker-internal", "an NIS domain has no counterpart in a sandbox"),
     "scale": ("unimplemented", "replicas would be several sandboxes; not implemented yet"),
 }
@@ -118,7 +116,7 @@ _HANDLED = {
     "image", "command", "entrypoint", "environment", "working_dir", "user", "healthcheck", "depends_on",
     "networks", "network_mode", "volumes", "tmpfs", "shm_size", "restart", "privileged", "hostname", "ports",
     "cpus", "mem_limit", "deploy", "container_name", "devices", "cap_add", "extra_hosts",
-    "links", "volumes_from", "read_only",
+    "links", "volumes_from", "read_only", "secrets", "configs",
 }  # fmt: skip
 
 
@@ -148,7 +146,7 @@ def normalize(compose: Mapping[str, Any]) -> Project:
             # extension field is leftover metadata. Compose strips the service-,
             # network- and volume-level ones, which is why only the top level needs this.
             c.note(key, "extension field; recorded only, nothing here reads it")
-        elif key not in ("services", "networks", "volumes", "name", "version"):
+        elif key not in ("services", "networks", "volumes", "secrets", "configs", "name", "version"):
             c.reject(key, "unsupported top-level field")
     raw_services = compose.get("services")
     if not isinstance(raw_services, dict) or not raw_services:
@@ -156,6 +154,11 @@ def normalize(compose: Mapping[str, Any]) -> Project:
 
     network_defs = _networks({} if compose.get("networks") is None else compose["networks"], c)
     volumes = _top_volumes({} if compose.get("volumes") is None else compose["volumes"], c)
+    attachments = {
+        field: _top_files(compose.get(field), field, c)
+        for field in ("secrets", "configs")
+        if compose.get(field) is not None
+    }
 
     services: dict[str, Service] = {}
     links: dict[str, tuple[tuple[str, str], ...]] = {}
@@ -168,7 +171,7 @@ def normalize(compose: Mapping[str, Any]) -> Project:
             continue
         env_raw = _environment(raw.get("environment"), f"{path}.environment", c)
         rest = {k: v for k, v in raw.items() if k != "environment"}
-        services[name] = _service(name, rest, env_raw, volumes, c)
+        services[name] = _service(name, rest, env_raw, volumes, attachments, c)
         links[name] = _links(raw.get("links"), f"{path}.links", c)
         donors[name] = _volumes_from(raw.get("volumes_from"), f"{path}.volumes_from", c)
 
@@ -196,6 +199,7 @@ def _service(
     raw: dict[str, Any],
     env: dict[str, str],
     volumes: set[str],
+    attachments: Mapping[str, Mapping[str, str]],
     c: _Collector,
 ) -> Service:
     path = f"services.{name}"
@@ -219,7 +223,10 @@ def _service(
     if "image" not in raw:
         c.reject(path, "no image")
     hc, hc_disabled = _healthcheck(raw.get("healthcheck"), f"{path}.healthcheck", c)
-    mounts = _volumes(raw.get("volumes"), f"{path}.volumes", volumes, c)
+    mounts = list(_volumes(raw.get("volumes"), f"{path}.volumes", volumes, c))
+    occupied = {m.target for m in mounts}
+    for field in ("secrets", "configs"):
+        mounts.extend(_attachments(raw.get(field), f"{path}.{field}", field, attachments.get(field, {}), occupied, c))
     tmpfs = (*_tmpfs(raw.get("tmpfs"), f"{path}.tmpfs", c), *_long_tmpfs(raw.get("volumes"), f"{path}.volumes", c))
     try:
         validate_mounts(tmpfs, (m.target for m in mounts))
@@ -238,7 +245,7 @@ def _service(
         healthcheck_disabled=hc_disabled,
         depends_on=_depends_on(raw.get("depends_on"), f"{path}.depends_on", c),
         networks=_service_networks(raw, path, c),
-        volumes=mounts,
+        volumes=tuple(mounts),
         tmpfs=tmpfs,
         shm_size_bytes=_shm_size(raw.get("shm_size"), f"{path}.shm_size", c),
         readonly_rootfs=_boolean(raw.get("read_only", False), f"{path}.read_only", c),
@@ -582,6 +589,108 @@ def _volumes(value: object, path: str, named: set[str], c: _Collector) -> tuple[
                 read_only=_boolean(v.get("read_only", False), f"{p}.read_only", c),
             )
         )
+    return tuple(out)
+
+
+def _top_files(value: object, field: str, c: _Collector) -> dict[str, str]:
+    """Top-level `secrets`/`configs` in the file form: name -> path relative to the environment directory.
+
+    An engine-held entry shares state across trials, and the environment and content forms are
+    not implemented; both are rejected, so only a file that travels with the task remains.
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        c.reject(field, f"unrecognized syntax: {value!r}")
+        return {}
+    out: dict[str, str] = {}
+    for name, spec in value.items():
+        path = f"{field}.{name}"
+        if not valid_name(name):
+            c.reject(path, "names must start with a letter or digit and contain only letters, digits, _, ., and -")
+            continue
+        spec = _mapping(spec, path, c)
+        for key in spec:
+            if key == "external":
+                c.reject(f"{path}.external", f"external {field} shared across trials do not exist in training")
+            elif key in ("environment", "content"):
+                c.reject(f"{path}.{key}", "only the file form is implemented")
+            elif key != "file":
+                c.reject(f"{path}.{key}", f"unsupported {field.removesuffix('s')} field")
+        source = spec.get("file")
+        if "file" not in spec:
+            if "external" not in spec:
+                c.reject(path, "must declare file or external")
+            continue
+        if not isinstance(source, str) or not source:
+            c.reject(f"{path}.file", "must be a path inside the task directory")
+            continue
+        if source.startswith("/") or ".." in source.split("/"):
+            c.reject(f"{path}.file", f"source is outside the task directory: {source}")
+            continue
+        out[str(name)] = posixpath.normpath(source)
+    return out
+
+
+def _attachments(
+    value: object,
+    path: str,
+    field: str,
+    files: Mapping[str, str],
+    occupied: set[str],
+    c: _Collector,
+) -> tuple[VolumeMount, ...]:
+    """Service-level `secrets`/`configs`: each becomes a read-only bind of one task file.
+
+    Compose mounts these per container from task-local files, which here is a per-sandbox upload:
+    the file lands owned by the service's own identity and keeps the mode of its source file, so
+    `uid`, `gid` and `mode` are not applied and are rejected rather than silently ignored.
+    """
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        c.reject(path, f"unrecognized syntax: {value!r}")
+        return ()
+    kind = field.removesuffix("s")
+    default_dir = "/run/secrets" if field == "secrets" else ""
+    out: list[VolumeMount] = []
+    for i, item in enumerate(value):
+        p = f"{path}[{i}]"
+        source: object
+        target: object
+        if isinstance(item, str):
+            source, target = item, None
+        elif isinstance(item, dict):
+            extra = sorted(set(item) - {"source", "target", "uid", "gid", "mode"})
+            if extra:
+                c.reject(f"{p}.{extra[0]}", f"unsupported {kind} field")
+            if "uid" in item or "gid" in item:
+                c.reject(p, "the file lands owned by the identity that runs the service; uid and gid are not applied")
+            if "mode" in item:
+                c.reject(p, "the file keeps the mode of its source file; set that mode on the file in the task")
+            source, target = item.get("source"), item.get("target")
+        else:
+            c.reject(p, f"must be the {kind} name or a mapping with source and target")
+            continue
+        if not isinstance(source, str) or not valid_name(source):
+            c.reject(f"{p}.source", f"must name a declared top-level {kind}")
+            continue
+        if source not in files:
+            c.reject(p, f"references undeclared {kind}: {source}")
+            continue
+        name = source if target is None else target
+        if not isinstance(name, str) or not name or ".." in name.split("/"):
+            c.reject(f"{p}.target", f"target must be a file name or an absolute path: {target!r}")
+            continue
+        full = posixpath.normpath(name if name.startswith("/") else f"{default_dir}/{name}")
+        if full == "/":
+            c.reject(f"{p}.target", "target cannot be the root directory")
+            continue
+        if full in occupied:
+            c.reject(p, f"duplicate mount target: {full}")
+            continue
+        occupied.add(full)
+        out.append(VolumeMount(kind="bind", source=files[source], target=full, read_only=True))
     return tuple(out)
 
 

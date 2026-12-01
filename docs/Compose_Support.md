@@ -49,8 +49,9 @@ Harbor's explicit `docker_image` supersedes the resulting main image, and its ex
 | `name`, `version` | Equivalent (ignored) |
 | `networks` | Supported with restrictions, see below |
 | `volumes` | Named volumes without options only (`data: {}` or `data:`) |
+| `secrets`, `configs` | The file form only (`name: {file: path}`), see [Secrets and configs](#secrets-and-configs) |
 | `x-*` | Equivalent (recorded only). Anchors are resolved first, so a surviving `x-` key is leftover metadata; Compose strips the service-, network- and volume-level extension fields itself |
-| `secrets`, `configs`, `include`, others | Rejected |
+| `include`, others | Rejected |
 
 Top-level networks support `internal: true`. `driver` must be `bridge`, `ipam` must be empty or `{driver: default}` (the platform assigns addresses), and only the bridge name, MTU, and `gateway_mode_ipv4/ipv6` driver options are accepted. `external` networks and volumes are rejected because trials never share resources. Unused networks are dropped; a `default` network is created implicitly.
 
@@ -84,6 +85,7 @@ A field marked `mixed` spans categories: some of its values belong in one, some 
 | `depends_on` | List or map. Conditions `service_started`, `service_healthy`, `service_completed_successfully`, and `required` are supported; `restart` is equivalent (services are never restarted) |
 | `healthcheck` | `test`, `interval`, `timeout`, `retries`, `start_period`, `start_interval`, `disable`. `test` must be given (inheriting the image's test is rejected); `["NONE"]` or `disable: true` turns the image's healthcheck off |
 | `volumes` | See [Volumes and bind mounts](#volumes-and-bind-mounts) |
+| `secrets`, `configs` | See [Secrets and configs](#secrets-and-configs) |
 | `tmpfs`, `type: tmpfs` | Native memory mounts; requires verified `native_tmpfs`. Short syntax supports size/mode/uid/gid; long syntax supports size/mode. No directory emulation |
 | `shm_size` | `/dev/shm` capacity; requires the `sandbox-system-v1` filesystem dialect (rejected on upstream OpenSandbox). Counts against the same memory budget as tmpfs. Without it the platform default applies. See [OpenSandbox backend](backends/opensandbox.md#read-only-root-filesystems-tmpfs-and-shared-memory) |
 | `networks` | List or map with `aliases`. `gw_priority`/`priority` are equivalent: egress follows the sandbox policy. Static `ipv4_address`/`ipv6_address` are rejected |
@@ -107,7 +109,7 @@ A field marked `mixed` spans categories: some of its values belong in one, some 
 | `tty`, `stdin_open` | Rejected (platform-gap): both require a pty, and the sandbox API exposes no terminal allocation |
 | `devices` | Only `/dev/fuse`, `/dev/kvm` and `/dev/net/tun`, at the same path with `rwm` (the default). The service runs on the privileged runtime with the matching platform extension, written per instance so one service can hold a device without every sandbox carrying it; a runtime that cannot host the device refuses the create request carrying its extension. Read-only rootfs, tmpfs and `shm_size` are not available on that runtime. Trial volumes such a service mounts writable are opened to every identity (`chmod -R a+rwX`), because its root does not own anchor-created storage. Other devices are rejected (unsafe) |
 | `cap_add` | Only `[NET_ADMIN]` together with `/dev/net/tun` (equivalent: root in the privileged runtime holds it in the sandbox network namespace). Other capabilities are rejected (unsafe) |
-| `extends`, `profiles`, `secrets`, `configs`, `scale` | Rejected (unimplemented): each would expand into something the model already has — merged documents, mounts, or several sandboxes. The parser never expands `extends`, so it is reported by name rather than acted on |
+| `extends`, `profiles`, `scale` | Rejected (unimplemented): each would expand into something the model already has — merged documents, or several sandboxes. The parser never expands `extends`, so it is reported by name rather than acted on |
 | Any other key, including `deploy` keys other than resource limits and `x-*` | Rejected |
 
 A service can have dependents requiring health and others requiring successful completion. Both conditions are tracked independently; a service required only for successful completion does not need to pass its healthcheck.
@@ -129,6 +131,16 @@ A bind group referenced by one service, or read-only by every service, is upload
 - A named volume always starts empty. Docker copies the image content under the mount target into a fresh volume; flotilla does not, because emulating that means reading every service image and shipping its content with the release. `volume.nocopy: true` is therefore recorded as equivalent — it asks for what already happens. A task that needs content in a volume should bind-mount it from the task directory, where it is visible and versioned.
 
 Framework scratch space on a read-only-root sandbox is mounted explicitly at `/.flotilla-runtime`, the one writable directory it has; this path and `/.flotilla` are reserved. See the [OpenSandbox backend](backends/opensandbox.md#read-only-root-filesystems-tmpfs-and-shared-memory) for deployment selection, supported syntax, limits and defaults.
+
+## Secrets and configs
+
+A top-level entry must be the file form: `name: {file: <path inside the task directory>}`. The Swarm-style absolute `target` is accepted. Everything else an entry could mean — `external` (engine-held, shared across trials), `environment`, `content`, driver-backed configs — is rejected, and a service entry must reference a declared name.
+
+Each service-level entry is a read-only bind of one task file: `source` names the top-level entry, `target` is the mounted file's name and defaults to `source`, and the path is `/run/secrets/<target>` for secrets, `/<target>` for configs. Since a source that is a single file is always a per-sandbox upload, every service that references an entry gets its own copy, with no live sharing.
+
+Differences from Docker, which mounts a secret as a root-owned file with mode 0444 by default: the file lands owned by the identity that runs the service and keeps the mode of its source file in the task directory. `uid`, `gid` and `mode` on a service entry are rejected rather than ignored; set the mode on the source file instead. Per-entry ownership cannot be expressed this way.
+
+The upload path a secret takes follows the bind rules above: the target directory must be creatable by the service identity (a non-root service usually cannot create `/run/secrets`; target a writable location instead), a file on a read-only-root service is refused, and a target that duplicates another mount of the same service is a conflict.
 
 ## Networking
 

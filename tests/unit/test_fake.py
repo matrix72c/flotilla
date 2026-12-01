@@ -7,6 +7,9 @@ links, and an end-to-end run of one full trial lifecycle.
 
 from __future__ import annotations
 
+import io
+import tarfile
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -20,9 +23,10 @@ from flotilla.platform.base import (
     InstanceStatus,
     ProcessSpec,
     Resources,
+    SharedVolume,
     Topology,
 )
-from flotilla.testing.platform import FakePlatform, ManualClock
+from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 
 def _spec(*, labels: dict[str, str] | None = None, timeout: int = 3600) -> InstanceSpec:
@@ -301,3 +305,69 @@ async def test_full_trial_walkthrough(platform: FakePlatform, clock: ManualClock
     for h in (web, db):
         await platform.delete(h.iid)
     assert platform.instances() == []
+
+
+# ───────────────────────────── Shared storage seen through volumes ─────────────────────────────
+
+
+def _mounting(*volumes: SharedVolume) -> InstanceSpec:
+    return replace(_spec(), volumes=volumes)
+
+
+@pytest.mark.asyncio
+async def test_units_sharing_a_volume_see_the_same_content(platform: FakePlatform) -> None:
+    """The tree is reached through each instance's own volumes, not a fixed anchor mount path."""
+    tree = SharedTree(platform)
+    tree.dirs.add("launches/L1/t1/data")
+    writer = await platform.create(_mounting(SharedVolume("launches/L1/t1/data", "/var/lib/db", False)))
+    reader = await platform.create(_mounting(SharedVolume("launches/L1/t1/data", "/srv", True)))
+    other = await platform.create(_spec())
+    await platform.write_file(writer, "/var/lib/db/row", b"1", mode=0o600, uid=999, gid=999)
+    assert tree.content("launches/L1/t1/data/row") == b"1"
+    assert tree.owners["launches/L1/t1/data/row"] == "999:999" and tree.modes["launches/L1/t1/data/row"] == "0600"
+    assert await platform.read_file(reader, "/srv/row") == b"1"
+    assert platform.file(reader.iid, "/srv/row") == b"1"
+    # An instance without the volume has only its own filesystem at any path.
+    assert platform.file(other.iid, "/srv/row") is None
+    # A read-only mount refuses the write the way the kernel would.
+    with pytest.raises(FlotillaError, match="read-only") as exc:
+        await platform.write_file(reader, "/srv/row", b"2", mode=0o600, uid=0, gid=0)
+    assert exc.value.category is ErrorCategory.INVALID
+    # Outside every mount the write stays the instance's own.
+    await platform.write_file(writer, "/etc/hosts", b"h", mode=0o644, uid=0, gid=0)
+    assert platform.file(writer.iid, "/etc/hosts") == b"h" and "etc/hosts" not in tree.files
+
+
+@pytest.mark.asyncio
+async def test_unit_busybox_reaches_its_mounted_volume(platform: FakePlatform) -> None:
+    """A unit's `busybox <applet>` on a mounted path acts on shared storage; other paths reach the prior handler."""
+    tree = SharedTree(platform)
+    tree.dirs.add("launches/L1/t1/cache")
+    unit = await platform.create(_mounting(SharedVolume("launches/L1/t1/cache", "/cache", False)))
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        info = tarfile.TarInfo("seed.txt")
+        info.size = 4
+        tar.addfile(info, io.BytesIO(b"seed"))
+    # The archive lands in the unit's own scratch directory, then extracts into the volume.
+    await platform.write_file(unit, "/tmp/x.tar", archive.getvalue(), mode=0o600, uid=0, gid=0)
+    busybox = "/.flotilla/bin/busybox"
+    assert (await platform.exec(unit, _proc((busybox, "mkdir", "-p", "/cache/sub")))).exit_code == 0
+    assert (await platform.exec(unit, _proc((busybox, "tar", "-xf", "/tmp/x.tar", "-C", "/cache/sub")))).exit_code == 0
+    assert tree.content("launches/L1/t1/cache/sub/seed.txt") == b"seed"
+    assert (await platform.exec(unit, _proc((busybox, "chown", "1000:1000", "/cache")))).exit_code == 0
+    assert tree.owners["launches/L1/t1/cache"] == "1000:1000"
+    # Off shared storage the tree is not consulted: the default handler refuses unknown commands.
+    with pytest.raises(AssertionError, match="unconfigured fake execution"):
+        await platform.exec(unit, _proc((busybox, "rm", "-f", "/tmp/x.tar")))
+
+
+@pytest.mark.asyncio
+async def test_input_roots_resolve_read_only(platform: FakePlatform) -> None:
+    tree = SharedTree(platform)
+    tree.dirs.add(SharedTree.input_key("datasets", "v1"))
+    unit = await platform.create(_mounting(SharedVolume("v1", "/data", True, root="datasets")))
+    assert tree.resolve(unit.iid, "/data/x") == (SharedTree.input_key("datasets", "v1/x"), True)
+    result = await platform.exec(unit, _proc(("/.flotilla/bin/busybox", "mkdir", "-p", "/data/x")))
+    assert result.exit_code == 1 and b"Read-only" in result.stderr
+    assert (await platform.exec(unit, _proc(("ls", "-d", "--", "/data")))).exit_code == 0

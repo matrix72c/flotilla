@@ -251,8 +251,8 @@ def test_missing_main_is_rejected() -> None:
 
 
 def test_unknown_top_level_key_rejected() -> None:
-    p = normalize({"services": {"main": {"image": "m"}}, "secrets": {}})
-    assert "secrets" in _paths(p, "reject")
+    p = normalize({"services": {"main": {"image": "m"}}, "unknown": {}})
+    assert "unknown" in _paths(p, "reject")
 
 
 def test_privileged_is_a_warning_on_the_privileged_runtime() -> None:
@@ -366,3 +366,88 @@ def test_volumes_from_rejects_a_target_this_service_already_mounts() -> None:
 def test_volumes_from_rejects_sources_outside_the_project(value: object) -> None:
     p = _norm({"app": {"image": "a", "volumes_from": value}, "db": {"image": "d"}})
     assert p.rejected, p.findings
+
+
+# ───────────────────────────── secrets and configs ─────────────────────────────
+
+
+def test_file_attachments_become_read_only_binds_with_compose_default_paths() -> None:
+    p = _norm(
+        {
+            "app": {
+                "image": "a",
+                "secrets": ["db_password", {"source": "cert", "target": "server.pem"}],
+                "configs": [{"source": "nginx", "target": "/etc/nginx/nginx.conf"}],
+            }
+        },
+        secrets={"db_password": {"file": "./pass.txt"}, "cert": {"file": "keys/cert.pem"}},
+        configs={"nginx": {"file": "nginx.conf"}},
+    )
+    assert not p.rejected, p.findings
+    assert p.services["app"].volumes == (
+        VolumeMount("bind", "pass.txt", "/run/secrets/db_password", read_only=True),
+        VolumeMount("bind", "keys/cert.pem", "/run/secrets/server.pem", read_only=True),
+        VolumeMount("bind", "nginx.conf", "/etc/nginx/nginx.conf", read_only=True),
+    )
+
+
+def test_top_level_attachments_reject_every_nonfile_form() -> None:
+    p = _norm(
+        {},
+        secrets={
+            "env": {"environment": "TOKEN"},
+            "ext": {"external": True},
+            "lost": {},
+            "driver": {"file": "a", "name": "b"},
+        },
+        configs={"inline": {"content": "x"}},
+    )
+    rejected = _paths(p, "reject")
+    assert rejected == {
+        "secrets.env.environment",
+        "secrets.env",
+        "secrets.ext.external",
+        "secrets.lost",
+        "secrets.driver.name",
+        "configs.inline.content",
+        "configs.inline",
+    }, p.findings
+
+
+@pytest.mark.parametrize("file", ["/etc/passwd", "../outside.txt"])
+def test_attachment_sources_must_stay_inside_the_task(file: str) -> None:
+    p = _norm({"app": {"image": "a", "secrets": ["s"]}}, secrets={"s": {"file": file}})
+    assert "secrets.s.file" in _paths(p, "reject")
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"source": "ghost"},
+        {"source": "s", "uid": "0"},
+        {"source": "s", "gid": "0"},
+        {"source": "s", "mode": 0o444},
+        {"source": "s", "target": "../escape"},
+        {"source": "s", "unknown": 1},
+        {"source": 7},
+        ["s", "s"],
+    ],
+)
+def test_service_attachments_reject_what_cannot_be_honored(entry: object) -> None:
+    p = _norm({"app": {"image": "a", "secrets": entry}}, secrets={"s": {"file": "s.txt"}})
+    assert p.rejected, p.findings
+
+
+def test_service_attachment_targets_must_not_duplicate_a_mount() -> None:
+    p = _norm(
+        {"app": {"image": "a", "volumes": ["./s.txt:/run/secrets/s"], "secrets": ["s"]}},
+        secrets={"s": {"file": "s.txt"}},
+    )
+    assert "services.app.secrets[0]" in _paths(p, "reject")
+    assert p.rejected
+
+
+def test_an_undeclared_top_level_attachment_is_dropped_silently() -> None:
+    """Like an unused network or volume: nothing references it, so nothing reserves it."""
+    p = _norm({"app": {"image": "a"}}, secrets={"unused": {"file": "x.txt"}})
+    assert not p.rejected and not p.findings, p.findings

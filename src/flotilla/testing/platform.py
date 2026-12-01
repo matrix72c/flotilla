@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from flotilla.platform.base import (
+    WORK_ROOT,
     Capabilities,
     Clock,
     ErrorCategory,
@@ -27,9 +28,12 @@ from flotilla.platform.base import (
     InstanceStatus,
     ProcessSpec,
     ProcessStatus,
+    SharedVolume,
     Topology,
     refused_before_effect,
 )
+
+_BUSYBOX = "/.flotilla/bin/busybox"
 
 # Kubernetes label value: empty, or starts and ends with an alphanumeric, with -_. allowed in between (length is checked
 # separately against the capability report).
@@ -59,7 +63,7 @@ PlatformMethod = Literal[
 
 
 def _default_exec_handler(iid: str, proc: ProcessSpec) -> ExecResult:
-    if proc.argv in (("true",), ("/.flotilla/bin/busybox", "true")):
+    if proc.argv in (("true",), (_BUSYBOX, "true")):
         return ExecResult(0, b"", b"")
     raise AssertionError(f"unconfigured fake execution: {proc.argv!r}")
 
@@ -253,7 +257,8 @@ class FakePlatform:
         self.caps = caps
         self.clock = clock or ManualClock()
         self._exec_handler = exec_handler or _default_exec_handler
-        self.shared_tree: SharedTree | None = None  # once a SharedTree is installed, anchor file reads/writes go to it
+        # Once a SharedTree is installed, file reads and writes under an instance's volumes go to it.
+        self.shared_tree: SharedTree | None = None
         self.tree_contents: dict[str, bytes] = {}  # file contents on the shared root (relative path -> content)
         self._instances: dict[str, _Instance] = {}
         self._faults: dict[PlatformMethod, deque[_Fault]] = defaultdict(deque)
@@ -348,7 +353,11 @@ class FakePlatform:
         self._instances[iid].processes.clear()
 
     def file(self, iid: str, path: str) -> bytes | None:
-        """File content on the instance (bypasses `read_file`; no call recorded, no fault injection)."""
+        """File content as the instance sees it, shared storage included (bypasses `read_file`; no call recorded,
+        no fault injection)."""
+        shared = self._shared(iid, path)
+        if shared is not None:
+            return self.tree_contents.get(shared[0])
         return self._instances[iid].files.get(path)
 
     def spec_of(self, iid: str) -> InstanceSpec:
@@ -391,6 +400,11 @@ class FakePlatform:
                 retryable=False,
             )
         return inst
+
+    def _shared(self, iid: str, path: str) -> tuple[str, bool] | None:
+        """Where `path` lands on shared storage for this instance, if a `SharedTree` is installed and a volume of
+        the instance covers it."""
+        return None if self.shared_tree is None else self.shared_tree.resolve(iid, path)
 
     def _visible(self, inst: _Instance) -> bool:
         return self.clock.monotonic() >= inst.visible_at
@@ -581,6 +595,20 @@ class FakePlatform:
         if fault is not None:
             raise fault.error
         inst = self._require(handle.iid)
+        shared = self._shared(handle.iid, path)
+        if shared is not None:
+            key, read_only = shared
+            if read_only:
+                raise FlotillaError(
+                    "read-only file system", stage="run", category=ErrorCategory.INVALID, retryable=False
+                )
+            tree = self.shared_tree
+            assert tree is not None
+            self.tree_contents[key] = data
+            tree.files.add(key)
+            tree.modes[key] = f"{mode:04o}"
+            tree.owners[key] = f"{uid}:{gid}"
+            return
         if inst.spec.readonly_rootfs or inst.spec.tmpfs_mounts:
 
             def under(target: str) -> bool:
@@ -600,23 +628,13 @@ class FakePlatform:
                         "no space left on device", stage="run", category=ErrorCategory.INVALID, retryable=False
                     )
         inst.files[path] = data
-        tree = self.shared_tree
-        if tree is not None and path.startswith(tree.mount):
-            key = path[len(tree.mount) :]
-            self.tree_contents[key] = data
-            tree.files.add(key)
-            tree.modes[key] = f"{mode:04o}"
-            tree.owners[key] = f"{uid}:{gid}"
 
     async def read_file(self, handle: InstanceHandle, path: str) -> bytes:
         fault = await self._call("read_file")
         if fault is not None:
             raise fault.error
-        inst = self._require(handle.iid)
-        data = inst.files.get(path)
-        tree = self.shared_tree
-        if data is None and tree is not None and path.startswith(tree.mount):
-            data = self.tree_contents.get(path[len(tree.mount) :])
+        self._require(handle.iid)
+        data = self.file(handle.iid, path)
         if data is None:
             raise FlotillaError(
                 f"no such file: {path}",
@@ -641,27 +659,38 @@ class FakePlatform:
 
 
 class SharedTree:
-    """In-memory model of the shared root: applies the anchor's directory and file operations to a set of paths.
+    """In-memory model of shared storage, seen by every instance through the volumes it was created with.
 
-    Covers `mkdir` / `rm` / `ls` (including `ls -d` for existence) / `chown` / `chmod` / `tar` / `cp` / `mv` (matching
-    the busybox applets actually shipped in the anchor image); file contents go through `write_file` / `read_file`
-    into `tree_contents`. Once installed it becomes the `platform`'s exec handler; `events` records each operation for
-    ordering checks. Paths are relative to the shared root.
+    Storage is one set of keys (relative to the work root; `@<name>/...` on a read-only input root, see
+    `input_key`). An instance reaches a key only through a `SharedVolume` in its own `InstanceSpec`: the anchor
+    mounts the whole work root, and each unit mounts its trial volumes, so several units sharing a volume read and
+    write the same content, and a path under no mount is that instance's own filesystem. `write_file` and
+    `read_file` on a mounted path go to `tree_contents`; a write through a read-only mount fails as the kernel
+    would.
+
+    Commands are the busybox applets the runtime actually issues -- the anchor's `mkdir` / `rm` / `ls` (including
+    `ls -d` for existence) / `chown` / `chmod` / `mv` and `busybox stat` / `busybox tar -xf`, and the same applets a
+    unit runs as `/.flotilla/bin/busybox <applet>` when an upload lands in a mounted volume. A command whose operand
+    is not on shared storage goes to the exec handler installed before this tree (by default: unknown commands
+    fail). Once installed it becomes the `platform`'s exec handler; `events` records each operation for ordering
+    checks.
+
+    `mount` and `inputs_mount` are where the anchor mounts the work root and the input roots; they only name the
+    defaults, since every path is resolved through the instance's volumes.
     """
 
     def __init__(
         self, platform: FakePlatform, *, mount: str = "/flotilla-root", inputs_mount: str = "/flotilla-inputs"
     ) -> None:
         self.dirs: set[str] = set()
-        self.files: set[str] = set()  # regular files (e.g. published seed tars)
+        self.files: set[str] = set()  # regular files (e.g. uploaded archives, extracted seed content)
         self.owners: dict[str, str] = {}  # path -> "uid:gid"
         self.modes: dict[str, str] = {}  # path -> mode (octal string)
         self.events: list[str] = []
         self.mount = mount.rstrip("/") + "/"
-        # Paths under `<inputs_mount>/<name>` map to `@<name>/<key>` (see `input_key`); any write there fails the
-        # test, as the anchor mounts input roots read-only.
         self.inputs_mount = inputs_mount.rstrip("/") + "/"
         self._platform = platform
+        self._fallback = platform.exec_handler
         platform.set_exec_handler(self._exec)
         platform.shared_tree = self  # route write_file / read_file to this tree
 
@@ -670,93 +699,96 @@ class SharedTree:
         """Tree path of `key` on the named input root."""
         return f"@{root}/{key}" if key else f"@{root}"
 
-    def _rel(self, path: str, *, write: bool = False) -> str:
-        if path.startswith(self.inputs_mount):
-            assert not write, f"write to a read-only input root: {path}"
-            root, _, key = path[len(self.inputs_mount) :].partition("/")
-            return self.input_key(root, key)
-        if path == self.mount.rstrip("/"):
-            return ""
-        assert path.startswith(self.mount), path
-        return path[len(self.mount) :]
+    def resolve(self, iid: str, path: str) -> tuple[str, bool] | None:
+        """The tree key `path` names on instance `iid`, and whether its mount is read-only; `None` off storage.
+
+        The innermost volume wins, the way a nested mount shadows the one it sits in.
+        """
+        path = posixpath.normpath(path)
+        best: SharedVolume | None = None
+        for volume in self._platform.spec_of(iid).volumes:
+            mount = volume.mount_path.rstrip("/") or "/"
+            if (path == mount or path.startswith(mount.rstrip("/") + "/")) and (
+                best is None or len(mount) > len(best.mount_path.rstrip("/"))
+            ):
+                best = volume
+        if best is None:
+            return None
+        rest = path[len(best.mount_path.rstrip("/")) :].strip("/")
+        key = "/".join(part for part in (best.key, rest) if part)
+        if best.root != WORK_ROOT:
+            key = self.input_key(best.root, key)
+        return key, best.read_only
 
     def _exec(self, iid: str, proc: ProcessSpec) -> ExecResult:
-        op = proc.argv[0]
-        if proc.argv == ("true",):
+        if proc.argv in (("true",), (_BUSYBOX, "true")):
             return ExecResult(0, b"", b"")
+        argv = proc.argv[1:] if proc.argv[0] == _BUSYBOX else proc.argv
+        op = argv[0]
         missing = ExecResult(exit_code=1, stdout=b"", stderr=b"No such file or directory")
-        if op == "cp":  # cp -a -- <src> <dest>: like real cp, no intermediate dirs; copies into an existing dest
-            src, dest = self._rel(proc.argv[-2].removesuffix("/.")), self._rel(proc.argv[-1], write=True)
-            if proc.argv[-2].endswith("/."):
-                src = src + "/."
-            parent = dest.rsplit("/", 1)[0] if "/" in dest else ""
-            if (src not in self.dirs and src not in self.files) or (parent and parent not in self.dirs):
+        read_only = ExecResult(exit_code=1, stdout=b"", stderr=b"Read-only file system")
+        if op == "tar" and "-xf" in argv:
+            # tar -xf <archive> -C <dir>: unpack a client-packed archive that landed through `write_file`
+            archive_path = argv[argv.index("-xf") + 1]
+            target = self.resolve(iid, argv[argv.index("-C") + 1])
+            if target is None:
+                return self._fallback(iid, proc)
+            dest, locked = target
+            if locked:
+                return read_only
+            # The archive lands on shared storage (the anchor) or in the unit's own scratch directory (a unit
+            # uploading into a mounted volume); either way it is what this instance reads at that path.
+            data = self._platform.file(iid, archive_path)
+            if data is None or dest not in self.dirs:
                 return missing
-            if dest in self.dirs:
-                dest = f"{dest}/{src.rsplit('/', 1)[-1]}"
-            if src in self.dirs:
-                self.dirs.add(dest)
-            else:
-                self.files.add(dest)
-            self.dirs.update(dest + d[len(src) :] for d in list(self.dirs) if d.startswith(src + "/"))
-            self.files.update(dest + f[len(src) :] for f in list(self.files) if f.startswith(src + "/"))
-            for values in (self.owners, self.modes):
-                values.update(
-                    {dest + k[len(src) :]: v for k, v in list(values.items()) if k == src or k.startswith(src + "/")}
-                )
-            contents = self._platform.tree_contents
-            contents.update(
-                {dest + k[len(src) :]: v for k, v in list(contents.items()) if k == src or k.startswith(src + "/")}
-            )
-            self.events.append(f"cp {src} {dest}")
-            return ExecResult(exit_code=0, stdout=b"", stderr=b"")
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+                for member in archive:
+                    entry = posixpath.normpath(f"{dest}/{member.name}")
+                    if member.isdir():
+                        self.dirs.add(entry)
+                    else:
+                        stream = archive.extractfile(member)
+                        assert stream is not None
+                        self.files.add(entry)
+                        self._platform.tree_contents[entry] = stream.read()
+                    self.owners[entry] = f"{member.uid}:{member.gid}"
+                    self.modes[entry] = f"{member.mode:04o}"
+            source = self.resolve(iid, archive_path)
+            self.events.append(f"tar {source[0] if source else archive_path} {dest}")
+            return ExecResult(0, b"", b"")
         if op == "mv":  # mv -Tn -- <src> <dest>
-            src, dest = self._rel(proc.argv[-2], write=True), self._rel(proc.argv[-1], write=True)
+            src_end, dest_end = self.resolve(iid, argv[-2]), self.resolve(iid, argv[-1])
+            if src_end is None or dest_end is None:
+                return self._fallback(iid, proc)
+            (src, src_locked), (dest, dest_locked) = src_end, dest_end
+            if src_locked or dest_locked:
+                return read_only
             if src not in self.dirs and src not in self.files:
                 return missing
             if dest in self.dirs or dest in self.files:
                 # Real BusyBox 1.36 `-n`: when the target exists it **exits 0 and moves nothing** (verified), rather
                 # than failing. `Anchor.rename` detects this via "source still present after the move", so it must be
                 # simulated faithfully here, otherwise that check is never reached.
-                if _has_short_flag(proc.argv, "n"):
+                if _has_short_flag(argv, "n"):
                     return ExecResult(exit_code=0, stdout=b"", stderr=b"")
                 return ExecResult(exit_code=1, stdout=b"", stderr=b"File exists")
             self._move(src, dest)
             self.events.append(f"mv {src} {dest}")
             return ExecResult(exit_code=0, stdout=b"", stderr=b"")
-        if op == "/.flotilla/bin/busybox" and proc.argv[1] == "stat":
-            path = self._rel(proc.argv[-1])
+        resolved = self.resolve(iid, argv[-1])
+        if op not in {"stat", "chmod", "mkdir", "chown", "rm", "ls"} or resolved is None:
+            return self._fallback(iid, proc)
+        path, locked = resolved
+        if locked and op not in ("ls", "stat"):
+            return read_only
+        if op == "stat":
             if path not in self.files and path not in self.dirs:
                 return missing
             mode = self.modes.get(path, "0755" if path in self.dirs else "0644")
             uid, gid = self.owners.get(path, "0:0").split(":")
             size = len(self._platform.tree_contents.get(path, b""))
             return ExecResult(0, f"{mode} {uid} {gid} {size}\n".encode(), b"")
-        if op == "/.flotilla/bin/busybox" and proc.argv[1] == "tar":
-            # tar -xf <archive> -C <dir>: unpack a client-packed archive that landed through `write_file`
-            source = self._rel(proc.argv[proc.argv.index("-xf") + 1])
-            dest = self._rel(proc.argv[proc.argv.index("-C") + 1], write=True)
-            data = self._platform.tree_contents.get(source)
-            if data is None or dest not in self.dirs:
-                return missing
-            with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-                for member in archive:
-                    target = posixpath.normpath(f"{dest}/{member.name}")
-                    if member.isdir():
-                        self.dirs.add(target)
-                    else:
-                        stream = archive.extractfile(member)
-                        assert stream is not None
-                        self.files.add(target)
-                        self._platform.tree_contents[target] = stream.read()
-                    self.owners[target] = f"{member.uid}:{member.gid}"
-                    self.modes[target] = f"{member.mode:04o}"
-            self.events.append(f"tar {source} {dest}")
-            return ExecResult(0, b"", b"")
-        if op not in {"chmod", "mkdir", "chown", "rm", "ls"}:
-            raise AssertionError(f"unsupported SharedTree command: {proc.argv!r}")
-        path = self._rel(proc.argv[-1], write=op != "ls")
-        if op == "chmod" and proc.argv[1:3] == ("-R", "a+rwX"):
+        if op == "chmod" and argv[1:3] == ("-R", "a+rwX"):
             if path not in self.dirs and path not in self.files:
                 return missing
             for entry in {*self.dirs, *self.files}:
@@ -768,7 +800,7 @@ class SharedTree:
         elif op == "chmod":
             if path not in self.dirs and path not in self.files:
                 return missing
-            self.modes[path] = proc.argv[1]
+            self.modes[path] = argv[1]
         elif op == "mkdir":
             parts = path.split("/")
             self.dirs.update("/".join(parts[: i + 1]) for i in range(len(parts)))
@@ -776,7 +808,7 @@ class SharedTree:
         elif op == "chown":
             if path not in self.dirs and path not in self.files:
                 return missing
-            self.owners[path] = proc.argv[1]
+            self.owners[path] = argv[1]
         elif op == "rm":
             self.dirs = {d for d in self.dirs if d != path and not d.startswith(path + "/")}
             self.files = {f for f in self.files if f != path and not f.startswith(path + "/")}
@@ -786,7 +818,7 @@ class SharedTree:
                         del records[key]
             self.events.append(f"rm {path}")
         elif op == "ls":
-            if _has_short_flag(proc.argv, "d"):
+            if _has_short_flag(argv, "d"):
                 # ls -d -- <path>: existence check only (real busybox behavior)
                 if path not in self.dirs and path not in self.files:
                     return ExecResult(exit_code=1, stdout=b"", stderr=missing.stderr)
