@@ -220,10 +220,6 @@ class Deployment:
             reserved_memory_gib=peak["reserved_memory_gib"],
         )
 
-    def storage_identity(self, root: str = "work") -> str:
-        """Backend identity of the work root or a named read-only input root."""
-        return self._config.storage_settings_for(root).root
-
     async def validate(
         self, paths: Iterable[Path], *, sandboxes: bool = False, options: OptionsFactory | None = None
     ) -> list[TaskValidation]:
