@@ -56,12 +56,11 @@ runtime never imports it. See [the integration guide](Integration_Guide.md).
 
 ## Stability
 
-Before 1.0, minor versions may contain breaking changes; every one of them lands in the
-[CHANGELOG](../CHANGELOG.md) with a breaking marker. Within that, the commitments below are what
-an extension can plan around:
+Before 1.0, minor versions may contain breaking changes; the commit history records each of
+them. Within that, the commitments below are what an extension can plan around:
 
-- The tables above. Names are added without notice; a removal or a signature change is a
-  changelog entry, and every table is checked against its package's `__all__` by a unit
+- The tables above. Names are added without notice; a removal or a signature change shows in
+  these tables' history, and every table is checked against its package's `__all__` by a unit
   test, so the doc and the surface cannot drift apart silently.
 - The harbor adapter's ownership contract: each environment instance resolves its own task and
   role and releases exactly what it opened; grading is the caller's loop, in harbor's own order.

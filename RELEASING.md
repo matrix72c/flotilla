@@ -7,7 +7,6 @@ This checklist is for maintainers. Releases are cut from commits already merged 
 3. **Distributions.** Run `uv build` and `python scripts/check_release.py dist`. Run the tests from the extracted sdist, and install the wheel into separate base and Harbor environments. Importing `flotilla` and running the CLI must not require Harbor, and the wheel must not contain the repository test suite. The public `flotilla.testing` helpers may be packaged, but importing the normal runtime must not import them or require pytest.
 4. **Content review.** Scan the release commit, wheel, sdist, and image build contexts for credentials, private domains or registries, personal paths, run logs, and instance IDs. Review findings manually; synthetic example addresses are expected.
 5. **Third-party material.** Review [THIRD_PARTY.md](THIRD_PARTY.md). Binary image releases must ship with the corresponding source and license material.
-6. **Changelog.** Move the `Unreleased` entries in [CHANGELOG.md](CHANGELOG.md) under the new version and date, through a pull request.
-7. **Tag.** Tag the merged commit `vX.Y.Z` (the version is derived from the tag by hatch-vcs), push the tag, and create a GitHub release with the changelog entry and the acceptance evidence. Published tags are never moved; a correction is a new version.
+6. **Tag.** Tag the merged commit `vX.Y.Z` (the version is derived from the tag by hatch-vcs), push the tag, and create a GitHub release listing the changes since the previous tag and the acceptance evidence. Published tags are never moved; a correction is a new version.
 
 If anything changes after step 2, repeat the affected checks before tagging.

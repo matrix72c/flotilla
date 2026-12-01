@@ -8,4 +8,4 @@ List relevant checks and their results. For deployment behavior, identify the te
 
 ## Release impact
 
-Describe migration steps, remaining limitations, or documentation changes when applicable. User-visible changes need an entry under `Unreleased` in `CHANGELOG.md`.
+Describe migration steps, remaining limitations, or documentation changes when applicable.

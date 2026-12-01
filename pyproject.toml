@@ -60,7 +60,7 @@ include = [
   "/src/flotilla", "/tests", "/docs", "/images", "/scripts", "/deployments/examples",
   "/.github", "/.gitignore", "/README.md", "/README_zh.md", "/CONTRIBUTING.md", "/LICENSE",
   "/pyproject.toml", "/hatch_build.py", "/uv.lock", "/SECURITY.md", "/THIRD_PARTY.md", "/third_party",
-  "/CHANGELOG.md", "/CODE_OF_CONDUCT.md", "/RELEASING.md",
+  "/CODE_OF_CONDUCT.md", "/RELEASING.md",
 ]
 
 [tool.hatch.build.targets.wheel]
