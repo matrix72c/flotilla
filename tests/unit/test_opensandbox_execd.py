@@ -421,9 +421,18 @@ async def test_process_status_rejects_a_non_string_error(clock: ManualClock) -> 
 
 
 @pytest.mark.asyncio
-async def test_ping_targets_ready(clock: ManualClock) -> None:
+async def test_ready_targets_ready(clock: ManualClock) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/ready"
+        return httpx.Response(200)
+
+    await clock.run(_execd(handler, clock).ready())
+
+
+@pytest.mark.asyncio
+async def test_ping_targets_ping(clock: ManualClock) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/ping"
         return httpx.Response(200)
 
     await clock.run(_execd(handler, clock).ping())

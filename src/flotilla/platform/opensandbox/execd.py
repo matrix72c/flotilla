@@ -383,15 +383,18 @@ class Execd:
                 raise
         raise ExecOutcomeUnknown("background start outcome is unknown", command_id=attempt.command_id)
 
-    async def ping(self) -> None:
-        """`GET /ready`; raises `FlotillaError` until execd answers.
+    async def ready(self) -> None:
+        """`GET /ready`; raises `FlotillaError` until execd is ready to take requests.
 
-        `/ready` is execd's own readiness semantics, and it does not validate the command channel (the core's
-        no-op probe does). The platform reports Running while the proxy route and the guest's execd are still
-        coming up; commands are never retried, so the backend holds back the first request to each instance
-        behind this readiness query.
+        Readiness is this backend's own concern: the platform reports Running while the proxy route and the
+        guest's execd are still coming up, and commands are never retried, so the first request to an instance
+        waits behind this query. It is not part of the `Platform` contract.
         """
         await self._http.request("GET", "/ready", stage="run", idempotent=True)
+
+    async def ping(self) -> None:
+        """`GET /ping`; one liveness request. Raises `FlotillaError` when the daemon does not answer."""
+        await self._http.request("GET", "/ping", stage="run", idempotent=True)
 
     async def interrupt(self, pid: str) -> None:
         await self._http.request("DELETE", "/command", params={"id": pid}, stage="run", idempotent=False)

@@ -180,7 +180,7 @@ class OpenSandboxPlatform:
     async def probe_ready(self, handle: InstanceHandle) -> None:
         """Wait for the configured execd endpoint, not just platform Running."""
         execd = await self._execd_of(handle.iid, stage="create")
-        await execd.ping()  # an exhausted readiness budget is an error, not readiness evidence
+        await execd.ready()  # an exhausted readiness budget is an error, not readiness evidence
 
     async def _create(self, spec: InstanceSpec) -> InstanceHandle:
         unit = _Unit(
@@ -317,7 +317,7 @@ class OpenSandboxPlatform:
         deadline = clock.monotonic() + timeout_s
         while True:
             try:
-                await execd.ping()
+                await execd.ready()
                 return
             except FlotillaError as exc:
                 if exc.category is ErrorCategory.NOT_FOUND or clock.monotonic() >= deadline:

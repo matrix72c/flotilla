@@ -175,10 +175,12 @@ class Monitor:
         try:
             await within(self._clock, PING_TIMEOUT_S, run_all(self._platform.ping(self._handles[u]) for u in live))
         except (Expired, FlotillaError) as exc:
-            return self.mark_lost(f"{why}; execd on {units} did not answer /ready either", cause=cause or exc)
-        log.warning("health unconfirmed through the command channel but execd answered /ready on %s: %s", units, why)
+            return self.mark_lost(f"{why}; the daemon on {units} did not answer a ping either", cause=cause or exc)
+        log.warning(
+            "health unconfirmed through the command channel but the daemon answered a ping on %s: %s", units, why
+        )
         unconfirmed = FlotillaError(
-            f"{why}; execd on {units} answered /ready, so it is slow rather than gone",
+            f"{why}; the daemon on {units} answered a ping, so it is slow rather than gone",
             stage="run",
             category=ErrorCategory.TRANSIENT,
             retryable=True,
