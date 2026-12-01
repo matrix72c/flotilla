@@ -82,9 +82,10 @@ def prepared_source(
 class TaskHarness:
     """Fake-platform shims for a task environment: the in-sandbox file tree and grading.
 
-    Unit side: one file tree per sandbox, written through the real transfer channel (`tar -cf`
-    packs it, `write_file` + `tar -xf` unpacks into it, `read_file` serves it), and a grading
-    command that reads the artifact the transfers delivered and writes the reward.
+    Unit side: one file tree per sandbox, written through the real transfer channel (`write_file`
+    places uploads file by file; `tar -cf` packs a directory transfer and `write_file` + `tar -xf`
+    unpacks one; `read_file` serves it), and a grading command that reads the artifact the
+    transfers delivered and writes the reward.
 
     `files` is the modeled tree, keyed `(iid, path)`; `verification_specs` collects each
     grading `ProcessSpec`.
@@ -95,7 +96,7 @@ class TaskHarness:
         self.files: dict[tuple[str, str], bytes] = {}
         self.dirs: set[tuple[str, str]] = set()
         self.verification_specs: list[ProcessSpec] = []
-        original_exec, original_read = platform.exec, platform.read_file
+        original_exec, original_read, original_write = platform.exec, platform.read_file, platform.write_file
 
         async def execute(handle: InstanceHandle, proc: ProcessSpec, **kwargs: Any) -> ExecResult:
             spec = platform.spec_of(handle.iid)
@@ -109,8 +110,13 @@ class TaskHarness:
                 return data
             return await original_read(handle, path, **kwargs)
 
+        async def write(handle: InstanceHandle, path: str, data: bytes, **kwargs: Any) -> None:
+            await original_write(handle, path, data, **kwargs)
+            self.files[(handle.iid, path)] = data
+
         monkeypatch.setattr(platform, "exec", execute)
         monkeypatch.setattr(platform, "read_file", read)
+        monkeypatch.setattr(platform, "write_file", write)
 
     def write(self, iid: str, path: str, data: bytes) -> None:
         """Place a file in one sandbox's modeled tree, as its own process would."""
@@ -147,9 +153,10 @@ class TaskHarness:
             if argv[1] == "rm":
                 self.files.pop((iid, argv[-1]), None)
                 return ExecResult(0, b"", b"")
-            if argv[1] in ("mkdir", "chmod", "sh", "true"):
-                # mkdir/chmod is the Harbor adapter preparing its log directories; sh -c covers
-                # the runtime's own start-up bookkeeping; true is the liveness probe.
+            if argv[1] in ("mkdir", "chmod", "chown", "sh", "true"):
+                # mkdir/chmod is the Harbor adapter preparing its log directories; chown is flotilla
+                # giving a mounted volume its owner; sh -c covers the runtime's own start-up
+                # bookkeeping; true is the liveness probe.
                 return ExecResult(0, b"", b"")
             raise AssertionError(f"unexpected busybox command: {argv!r}")
         if len(argv) == 3 and argv[1] == "-c" and argv[0].endswith(("bash", "sh")):

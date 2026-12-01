@@ -49,8 +49,7 @@ class OpenSandbox(BackendSettings):
     # Connections per HTTP pool (control plane, internal commands, user commands). Requests beyond it wait in
     # flotilla before their deadlines start.
     max_connections: PositiveInt = 100
-    # Declare uid/gid/mode on volume entries so the mount point is owned by the service uid instead of the
-    # platform default root. Requires platform support for declared volume ownership; off keeps the wire
-    # unchanged. Instances the extension set places on a sysbox runtime are never declared: the create API
-    # refuses the fields there.
-    volume_ownership: bool = False
+    # Classes of instance whose create declares uid/gid/mode on volume entries, so the mount point is owned by
+    # the service uid instead of the platform default root: "ordinary" or "privileged" (privileged runtime or
+    # devices). Requires platform support for declared volume ownership; unset keeps the wire unchanged.
+    volume_ownership: tuple[Literal["ordinary", "privileged"], ...] = ()

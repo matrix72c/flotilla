@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from dataclasses import replace
 
 import pytest
@@ -11,7 +10,7 @@ import pytest
 from flotilla import CleanupError, Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.core import labels
-from flotilla.platform.base import ErrorCategory, ExecResult, FlotillaError, ProcessSpec
+from flotilla.platform.base import ErrorCategory, FlotillaError
 from flotilla.registry import ImageConfigs
 from flotilla.runtime.manager import Manager
 from flotilla.runtime.types import OpenOptions
@@ -86,103 +85,6 @@ async def test_failed_deletion_is_reported_and_retried(
         assert iid in error.value.report.remaining[0].instances
         fail = False
         assert (await env.release(2)).clean
-    assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("recovered", [False, True])
-async def test_close_retries_owned_directory_cleanup_without_hiding_persistent_failure(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], recovered: bool
-) -> None:
-    cfg, platform, tree = deployment
-    execute = platform.exec_handler
-    busy = True
-    removals = 0
-
-    def remove(iid: str, proc: ProcessSpec) -> ExecResult:
-        nonlocal removals
-        if proc.argv[0] == "rm" and proc.argv[-1].endswith("owned-directory"):
-            removals += 1
-            if busy:
-                return ExecResult(1, b"", b".nfs: Device or resource busy")
-        return execute(iid, proc)
-
-    fleet = Flotilla(config=cfg)
-    try:
-        await fleet.start()
-        env = await open_fixture(fleet, RunRequest(task(), "busy-directory"))
-
-        async def add_directory(manager: Manager) -> str:
-            key = f"launches/{manager.launch_id}/{env.id}/owned-directory"
-            manager.reaper.add_dir(env.id, key)
-            await manager.anchor.root.mkdir(key, stage="prepare")
-            return key
-
-        key = await fleet._call(add_directory)
-        platform.set_exec_handler(remove)
-        with pytest.raises(CleanupError) as failed:
-            await env.release()
-        assert failed.value.report.remaining[0].directories == (key,)
-        assert key in tree.dirs
-        assert removals == 1
-        busy = not recovered
-    finally:
-        report = await fleet.close()
-    assert removals == 2
-    assert report.clean is recovered
-    assert (key in tree.dirs) is (not recovered)
-    if recovered:
-        assert report.cleaned == 1
-        assert not report.remaining and not report.launch_directories
-    else:
-        assert report.remaining[0].directories == (key,)
-        assert report.remaining[0].reason == "directory_remove_failed"
-        assert report.launch_directories
-    assert not platform.instances()
-
-
-@pytest.mark.asyncio
-async def test_reservation_returns_with_the_instances_while_a_directory_cleanup_is_retried(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-) -> None:
-    cfg, platform, tree = deployment
-    execute = platform.exec_handler
-    busy = True
-
-    def remove(iid: str, proc: ProcessSpec) -> ExecResult:
-        if busy and proc.argv[0] == "rm" and proc.argv[-1].endswith("owned-directory"):
-            return ExecResult(1, b"", b".nfs: Device or resource busy")
-        return execute(iid, proc)
-
-    async with Flotilla(config=cfg) as fleet:
-        env = await open_fixture(fleet, RunRequest(task(), "busy-directory"))
-
-        async def add_directory(manager: Manager) -> tuple[str, int, int]:
-            key = f"launches/{manager.launch_id}/{env.id}/owned-directory"
-            manager.reaper.add_dir(env.id, key)
-            await manager.anchor.root.mkdir(key, stage="prepare")
-            return key, manager.reserved, manager.runs[env.id].reservation
-
-        async def bookkeeping(manager: Manager) -> tuple[int, bool]:
-            return manager.reserved, env.id in manager.failed_runs
-
-        async def finished(manager: Manager) -> tuple[int, dict[str, object]]:
-            return manager.cleaned, dict(manager.reaper.unresolved)
-
-        key, reserved, reservation = await fleet._call(add_directory)
-        platform.set_exec_handler(remove)
-        with pytest.raises(CleanupError):
-            await env.release()
-        assert not await platform.list({labels.TRIAL: env.id})
-        # A leftover directory holds no instance budget: the reservation is back at once, and only once.
-        assert await fleet._call(bookkeeping) == (reserved - reservation, True)
-        busy = False
-        deadline = time.monotonic() + 5
-        while (await fleet._call(bookkeeping))[1] and time.monotonic() < deadline:
-            await asyncio.sleep(0.05)
-        assert await fleet._call(bookkeeping) == (reserved - reservation, False)
-        assert await fleet._call(finished) == (1, {})
-        assert key not in tree.dirs
     assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
 
 

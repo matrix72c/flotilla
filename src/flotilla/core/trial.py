@@ -6,11 +6,12 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
-from flotilla._io import owned_io
 from flotilla.core import hosts, labels, network, process, volumes
 from flotilla.core.anchor import Anchor
 from flotilla.core.reaper import Reaper
+from flotilla.core.storage_sandbox import storage_sandbox
 from flotilla.core.waiting import Expired, run_all, wait_running, within
 from flotilla.models.plan import TrialPlan, TrialVolume
 from flotilla.platform.base import (
@@ -24,8 +25,7 @@ from flotilla.platform.base import (
     Stage,
     at_stage,
 )
-from flotilla.platform.fileroot import pack_dir
-from flotilla.platform.sandbox_root import BUSYBOX, SandboxRoot, install_busybox
+from flotilla.platform.sandbox_root import SandboxRoot, install_busybox
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +48,6 @@ class TrialSettings:
     wire_timeout_s: float = 60.0
     hosts_timeout_s: float = 30.0
     upload_timeout_s: float = 300.0
-    scratch_dir: str = "/tmp"  # in-sandbox transfer scratch; a read-only root uses its /.flotilla tmpfs
     prepare_timeout_s: float = 600.0
     start_slack_s: float = 120.0
     start_max_s: float = 1800.0
@@ -64,6 +63,18 @@ class Ready:
     pids: Mapping[str, str]
     timings: Mapping[str, float]
     recreated: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _VolumeWork:
+    """What prepare does for one trial volume. Volumes that need nothing get none."""
+
+    volume: TrialVolume
+    writers: tuple[str, ...]  # units mounting it writable: ordinary ones first, plan order within each class
+    owner: tuple[int, int] | None  # owner to give the directory; None leaves its ownership as it is
+    open: bool  # whether its contents must be writable by every identity
+    content: Path | None  # directory copied into it; None leaves the content as it is
+    content_as: tuple[int, int]  # identity the content is written as
 
 
 class Trial:
@@ -111,9 +122,10 @@ class Trial:
 
     async def start(self) -> Ready:
         s = self._settings
-        if self._plan.volumes:
-            await self._stage("prepare", s.prepare_timeout_s, self._prepare)
         await self._stage("create", s.create_timeout_s, self._create_all)
+        work = self._volume_work()
+        if work:
+            await self._stage("prepare", s.prepare_timeout_s, lambda: run_all(self._prepare_volume(w) for w in work))
         # A single-unit trial has no peer to look up: skip the address round-trip and the hosts
         # write, so a backend with no internal address per sandbox runs it (RL's whole shape).
         # `extra_hosts` are literal addresses, written without any platform lookup.
@@ -165,53 +177,98 @@ class Trial:
         finally:
             self._timings[stage] = self._clock.monotonic() - began
 
-    async def _prepare(self) -> None:
-        """Prepare this trial's shared volume dirs via the anchor. Dirs are registered before creation so partial ones
-        are reaped."""
-        base = volumes.trial_key(self._anchor.launch_id, self._trial_id)
-        self._reaper.add_dir(self._trial_id, base)
-        await self._anchor.root.mkdir(base, stage="prepare")
-        await run_all(self._prepare_volume(f"{base}/{vol.key}", vol) for vol in self._plan.volumes)
-        # Privileged-runtime root cannot write anchor-owned content; open what such units mount writable.
-        writable = {
-            f"{base}/{m.key}"
-            for u in self._plan.units.values()
-            if u.privileged_runtime
-            for m in u.mounts
-            if not m.read_only
-        }
-        await run_all(self._anchor.root.open_permissions(key, stage="prepare") for key in sorted(writable))
+    def _volume_work(self) -> list[_VolumeWork]:
+        """Per trial volume, in plan order: who writes it, the owner its directory is given, whether its contents
+        are opened to every identity, and the content to copy into it.
 
-    async def _prepare_volume(self, key: str, vol: TrialVolume) -> None:
-        if vol.copy_from is not None:
-            await self._seed_volume(key, vol.copy_from)
+        The directory keeps its ownership when every writer's create declared it, all writers share one identity
+        and none runs privileged. Otherwise the first writer (plan order) owns it, and the contents are opened
+        when the writers' identities differ or one of them runs privileged: privileged root is not the owner.
+        Content is written as the first writer's identity, or as root when no unit mounts the volume writable.
+        """
+        units = self._plan.units
+        work: list[_VolumeWork] = []
+        for vol in self._plan.volumes:
+            writers = [u for u, spec in units.items() if any(m.key == vol.key and not m.read_only for m in spec.mounts)]
+            first = units[writers[0]].context if writers else None
+            identities = {(units[u].context.uid, units[u].context.gid) for u in writers}
+            privileged = any(units[u].privileged_runtime for u in writers)
+            declared = all(self._handles[u].mount_ownership_declared for u in writers)
+            owner: tuple[int, int] | None = None
+            if writers and not (declared and len(identities) == 1 and not privileged):
+                owner = (first.uid, first.gid) if first else None
+            content = None if vol.copy_from is None else self._plan.task_dir / vol.copy_from
+            opened = owner is not None and (len(identities) > 1 or privileged)
+            if owner is not None or opened or content is not None:
+                work.append(
+                    _VolumeWork(
+                        volume=vol,
+                        writers=tuple(sorted(writers, key=lambda u: units[u].privileged_runtime)),
+                        owner=owner,
+                        open=opened,
+                        content=content,
+                        content_as=(first.uid, first.gid) if first else (0, 0),
+                    )
+                )
+        return work
+
+    async def _prepare_volume(self, work: _VolumeWork) -> None:
+        """Arrange one volume through a single sandbox: ownership, then content, then permissions.
+
+        The sandbox is the first writer whose root can change the owner, ordinary units before privileged ones;
+        a storage sandbox when none can, or when no unit mounts the volume writable. A unit whose root cannot
+        is passed over; that none can is not an error while the storage sandbox works.
+        """
+        if work.owner is None and work.writers:
+            root, key = self._writer_root(work.writers[0], work.volume)
+            await self._populate(root, key, work)
             return
-        await self._anchor.root.mkdir(key, stage="prepare")
-        if vol.owner is not None:
-            await self._anchor.root.chown(key, *vol.owner, stage="prepare")
+        if work.owner is not None:
+            for unit in work.writers:
+                root, key = self._writer_root(unit, work.volume)
+                try:
+                    await root.chown(key, *work.owner, stage="prepare")
+                except FlotillaError as exc:
+                    log.info(
+                        "trial %s: unit %s cannot take ownership of volume %s; trying the next sandbox: %s",
+                        self._trial_id,
+                        unit,
+                        work.volume.key,
+                        exc,
+                    )
+                    continue
+                await self._populate(root, key, work)
+                return
+        async with storage_sandbox(
+            self._platform, self._clock, self._reaper, self._anchor.settings, self._trial_id
+        ) as root:
+            if work.owner is not None:
+                await root.chown(work.volume.key, *work.owner, stage="prepare")
+            await self._populate(root, work.volume.key, work)
 
-    async def _seed_volume(self, key: str, source: str) -> None:
-        """Populate a shared volume from the task directory: pack locally, land one archive
-        through the anchor, extract with the anchor's busybox, remove the archive."""
-        data = await owned_io(pack_dir, self._plan.task_dir / source)
-        await self._anchor.root.mkdir(key, stage="prepare")
-        staging = f"{key}/_source.tar"
-        await self._anchor.root.write(staging, data, mode=0o644, uid=0, gid=0, stage="prepare")
-        try:
-            result = await self._anchor.root.execute(
-                (BUSYBOX, "tar", "-xf", self._anchor.root.path(staging), "-C", self._anchor.root.path(key)),
-                timeout_s=self._settings.prepare_timeout_s,
-                stage="prepare",
-            )
-            if result.exit_code != 0 or result.timed_out:
+    def _writer_root(self, unit: str, volume: TrialVolume) -> tuple[SandboxRoot, str]:
+        """The root at `/` of the unit and the key of its writable mount of `volume`."""
+        mount = next(m for m in self._plan.units[unit].mounts if m.key == volume.key and not m.read_only)
+        root = SandboxRoot(
+            self._platform, self._handles[unit], "/", clock=self._clock, label=f"unit {unit}", busybox=True
+        )
+        return root, mount.target.lstrip("/")
+
+    async def _populate(self, root: SandboxRoot, key: str, work: _VolumeWork) -> None:
+        """Copy the volume's content through `root`, then make the volume writable by every identity where that
+        is needed. A source the client cannot copy is the task's error; the platform's own errors keep theirs."""
+        if work.content is not None:
+            try:
+                await root.put_tree(work.content, key, uid=work.content_as[0], gid=work.content_as[1], stage="prepare")
+            except ValueError as exc:
                 raise FlotillaError(
-                    f"volume source extraction exited {result.exit_code}: {result.stderr[-500:]!r}",
+                    f"volume {work.volume.key} content cannot be copied: {exc}",
                     stage="prepare",
                     category=ErrorCategory.INVALID,
                     retryable=False,
-                )
-        finally:
-            await self._anchor.root.remove(staging, stage="prepare")
+                ) from exc
+        if work.open:
+            await root.open_permissions(key, stage="prepare")
 
     async def _upload(self) -> None:
         """Copy each unit's uploads into its sandbox, as that unit's own identity, all units at once."""
@@ -222,7 +279,6 @@ class Trial:
         if not spec.uploads:
             return
         unit_root = SandboxRoot(self._platform, self._handles[unit], "/", clock=self._clock)
-        scratch_dir = volumes.scratch_dir(spec, self._settings.scratch_dir)
         # Within a unit the plan's order holds: an outer target is uploaded before a nested one.
         for upload in spec.uploads:
             source = None if upload.source is None else self._plan.task_dir / upload.source
@@ -232,7 +288,6 @@ class Trial:
                 uid=spec.context.uid,
                 gid=spec.context.gid,
                 stage="upload",
-                scratch_dir=scratch_dir,
             )
 
     async def _create_all(self) -> None:

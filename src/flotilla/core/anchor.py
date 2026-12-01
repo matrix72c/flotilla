@@ -79,8 +79,9 @@ class AnchorSettings:
     retry_interval_s: float = 5.0  # retry interval after a failed renewal
     start_timeout_s: float = 600.0  # total for create, wait until exec-ready, wait until listed
     exec_timeout_s: float = 300.0  # per directory operation
-    # Requests in flight to the anchor's command service. Its commands (Python verifiers, tar, cp) share a small
-    # sandbox; an unbounded burst exhausts it and the command service stops answering. Excess requests queue here.
+    # Requests in flight to the anchor's command service. Its commands (`ls`, `mkdir` and `rm` on the launch
+    # directory) share a small sandbox; an unbounded burst exhausts it and the command service stops answering.
+    # Excess requests queue here.
     concurrency: int = 16
     # Only the client's own anchor gets the operator-configured management profile; temporary ones get none.
     external: ExternalPolicy = field(default_factory=lambda: ExternalPolicy(mode="none"))
@@ -154,6 +155,11 @@ class Anchor:
     @property
     def iid(self) -> str | None:
         return self._handle.iid if self._handle else None
+
+    @property
+    def settings(self) -> AnchorSettings:
+        """Image, entrypoint, resources and mount path of the launch's storage sandbox."""
+        return self._settings
 
     async def start(self) -> None:
         """Create the anchor and wait until it can run commands and is listed (only then is the launch dir created).

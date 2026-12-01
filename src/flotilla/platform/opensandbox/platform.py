@@ -7,7 +7,7 @@ import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -74,12 +74,6 @@ def _label_key(labels: Mapping[str, str]) -> frozenset[tuple[str, str]]:
     return frozenset(labels.items())
 
 
-def _runtime_family(extensions: Mapping[str, Any]) -> str:
-    """Family prefix of the runtime an extension set selects ("" when it does not say)."""
-    runtime = str(extensions.get("runtimeClassName", "")).lower()
-    return runtime.replace("/", "-").partition("-")[0]
-
-
 def _filesystem_matches(effective: FilesystemState | None, requested: FilesystemState) -> bool:
     """An explicit shm size must be echoed exactly; without one, any platform default is acceptable."""
     if effective is None:
@@ -119,7 +113,7 @@ class OpenSandboxPlatform:
         management_extensions: Mapping[str, Any] | None = None,
         create_fields: Mapping[str, Any] | None = None,
         group_extension: str | None = None,
-        volume_ownership: bool = False,
+        volume_ownership: tuple[Literal["ordinary", "privileged"], ...] = (),
         create_timeout_s: float | None = None,
         close: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
@@ -211,7 +205,14 @@ class OpenSandboxPlatform:
                 self._pending.pop(key, None)  # platform explicitly rejected: no instance, nothing to reconcile
             raise
         self._units[iid] = self._pending.pop(key, unit)
-        return InstanceHandle(iid=iid)
+        return InstanceHandle(iid=iid, mount_ownership_declared=self._declares_ownership(spec))
+
+    def _declares_ownership(self, spec: InstanceSpec) -> bool:
+        """Whether create declares mount point ownership for this instance: by instance class, never for the
+        management profile (its instances mount nothing a task writes)."""
+        if spec.profile == "management":
+            return False
+        return ("privileged" if spec.privileged else "ordinary") in self._volume_ownership
 
     def forget_creates(self, labels: Mapping[str, str]) -> None:
         query = _label_key(labels)
@@ -385,8 +386,7 @@ class OpenSandboxPlatform:
             extensions[self._group_extension] = spec.group
         extensions.update(self._filesystem.extensions(spec))
         extensions.update({DEVICE_EXTENSIONS[device]: "true" for device in sorted(spec.devices)})
-        # The platform's create API refuses volume ownership declarations on sysbox runtimes (sandbox-docs 42 §6).
-        ownership = self._volume_ownership and _runtime_family(extensions) != "sysbox"
+        ownership = self._declares_ownership(spec)
         resources = {"cpu": spec.resources.cpu, "memory": spec.resources.memory}
         body: dict[str, Any] = {
             **self._create_fields,
@@ -479,7 +479,7 @@ def build(
     management_extensions: Mapping[str, Any] | None = None,
     create_fields: Mapping[str, Any] | None = None,
     group_extension: str | None = None,
-    volume_ownership: bool = False,
+    volume_ownership: tuple[Literal["ordinary", "privileged"], ...] = (),
     transport: httpx.AsyncBaseTransport | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
     execd_port: int = EXECD_PORT,

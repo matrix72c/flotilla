@@ -76,11 +76,19 @@ def test_group_extension_is_optional() -> None:
     assert PlatformConfig.from_mapping(data).opensandbox_settings().group_extension == "sandboxGroup"
 
 
-def test_volume_ownership_is_off_by_default() -> None:
-    assert config().opensandbox_settings().volume_ownership is False
+def test_volume_ownership_names_instance_classes() -> None:
+    assert config().opensandbox_settings().volume_ownership == ()
     data = config_data()
-    data["opensandbox"] = {**data["opensandbox"], "volume_ownership": True}
-    assert PlatformConfig.from_mapping(data).opensandbox_settings().volume_ownership is True
+    data["opensandbox"] = {**data["opensandbox"], "volume_ownership": ["ordinary", "privileged"]}
+    assert PlatformConfig.from_mapping(data).opensandbox_settings().volume_ownership == ("ordinary", "privileged")
+
+
+@pytest.mark.parametrize("value", [True, ["unit"], "ordinary", ["ordinary", True]])
+def test_volume_ownership_rejects_anything_but_class_names(value: Any) -> None:
+    data = config_data()
+    data["opensandbox"] = {**data["opensandbox"], "volume_ownership": value}
+    with pytest.raises(ValidationError):
+        PlatformConfig.from_mapping(data)
 
 
 def test_pvc_storage_translates_to_settings() -> None:

@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import importlib.resources
 import logging
 import posixpath
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from flotilla._io import owned_io
 from flotilla.platform.base import (
@@ -26,15 +27,29 @@ from flotilla.platform.base import (
     at_stage,
 )
 from flotilla.platform.clock import SystemClock
-from flotilla.platform.fileroot import FileStat, key_parts, pack_dir, pack_file, unpack_dir
+from flotilla.platform.fileroot import FileStat, TreeEntry, key_parts, scan_tree, unpack_dir
 
 log = logging.getLogger(__name__)
 
 BUSYBOX_DIR = "/.flotilla/bin"
 BUSYBOX = f"{BUSYBOX_DIR}/busybox"
 
+# Files `put_tree` writes at once: enough to hide the latency of single requests, few enough to bound the file
+# data in flight (each file is read whole).
+PARALLEL_WRITES = 8
+
 # Environment for root commands: just enough to find the image's tools (process env is exactly ProcessSpec.env).
 _ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
+
+
+async def _together(work: Iterable[Coroutine[Any, Any, None]]) -> None:
+    """Run all; on any failure cancel the rest, wait for them, and raise the failure itself, not a group."""
+    try:
+        async with asyncio.TaskGroup() as group:
+            for aw in work:
+                group.create_task(aw)
+    except* Exception as failures:
+        raise failures.exceptions[0] from None
 
 
 @functools.cache
@@ -79,7 +94,8 @@ class SandboxRoot:
     refuse rather than wait, and each request goes through the lease. Ownership and permission changes
     and existence checks run as root commands with `timeout_s` each; `tool_env` is added to the environment of
     `execute`; `label` names the sandbox in error messages. `handle` is the instance requests go to; whoever owns
-    the lease may point it at a new instance.
+    the lease may point it at a new instance. `busybox=True` runs those commands through the instance's BusyBox,
+    the one tool a unit is sure to have; otherwise they are the image's own tools.
     """
 
     def __init__(
@@ -93,6 +109,7 @@ class SandboxRoot:
         timeout_s: float = 300.0,
         tool_env: Mapping[str, str] | None = None,
         label: str = "sandbox",
+        busybox: bool = False,
     ) -> None:
         if not posixpath.isabs(prefix):
             raise ValueError(f"prefix must be absolute: {prefix!r}")
@@ -104,6 +121,7 @@ class SandboxRoot:
         self._timeout_s = timeout_s
         self._tool_env = dict(tool_env or {})
         self._label = label
+        self._busybox = busybox
 
     def path(self, key: str) -> str:
         """Absolute path of `key` inside the sandbox."""
@@ -118,8 +136,7 @@ class SandboxRoot:
         await self._run(("rm", "-rf", "--", self.path(key)), stage)
 
     async def chown(self, key: str, uid: int, gid: int, *, stage: Stage) -> None:
-        """Change the directory's own owner to `uid:gid` (non-recursive; volumes without initial content use the
-        manifest owner)."""
+        """Change the owner of `key` itself to `uid:gid`, not recursively."""
         await self._run(("chown", f"{uid}:{gid}", "--", self.path(key)), stage)
 
     async def execute(self, argv: tuple[str, ...], *, timeout_s: float, stage: Stage) -> ExecResult:
@@ -127,9 +144,8 @@ class SandboxRoot:
         return await self._run(argv, stage, timeout_s=timeout_s, env={**_ENV, **self._tool_env})
 
     async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int, stage: Stage) -> None:
-        """Write as root, then restore the target owner and mode. The parent must exist.
+        """Write as root, then set the target owner and mode. The parent must exist.
 
-        The platform uid/gid is the actual writer identity; the local owner cannot write into root-created staging.
         chown may clear setuid/setgid, so chmod comes last.
         """
         await self._admit(stage)
@@ -253,41 +269,51 @@ class SandboxRoot:
         result = await self._run(("ls", "-1A", "--", self.path(key)), stage)
         return result.stdout.decode().splitlines()
 
-    async def put_tree(
-        self, source: Path | None, key: str, *, uid: int, gid: int, stage: Stage, scratch_dir: str = "/tmp"
-    ) -> None:
-        """Copy one file or directory into the sandbox, as the identity that will use it.
+    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int, stage: Stage) -> None:
+        """Copy one file or directory into the sandbox through the file interface, written as `uid:gid`.
 
-        `source=None` only creates an empty directory. A directory source is extracted into `key`; a file source
-        lands at `key` itself. The archive is staged in `scratch_dir`, where `uid:gid` can read it, and removed
-        afterwards; removal must not mask the transfer error.
+        `source=None` only creates the empty directory `key`. A directory source is copied into `key`, a file
+        source lands at `key` itself. Every directory is created, with its permission bits, before anything is
+        put below it; files keep their bits and are written `PARALLEL_WRITES` at a time.
         """
         target = self.path(key)
-        scratch = f"{scratch_dir}/flotilla-{uuid.uuid4().hex}.tar"
-        # A file lands at `target` itself, so its archive extracts under the target's parent.
-        is_file = source is not None and source.is_file()
-        root = posixpath.dirname(target) if is_file else target
-
-        def spec(argv: tuple[str, ...]) -> ProcessSpec:
-            return ProcessSpec(argv=argv, uid=uid, gid=gid, cwd="/", env=_ENV, timeout_s=120.0)
-
         await self._admit(stage)
+        if source is None:
+            await self._make_dir(target, 0o755, uid, gid, stage)
+            return
+        entries = await owned_io(scan_tree, source)
+        if not entries[0].is_dir:
+            await self._make_dir(posixpath.dirname(target), 0o755, uid, gid, stage)
+            await self._write_file(target, await owned_io(source.read_bytes), entries[0].mode, uid, gid, stage)
+            return
+
+        def at(entry: TreeEntry) -> str:
+            return posixpath.join(target, *entry.parts)
+
+        dirs = [entry for entry in entries if entry.is_dir]
+        for depth in range(max(len(e.parts) for e in dirs) + 1):
+            level = [entry for entry in dirs if len(entry.parts) == depth]
+            await _together(self._make_dir(at(e), e.mode, uid, gid, stage) for e in level)
+        files = iter(entry for entry in entries if not entry.is_dir)
+
+        async def writer() -> None:
+            for entry in files:
+                data = await owned_io(source.joinpath(*entry.parts).read_bytes)
+                await self._write_file(at(entry), data, entry.mode, uid, gid, stage)
+
+        await _together(writer() for _ in range(min(PARALLEL_WRITES, len(entries) - len(dirs))))
+
+    async def _make_dir(self, path: str, mode: int, uid: int, gid: int, stage: Stage) -> None:
         try:
-            if source is not None:
-                data = (
-                    await owned_io(pack_file, source, posixpath.basename(target))
-                    if is_file
-                    else await owned_io(pack_dir, source)
-                )
-                await self._send(
-                    lambda: self._platform.write_file(self.handle, scratch, data, mode=0o600, uid=uid, gid=gid)
-                )
-            self._success(await self._exec_as(spec((BUSYBOX, "mkdir", "-p", root))), stage)
-            if source is not None:
-                self._success(await self._exec_as(spec((BUSYBOX, "tar", "-xf", scratch, "-C", root))), stage)
-        finally:
-            with suppress(Exception):
-                await self._exec_as(spec((BUSYBOX, "rm", "-f", scratch)))
+            await self._send(lambda: self._platform.make_dir(self.handle, path, mode=mode, uid=uid, gid=gid))
+        except FlotillaError as exc:
+            raise at_stage(exc, stage) from exc
+
+    async def _write_file(self, path: str, data: bytes, mode: int, uid: int, gid: int, stage: Stage) -> None:
+        try:
+            await self._send(lambda: self._platform.write_file(self.handle, path, data, mode=mode, uid=uid, gid=gid))
+        except FlotillaError as exc:
+            raise at_stage(exc, stage) from exc
 
     async def get_tree(self, key: str, target: Path, *, stage: Stage, scratch_dir: str = "/tmp") -> None:
         """Pack directory `key` in the sandbox, read the archive back and unpack it into local `target`."""
@@ -304,9 +330,6 @@ class SandboxRoot:
         finally:
             with suppress(Exception):
                 await self._run((BUSYBOX, "rm", "-f", scratch), stage, check=False)
-
-    async def _exec_as(self, proc: ProcessSpec) -> ExecResult:
-        return await self._send(lambda: self._platform.exec(self.handle, proc))
 
     @staticmethod
     def _success(result: ExecResult, stage: Stage) -> None:
@@ -353,6 +376,8 @@ class SandboxRoot:
             self._ensure_alive(stage)
         else:
             await self._admit(stage)
+        if self._busybox and argv[0] != BUSYBOX:
+            argv = (BUSYBOX, *argv)
         proc = ProcessSpec(
             argv=argv,
             uid=0,

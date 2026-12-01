@@ -251,7 +251,8 @@ class FakePlatform:
     call did not happen" (release does not call list, liveness confirmation does not call list). Test helpers:
     `instances()`, `finish_process()`, `set_process_logs()`, `set_status()`, `spec_of()`, `topology_of()`, `pids()`,
     `process_spec()`, `file()`, `lose_processes()`, `set_exec_handler()`, `set_latency()`, `clear_faults()`,
-    `create_status`, `initial_files`, `on_create`, `calls`.
+    `create_status`, `initial_files`, `on_create`, `calls`. `declared_ownership` is the deployment's
+    `opensandbox.volume_ownership`: the classes of instance whose create declares mount point ownership.
     """
 
     def __init__(
@@ -260,8 +261,10 @@ class FakePlatform:
         *,
         clock: Clock | None = None,
         exec_handler: ExecHandler | None = None,
+        declared_ownership: tuple[Literal["ordinary", "privileged"], ...] = (),
     ) -> None:
         self.caps = caps
+        self.declared_ownership = declared_ownership
         self.clock = clock or ManualClock()
         self._exec_handler = exec_handler or _default_exec_handler
         # Once a SharedTree is installed, file reads and writes under an instance's volumes go to it.
@@ -463,9 +466,15 @@ class FakePlatform:
             address=address,
             files=dict(self.initial_files),
         )
+        # The platform creates the directory a volume mounts when it is missing; the owner is the volume's declared
+        # one when this instance's create declares ownership (never for the management profile), else root.
+        klass = "privileged" if spec.privileged else "ordinary"
+        declared = spec.profile != "management" and klass in self.declared_ownership
+        if self.shared_tree is not None:
+            self.shared_tree.mount_dirs(spec.volumes, declared)
         if self.on_create is not None:
             self.on_create(iid, spec)
-        return InstanceHandle(iid=iid)
+        return InstanceHandle(iid=iid, mount_ownership_declared=declared)
 
     # ───────────────────────────── Platform ─────────────────────────────
 
@@ -619,11 +628,20 @@ class FakePlatform:
         self._require(handle.iid)
 
     async def make_dir(self, handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
-        """`mkdir -p` on the instance's own filesystem (directories are recorded, not their owner or mode)."""
+        """`mkdir -p` for `uid:gid`: on the instance's own filesystem (directories are recorded, not their owner or
+        mode), or on shared storage when one of its volumes covers `path` (`SharedTree.make_dir`)."""
         fault = await self._call("make_dir")
         if fault is not None:
             raise fault.error
         inst = self._require(handle.iid)
+        shared = self._shared(handle.iid, path)
+        if shared is not None:
+            key, read_only = shared
+            if read_only:
+                raise _read_only()
+            assert self.shared_tree is not None
+            self.shared_tree.make_dir(key, mode, uid, gid)
+            return
         self._local_tmpfs(inst, path)
         parts = posixpath.normpath(path).split("/")
         inst.dirs.update("/".join(parts[:i]) or "/" for i in range(2, len(parts) + 1))
@@ -698,16 +716,17 @@ class SharedTree:
     Storage is one set of keys (relative to the work root; `@<name>/...` on a read-only input root, see
     `input_key`). An instance reaches a key only through a `SharedVolume` in its own `InstanceSpec`: the anchor
     mounts the whole work root, and each unit mounts its trial volumes, so several units sharing a volume read and
-    write the same content, and a path under no mount is that instance's own filesystem. `write_file` and
-    `read_file` on a mounted path go to `tree_contents`; a write through a read-only mount fails as the kernel
-    would.
+    write the same content, and a path under no mount is that instance's own filesystem. `write_file`, `make_dir`
+    and `read_file` on a mounted path go to the tree; a write through a read-only mount fails as the kernel would.
+    Each create mounts its volumes' directories into existence (`mount_dirs`), as the platform does.
 
     Commands are the busybox applets the runtime actually issues -- the anchor's `mkdir` / `rm` / `ls` (including
-    `ls -d` for existence) / `chown` / `chmod` / `mv` and `busybox stat` / `busybox tar -xf`, and the same applets a
-    unit runs as `/.flotilla/bin/busybox <applet>` when an upload lands in a mounted volume. A command whose operand
-    is not on shared storage goes to the exec handler installed before this tree (by default: unknown commands
-    fail). Once installed it becomes the `platform`'s exec handler; `events` records each operation for ordering
-    checks.
+    `ls -d` for existence) / `mv` and `busybox stat` / `busybox tar -xf`, and `chown` / `chmod`, which a unit runs as
+    `/.flotilla/bin/busybox <applet>` when it arranges a volume's ownership. A command whose operand is not on shared
+    storage goes to the exec handler installed before this tree (by default: unknown commands fail). Once
+    installed it becomes the `platform`'s exec handler; `events` records each operation for ordering checks.
+    `refuse_ownership` names instances whose root cannot change ownership on storage: their `chown` and `chmod`
+    exit non-zero, as a privileged unit's does when it is not the storage owner's peer.
 
     `mount` and `inputs_mount` are where the anchor mounts the work root and the input roots; they only name the
     defaults, since every path is resolved through the instance's volumes.
@@ -717,10 +736,11 @@ class SharedTree:
         self, platform: FakePlatform, *, mount: str = "/flotilla-root", inputs_mount: str = "/flotilla-inputs"
     ) -> None:
         self.dirs: set[str] = set()
-        self.files: set[str] = set()  # regular files (e.g. uploaded archives, extracted seed content)
+        self.files: set[str] = set()  # regular files (uploaded task files, copied volume content, staged archives)
         self.owners: dict[str, str] = {}  # path -> "uid:gid"
         self.modes: dict[str, str] = {}  # path -> mode (octal string)
         self.events: list[str] = []
+        self.refuse_ownership: set[str] = set()  # iids whose root cannot chown / chmod on storage
         self.mount = mount.rstrip("/") + "/"
         self.inputs_mount = inputs_mount.rstrip("/") + "/"
         self._platform = platform
@@ -732,6 +752,25 @@ class SharedTree:
     def input_key(root: str, key: str = "") -> str:
         """Tree path of `key` on the named input root."""
         return f"@{root}/{key}" if key else f"@{root}"
+
+    def mount_dirs(self, volumes: tuple[SharedVolume, ...], declared: bool) -> None:
+        """Create the directory each work-root volume mounts, root:root 0755 or, when the create declared
+        ownership, owned by the volume's owner. What exists is left alone."""
+        for volume in volumes:
+            if volume.root == WORK_ROOT:
+                uid, gid = volume.owner if declared and volume.owner is not None else (0, 0)
+                self.make_dir(volume.key, 0o755, uid, gid)
+
+    def make_dir(self, key: str, mode: int, uid: int, gid: int) -> None:
+        """`mkdir -p` done for `uid:gid`: missing parents appear root:root 0755, the directory itself, when
+        missing, gets `mode` and `uid:gid`; one that exists is left alone."""
+        parts = key.split("/") if key else []
+        for depth in range(1, len(parts) + 1):
+            path = "/".join(parts[:depth])
+            if path not in self.dirs:
+                self.dirs.add(path)
+                if depth == len(parts):
+                    self.owners[path], self.modes[path] = f"{uid}:{gid}", f"{mode:04o}"
 
     def resolve(self, iid: str, path: str) -> tuple[str, bool] | None:
         """The tree key `path` names on instance `iid`, and whether its mount is read-only; `None` off storage.
@@ -815,6 +854,8 @@ class SharedTree:
         path, locked = resolved
         if locked and op not in ("ls", "stat"):
             return read_only
+        if op in ("chown", "chmod") and iid in self.refuse_ownership:
+            return ExecResult(exit_code=1, stdout=b"", stderr=f"chown: {path}: Operation not permitted".encode())
         if op == "stat":
             if path not in self.files and path not in self.dirs:
                 return missing

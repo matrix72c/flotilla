@@ -28,7 +28,9 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Platfor
     )
     cfg = PlatformConfig.from_mapping(data)
     clock = SystemClock()
-    platform = FakePlatform(cfg.platform_capabilities(), clock=clock)
+    platform = FakePlatform(
+        cfg.platform_capabilities(), clock=clock, declared_ownership=cfg.opensandbox_settings().volume_ownership
+    )
     platform.initial_files["/etc/hosts"] = b"127.0.0.1 localhost\n"
 
     def execute(iid: str, proc: ProcessSpec) -> ExecResult:

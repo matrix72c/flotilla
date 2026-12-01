@@ -284,10 +284,15 @@ class InstanceHandle:
     `iid`. On the create reconciliation path the core may only get `iid` from `list(labels)` (response lost,
     instance created), and must then build a handle from `iid` for `internal_address` / `link` / `exec`. Backends
     needing details such as the execd address keep an internal `iid -> details` map (OpenSandbox resolves the
-    execd address via iid anyway) rather than stuffing them into the handle.
+    execd address via iid anyway) rather than stuffing them into the handle. The one exception is
+    `mount_ownership_declared`, a fact of the create request: a handle rebuilt from `iid` alone takes its
+    default, and the core then arranges mount point ownership itself.
     """
 
     iid: str
+    #: Whether create declared the owner of this instance's writable mount points (the owner the platform
+    #: gives the directories it creates for them). `False` says nothing about who owns them.
+    mount_ownership_declared: bool = False
 
 
 @dataclass(frozen=True)

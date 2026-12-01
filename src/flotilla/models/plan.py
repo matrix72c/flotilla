@@ -48,9 +48,9 @@ class Healthcheck:
 @dataclass(frozen=True)
 class Mount:
     """A shared-storage mount of a unit: `key` is relative to this trial's directory
-    (`launches/<launch>/<trial>/...`) and set up by prepare. A unit with one reference to a
-    bind source gets an in-sandbox `Upload` instead of a mount. share is mounted into every
-    unit by the orchestration core, not here.
+    (`launches/<launch>/<trial>/...`), a directory the platform creates with the first unit that mounts it.
+    A unit with one reference to a bind source gets an in-sandbox `Upload` instead of a mount. share is
+    mounted into every unit by the orchestration core, not here.
     """
 
     key: str
@@ -63,7 +63,7 @@ class Upload:
     """A file or directory the client writes into the sandbox itself before the unit starts.
 
     `source` is what to copy, relative to the task directory on the client: a file lands at
-    `target` itself, a directory is extracted into it, and `None` means an empty directory. One
+    `target` itself, a directory is copied into it, and `None` means an empty directory. One
     reference to a bind source -- read-only or this unit's own writable copy -- needs no shared
     storage, so nothing is mounted for it.
     """
@@ -119,13 +119,12 @@ class Dependency:
 class TrialVolume:
     """A shared volume directory of this trial (references that share live storage).
 
-    prepare creates it at `launches/<launch>/<trial>/<key>`: with `copy_from`, the client packs the
-    source directory (relative to the task directory) and the anchor extracts it there; otherwise it
-    creates an empty directory and chowns it to `owner`.
+    It lives at `launches/<launch>/<trial>/<key>` and is created by the platform with the first unit that
+    mounts it. Prepare gives it an owner the units writing it can use and, with `copy_from`, copies the
+    source directory (relative to the task directory) into it.
     """
 
     key: str
-    owner: tuple[int, int] | None = None
     copy_from: str | None = None  # source directory relative to the task directory
 
 
