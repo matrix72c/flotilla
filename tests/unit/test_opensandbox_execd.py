@@ -438,6 +438,73 @@ async def test_process_status_404_is_not_found(clock: ManualClock) -> None:
     assert status == type(status)(found=False, running=False, exit_code=None)
 
 
+@pytest.mark.asyncio
+async def test_process_logs_reads_the_tail_in_two_requests(clock: ManualClock) -> None:
+    # One probe read past the end (cursor = total), then one read from total - nbytes.
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if len(seen) == 1:
+            assert request.url.params["cursor"] == str(1 << 62)
+            return httpx.Response(200, content=b"", headers={"EXECD-COMMANDS-TAIL-CURSOR": "100"})
+        assert request.url.params["cursor"] == "96"
+        return httpx.Response(200, content=b"tail", headers={"EXECD-COMMANDS-TAIL-CURSOR": "100"})
+
+    logs = await clock.run(_execd(handler, clock).process_logs("bg-42", nbytes=4))
+    assert logs == b"tail" and seen == ["/command/bg-42/logs"] * 2
+
+
+@pytest.mark.asyncio
+async def test_process_logs_short_output_reads_from_zero(clock: ManualClock) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["cursor"] == str(1 << 62):
+            return httpx.Response(200, content=b"", headers={"EXECD-COMMANDS-TAIL-CURSOR": "3"})
+        assert request.url.params["cursor"] == "0"
+        return httpx.Response(200, content=b"abc", headers={"EXECD-COMMANDS-TAIL-CURSOR": "3"})
+
+    assert await clock.run(_execd(handler, clock).process_logs("bg-42", nbytes=4096)) == b"abc"
+
+
+@pytest.mark.asyncio
+async def test_process_logs_missing_cursor_header_is_transient(clock: ManualClock) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"")
+
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(_execd(handler, clock).process_logs("bg-42", nbytes=4))
+    assert exc.value.category is ErrorCategory.TRANSIENT and exc.value.retryable
+
+
+@pytest.mark.asyncio
+async def test_process_logs_refused_by_execd_propagates(clock: ManualClock) -> None:
+    # A foreground command has no logs: the endpoint answers 400; the read fails and the caller keeps
+    # its original error (a failed read is "no logs", not a failure of its own).
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"code": "INVALID_REQUEST_BODY", "message": "not a background command"})
+
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(_execd(handler, clock).process_logs("fg-1", nbytes=4))
+    assert exc.value.category is ErrorCategory.INVALID and not exc.value.retryable
+
+
+@pytest.mark.asyncio
+async def test_process_logs_read_is_retried(clock: ManualClock) -> None:
+    # A logs read is a GET: an idempotent read is retried on a transient failure, unlike commands.
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if request.url.params["cursor"] == str(1 << 62):
+            if calls == 1:
+                return httpx.Response(503)
+            return httpx.Response(200, content=b"", headers={"EXECD-COMMANDS-TAIL-CURSOR": "5"})
+        return httpx.Response(200, content=b"hi", headers={"EXECD-COMMANDS-TAIL-CURSOR": "5"})
+
+    assert await clock.run(_execd(handler, clock).process_logs("bg-42", nbytes=5)) == b"hi" and calls == 3
+
+
 # ───────────────────────────── write_file / read_file ─────────────────────────────
 
 

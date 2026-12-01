@@ -602,6 +602,24 @@ async def test_exec_routes_through_proxy_prefix(clock: ManualClock, caps: Capabi
 
 
 @pytest.mark.asyncio
+async def test_process_logs_routes_to_execd_without_readiness_wait(clock: ManualClock, caps: Capabilities) -> None:
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.params["cursor"] == str(1 << 62):
+            return httpx.Response(200, content=b"", headers={"EXECD-COMMANDS-TAIL-CURSOR": "9"})
+        return httpx.Response(200, content=b"abc", headers={"EXECD-COMMANDS-TAIL-CURSOR": "9"})
+
+    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
+    handle = await clock.run(platform.create(_spec("db")))
+    logs = await clock.run(platform.process_logs(handle, "cmd-9", nbytes=9))
+    assert logs == b"abc"
+    # No readiness ping: a logs read must not wait for the exec daemon to come up.
+    assert paths == ["/v1/sandboxes/sb-1/proxy/44772/command/cmd-9/logs"] * 2
+
+
+@pytest.mark.asyncio
 async def test_renew_delete_route_to_control_plane(clock: ManualClock, caps: Capabilities) -> None:
     from datetime import UTC, datetime
 

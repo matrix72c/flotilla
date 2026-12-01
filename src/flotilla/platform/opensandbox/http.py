@@ -213,16 +213,16 @@ class Http:
 
         return await self._run(send, _json_body, stage=stage, idempotent=idempotent, method=method, path=url)
 
-    async def download(
+    async def _get(
         self,
         path: str,
         *,
         stage: Stage,
-        params: Mapping[str, str | int] | None = None,
-        timeout: float | None = None,
-        max_bytes: int = 512 * 1024 * 1024,
-    ) -> bytes:
-        """GET raw bytes (execd `/files/download`). Idempotent and retried."""
+        params: Mapping[str, str | int] | None,
+        timeout: float | None,
+        max_bytes: int,
+    ) -> httpx.Response:
+        """GET the whole body as one response; shared by `download` and `download_with_headers`."""
         url = self._prefix + path
 
         async def send() -> httpx.Response:
@@ -248,7 +248,36 @@ class Http:
                     response.status_code, headers=headers, content=bytes(body), request=response.request
                 )
 
-        return await self._run(send, lambda r: r.content, stage=stage, idempotent=True, method="GET", path=url)
+        return await self._run(send, lambda r: r, stage=stage, idempotent=True, method="GET", path=url)
+
+    async def download(
+        self,
+        path: str,
+        *,
+        stage: Stage,
+        params: Mapping[str, str | int] | None = None,
+        timeout: float | None = None,
+        max_bytes: int = 512 * 1024 * 1024,
+    ) -> bytes:
+        """GET raw bytes (execd `/files/download`). Idempotent and retried."""
+        return (await self._get(path, stage=stage, params=params, timeout=timeout, max_bytes=max_bytes)).content
+
+    async def download_with_headers(
+        self,
+        path: str,
+        *,
+        stage: Stage,
+        params: Mapping[str, str | int] | None = None,
+        timeout: float | None = None,
+        max_bytes: int = 16 * 1024 * 1024,
+    ) -> tuple[bytes, httpx.Headers]:
+        """GET raw bytes with the response headers (execd `/command/{id}/logs`). Idempotent and retried.
+
+        The headers are the response's own minus content encoding and length: the body is already
+        decoded and materialized. `Headers` lookups are case-insensitive.
+        """
+        response = await self._get(path, stage=stage, params=params, timeout=timeout, max_bytes=max_bytes)
+        return response.content, response.headers
 
     async def stream_post(
         self,

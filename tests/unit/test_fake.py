@@ -199,6 +199,24 @@ async def test_process_status_not_found(platform: FakePlatform) -> None:
 
 
 @pytest.mark.asyncio
+async def test_process_logs_returns_the_tail(platform: FakePlatform) -> None:
+    handle = await platform.create(_spec())
+    pid = await platform.start_process(handle, _proc(("server",), timeout_s=None))
+    platform.set_process_logs(handle.iid, pid, b"hello world")
+    assert await platform.process_logs(handle, pid, nbytes=5) == b"world"
+    assert await platform.process_logs(handle, pid, nbytes=100) == b"hello world"
+    assert await platform.process_logs(handle, pid, nbytes=0) == b""
+
+
+@pytest.mark.asyncio
+async def test_process_logs_missing_process_raises(platform: FakePlatform) -> None:
+    handle = await platform.create(_spec())
+    with pytest.raises(FlotillaError) as exc:
+        await platform.process_logs(handle, "p-missing", nbytes=5)
+    assert exc.value.category is ErrorCategory.NOT_FOUND
+
+
+@pytest.mark.asyncio
 async def test_file_roundtrip_and_missing(platform: FakePlatform) -> None:
     handle = await platform.create(_spec())
     await platform.write_file(handle, "/etc/hosts", b"127.0.0.1 localhost", mode=0o644, uid=0, gid=0)

@@ -38,7 +38,7 @@ _LABEL_VALUE = re.compile(r"(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]*[A-Za-z0-9])?)?")
 # Programmable exec behavior: given instance iid and process spec, return the foreground execution result.
 ExecHandler = Callable[[str, ProcessSpec], ExecResult]
 
-# The 13 method names of `Platform`. Fault injection and call counting are keyed by them, so mypy catches a misspelled
+# The 14 method names of `Platform`. Fault injection and call counting are keyed by them, so mypy catches a misspelled
 # method name instead of the fault silently never firing.
 PlatformMethod = Literal[
     "create",
@@ -49,6 +49,7 @@ PlatformMethod = Literal[
     "exec",
     "start_process",
     "process_status",
+    "process_logs",
     "ping",
     "write_file",
     "read_file",
@@ -214,6 +215,7 @@ class _Process:
     running: bool = True
     exit_code: int | None = None
     error: str | None = None
+    logs: bytes = b""  # combined output, read back through `process_logs`
 
 
 @dataclass
@@ -236,9 +238,9 @@ class FakePlatform:
     Shares virtual time with the injected `ManualClock`. Instances, files and processes live in memory; errors are
     injected via `inject_fault`. Every method call is recorded in `self.calls` (a `Counter`) so core tests can assert "a
     call did not happen" (release does not call list, liveness confirmation does not call list). Test helpers:
-    `instances()`, `finish_process()`, `set_status()`, `spec_of()`, `topology_of()`, `pids()`, `process_spec()`,
-    `file()`, `lose_processes()`, `set_exec_handler()`, `set_latency()`, `clear_faults()`, `create_status`,
-    `initial_files`, `on_create`, `calls`.
+    `instances()`, `finish_process()`, `set_process_logs()`, `set_status()`, `spec_of()`, `topology_of()`, `pids()`,
+    `process_spec()`, `file()`, `lose_processes()`, `set_exec_handler()`, `set_latency()`, `clear_faults()`,
+    `create_status`, `initial_files`, `on_create`, `calls`.
     """
 
     def __init__(
@@ -324,6 +326,10 @@ class FakePlatform:
         proc.running = False
         proc.exit_code = exit_code
         proc.error = error
+
+    def set_process_logs(self, iid: str, pid: str, data: bytes) -> None:
+        """Set a background process's combined output (what `process_logs` returns)."""
+        self._instances[iid].processes[pid].logs = data
 
     def iids(self) -> list[str]:
         """IDs of currently existing (not deleted) instances, in creation order."""
@@ -537,6 +543,21 @@ class FakePlatform:
         if proc is None:
             return ProcessStatus(found=False, running=False, exit_code=None)
         return ProcessStatus(found=True, running=proc.running, exit_code=proc.exit_code, error=proc.error)
+
+    async def process_logs(self, handle: InstanceHandle, pid: str, *, nbytes: int) -> bytes:
+        fault = await self._call("process_logs")
+        if fault is not None:
+            raise fault.error
+        inst = self._require(handle.iid)
+        proc = inst.processes.get(pid)
+        if proc is None:
+            raise FlotillaError(
+                f"process {pid} not found",
+                stage="run",
+                category=ErrorCategory.NOT_FOUND,
+                retryable=False,
+            )
+        return proc.logs[-nbytes:] if nbytes > 0 else b""
 
     async def ping(self, handle: InstanceHandle) -> None:
         # The daemon answers as long as the instance exists, whatever the command channel does: a stalled `exec`

@@ -270,6 +270,9 @@ class OpenSandboxPlatform:
     async def process_status(self, handle: InstanceHandle, pid: str) -> ProcessStatus:
         return await (await self._execd_of(handle.iid, stage="run", wait=False)).process_status(pid)
 
+    async def process_logs(self, handle: InstanceHandle, pid: str, *, nbytes: int) -> bytes:
+        return await (await self._execd_of(handle.iid, stage="run", wait=False)).process_logs(pid, nbytes=nbytes)
+
     async def ping(self, handle: InstanceHandle) -> None:
         await (await self._execd_of(handle.iid, stage="run", wait=False)).ping()
 
