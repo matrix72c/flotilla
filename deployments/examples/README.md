@@ -14,7 +14,7 @@ Before running `flotilla probe`:
 1. Set the server root and export the credential through the environment variable named in the TOML file. The backend adds `/v1` to the server root.
 2. Replace the network CIDRs with the actual sandbox and platform ranges.
 3. Provide shared storage: either an allowed host path that is backed by the same storage on every worker node (`volumes = "host"`), or an existing volume that every worker can mount read-write (`volumes = "pvc"`). Create the shared root directory before running the probe.
-4. Build and push the anchor and probe images, make them accessible to your deployment, and replace the image digest placeholders with the `anchor_pin` returned by `flotilla.anchor_build.build_anchor(..., push=True)` and the probe image's digest.
+4. Build and push the storage and probe images, make them accessible to your deployment, and replace the image digest placeholders with the `pin` returned by `flotilla.storage_build.build_storage_image(..., push=True)` and the probe image's digest.
 5. Declare `[platform]`: the listing delay, any TTL cap, label and link limits, and the implicit egress with its resolver IPs. A wrong number here refuses nothing and misbehaves later.
 6. Set `[probe]` inputs: pinned ordinary and privileged images, controlled TCP/UDP targets, DNS name and budgets. A missing control is reported as not-shown, never as isolation.
 

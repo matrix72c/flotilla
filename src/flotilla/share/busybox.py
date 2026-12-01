@@ -1,4 +1,5 @@
-"""The pinned BusyBox build: the package ships it as `bin/busybox` and the Anchor image is built with it."""
+"""The pinned BusyBox build: the package ships it as `bin/busybox` and the storage sandbox image is built with
+it."""
 
 from __future__ import annotations
 

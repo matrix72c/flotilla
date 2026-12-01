@@ -12,9 +12,9 @@ from typing import Any
 
 import pytest
 
-from flotilla import anchor_build
-from flotilla.anchor_build import AnchorBuildOptions, build_anchor
-from flotilla.anchor_build.assets.extract_busybox import extract
+from flotilla import storage_build
+from flotilla.storage_build import StorageBuildOptions, build_storage_image
+from flotilla.storage_build.assets.extract_busybox import extract
 
 LOCAL = "sha256:" + "2" * 64
 REMOTE = "sha256:" + "3" * 64
@@ -73,16 +73,16 @@ def commands(monkeypatch: pytest.MonkeyPatch) -> tuple[list[list[str]], list[dic
         assert not list(destination.parent.iterdir())
         destination.write_bytes(b"archive")
 
-    monkeypatch.setattr(anchor_build, "_run", run)
-    monkeypatch.setattr(anchor_build, "_download", download)
+    monkeypatch.setattr(storage_build, "_run", run)
+    monkeypatch.setattr(storage_build, "_download", download)
     return calls, contexts
 
 
 def test_default_build_is_local_and_verifies_without_network_or_mounts(commands: Commands) -> None:
-    result = build_anchor(AnchorBuildOptions("example.com/team/anchor:v1"))
+    result = build_storage_image(StorageBuildOptions("example.com/team/storage:v1"))
     assert result.image_id == LOCAL
     assert result.published_image is None
-    assert result.anchor_pin is None
+    assert result.pin is None
     assert not any(call[0] == "skopeo" or "push" in call or "save" in call for call in commands[0])
     build = next(call for call in commands[0] if "build" in call)
     assert build[build.index("--network") + 1] == "none"
@@ -90,7 +90,7 @@ def test_default_build_is_local_and_verifies_without_network_or_mounts(commands:
     run = next(call for call in commands[0] if "run" in call)
     assert run[run.index("--network") + 1] == "none"
     assert "--mount" not in run and "-v" not in run and "--env" not in run
-    assert LOCAL in run and "example.com/team/anchor:v1" not in run
+    assert LOCAL in run and "example.com/team/storage:v1" not in run
     assert run[run.index("--entrypoint") + 1] == "/bin/sh"
     assert run[-1] == "/.flotilla/verify.sh"
 
@@ -98,9 +98,9 @@ def test_default_build_is_local_and_verifies_without_network_or_mounts(commands:
 def test_push_uses_verified_id_v2s2_and_actual_remote_digest(commands: Commands, tmp_path: Path) -> None:
     auth = tmp_path / "auth.json"
     auth.write_text("{}")
-    result = build_anchor(
-        AnchorBuildOptions(
-            "registry.example:5000/team/anchor:v1",
+    result = build_storage_image(
+        StorageBuildOptions(
+            "registry.example:5000/team/storage:v1",
             push=True,
             docker=("sudo", "docker"),
             skopeo=("custom-skopeo",),
@@ -113,13 +113,13 @@ def test_push_uses_verified_id_v2s2_and_actual_remote_digest(commands: Commands,
     assert copy[:4] == ["custom-skopeo", "copy", "--format", "v2s2"]
     assert copy[-2].startswith("docker-archive:")
     assert str(auth) in copy
-    assert result.published_image == f"registry.example:5000/team/anchor@{REMOTE}"
-    assert result.anchor_pin == result.published_image
+    assert result.published_image == f"registry.example:5000/team/storage@{REMOTE}"
+    assert result.pin == result.published_image
     assert not any("latest" in arg for call in commands[0] for arg in call)
 
 
 def test_scratch_rootfs_layout_is_only_busybox_links_and_identity_files(commands: Commands) -> None:
-    build_anchor(AnchorBuildOptions("example.com/team/anchor:v1"))
+    build_storage_image(StorageBuildOptions("example.com/team/storage:v1"))
     tree = commands[1][0]
     assert tree["rootfs/.flotilla/bin/busybox"] == ("file", 0o755, b"verified static executable")
     for applet in ("sh", "sleep", "mkdir", "rm", "ls", "chown", "chmod", "cp", "mv", "true"):
@@ -139,30 +139,30 @@ def test_scratch_rootfs_layout_is_only_busybox_links_and_identity_files(commands
 
 
 def test_failed_self_containment_never_publishes(commands: Commands, monkeypatch: pytest.MonkeyPatch) -> None:
-    original = anchor_build._run
+    original = storage_build._run
 
     def fail(args: list[str], *, cwd: Path) -> str:
         if "run" in args:
             raise subprocess.CalledProcessError(1, args)
         return original(args, cwd=cwd)
 
-    monkeypatch.setattr(anchor_build, "_run", fail)
+    monkeypatch.setattr(storage_build, "_run", fail)
     with pytest.raises(subprocess.CalledProcessError):
-        build_anchor(AnchorBuildOptions("registry/anchor:v1", push=True))
+        build_storage_image(StorageBuildOptions("registry/storage:v1", push=True))
     assert not any(call[0] == "skopeo" for call in commands[0])
 
 
 def test_invalid_remote_digest_is_not_reported(commands: Commands, monkeypatch: pytest.MonkeyPatch) -> None:
-    original = anchor_build._run
+    original = storage_build._run
 
     def run(args: list[str], *, cwd: Path) -> str:
         if args[0] == "skopeo" and "inspect" in args:
             return "not a digest"
         return original(args, cwd=cwd)
 
-    monkeypatch.setattr(anchor_build, "_run", run)
+    monkeypatch.setattr(storage_build, "_run", run)
     with pytest.raises(ValueError, match="registry did not return"):
-        build_anchor(AnchorBuildOptions("registry/anchor:v1", push=True))
+        build_storage_image(StorageBuildOptions("registry/storage:v1", push=True))
 
 
 @pytest.mark.parametrize(
@@ -176,9 +176,9 @@ def test_invalid_remote_digest_is_not_reported(commands: Commands, monkeypatch: 
     ],
 )
 def test_invalid_options_fail_before_commands(changes: dict[str, Any], commands: Commands) -> None:
-    options = {"image": "registry/anchor:v1", **changes}
+    options = {"image": "registry/storage:v1", **changes}
     with pytest.raises(ValueError):
-        build_anchor(AnchorBuildOptions(**options))
+        build_storage_image(StorageBuildOptions(**options))
     assert not commands[0]
 
 
@@ -234,13 +234,13 @@ def test_busybox_tampering_never_writes_output(tmp_path: Path, stage: str) -> No
     assert not output.exists()
 
 
-def test_packaged_assets_build_a_busybox_only_anchor() -> None:
-    assets = Path(anchor_build.__file__).parent / "assets"
+def test_packaged_assets_build_a_busybox_only_storage_sandbox() -> None:
+    assets = Path(storage_build.__file__).parent / "assets"
     dockerfile = (assets / "Dockerfile").read_text()
     verify = (assets / "verify.sh").read_text()
     assert "FROM scratch" in dockerfile
     assert "pip" not in dockerfile and "apt-get" not in dockerfile and "COPY site-packages" not in dockerfile
-    # The self-check runs every operation the anchor performs, including the verifier-output clear.
+    # The self-check runs every operation a storage sandbox performs, including the verifier-output clear.
     for fragment in ("--list", "find", "-mindepth 1 -delete", "tar", "id -u", "/.flotilla/bin/busybox"):
         assert fragment in verify
     assert "python" not in verify

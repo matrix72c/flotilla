@@ -76,13 +76,11 @@ class CleanupReport:
     launch_id: str
     cleaned: int
     remaining: tuple[CleanupRecord, ...] = ()
-    launch_directories: tuple[str, ...] = ()
-    anchor_instances: tuple[str, ...] = ()
     uncertain: bool = False
 
     @property
     def clean(self) -> bool:
-        return not (self.remaining or self.launch_directories or self.anchor_instances or self.uncertain)
+        return not (self.remaining or self.uncertain)
 
 
 class CleanupError(RuntimeError):

@@ -8,10 +8,10 @@ import importlib.resources
 import logging
 import posixpath
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
+from collections.abc import Coroutine, Iterable, Mapping
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from flotilla._io import owned_io
 from flotilla.platform.base import (
@@ -66,36 +66,14 @@ async def install_busybox(platform: Platform, handle: InstanceHandle) -> None:
     await platform.write_file(handle, BUSYBOX, data, mode=0o755, uid=0, gid=0)
 
 
-class Lease(Protocol):
-    """Admission for requests to a sandbox whose use can pause or be lost, and whose requests can go unanswered."""
-
-    def ensure_alive(self, stage: Stage) -> None:
-        """Raise if the sandbox can no longer be used. Does not wait."""
-        ...
-
-    async def admit(self, stage: Stage) -> None:
-        """Wait while use is paused; raise once the sandbox can no longer be used."""
-        ...
-
-    async def send[T](self, request: Callable[[], Awaitable[T]]) -> T:
-        """Send one request, bounded with the other requests in flight; record it when its answer is lost."""
-        ...
-
-    async def until_lost[T](self, aw: Awaitable[T], stage: Stage) -> T:
-        """Complete `aw`, or cancel it and raise on `stage` once the sandbox can no longer be used."""
-        ...
-
-
 class SandboxRoot:
     """The file root at `prefix` inside a sandbox: `/` for a unit's own filesystem, a mount point for storage
     mounted into it.
 
-    Without a `lease` every request goes straight to the platform. With one, writes wait for admission, reads
-    refuse rather than wait, and each request goes through the lease. Ownership and permission changes
-    and existence checks run as root commands with `timeout_s` each; `tool_env` is added to the environment of
-    `execute`; `label` names the sandbox in error messages. `handle` is the instance requests go to; whoever owns
-    the lease may point it at a new instance. `busybox=True` runs those commands through the instance's BusyBox,
-    the one tool a unit is sure to have; otherwise they are the image's own tools.
+    Every request goes straight to the platform. Ownership and permission changes and existence checks run as
+    root commands with `timeout_s` each; `tool_env` is added to the environment of `execute`; `label` names the
+    sandbox in error messages. `busybox=True` runs those commands through the instance's BusyBox, the one tool a
+    unit is sure to have; otherwise they are the image's own tools.
     """
 
     def __init__(
@@ -105,7 +83,6 @@ class SandboxRoot:
         prefix: str,
         *,
         clock: Clock | None = None,
-        lease: Lease | None = None,
         timeout_s: float = 300.0,
         tool_env: Mapping[str, str] | None = None,
         label: str = "sandbox",
@@ -117,7 +94,6 @@ class SandboxRoot:
         self.prefix = prefix
         self._platform = platform
         self._clock = clock if clock is not None else SystemClock()
-        self._lease = lease
         self._timeout_s = timeout_s
         self._tool_env = dict(tool_env or {})
         self._label = label
@@ -148,10 +124,9 @@ class SandboxRoot:
 
         chown may clear setuid/setgid, so chmod comes last.
         """
-        await self._admit(stage)
         path = self.path(key)
         try:
-            await self._send(lambda: self._platform.write_file(self.handle, path, data, mode=mode, uid=0, gid=0))
+            await self._platform.write_file(self.handle, path, data, mode=mode, uid=0, gid=0)
         except FlotillaError as exc:
             raise at_stage(exc, stage) from exc
         if (uid, gid) != (0, 0):
@@ -159,22 +134,21 @@ class SandboxRoot:
             await self.chmod(key, mode, stage=stage)
 
     async def read(self, key: str, *, stage: Stage) -> bytes:
-        self._ensure_alive(stage)
         path = self.path(key)
         try:
-            return await self._send(lambda: self._platform.read_file(self.handle, path))
+            return await self._platform.read_file(self.handle, path)
         except FlotillaError as exc:
             raise at_stage(exc, stage) from exc
 
     async def exists(self, key: str, *, stage: Stage) -> bool:
         """Whether `key` exists.
 
-        Uses `ls -d` (an applet in the management image) rather than `test`: the latter is not in the image, and 127
+        Uses `ls -d` (an applet in the storage image) rather than `test`: the latter is not in the image, and 127
         would be misread as "missing". Only "command ran but reported No such file" counts as missing; any other
         non-zero exit raises as a fault instead of being taken as an answer.
         """
         path = self.path(key)
-        result = await self._run(("ls", "-d", "--", path), stage, read_only=True, check=False)
+        result = await self._run(("ls", "-d", "--", path), stage, check=False)
         if result.exit_code == 0:
             return True
         stderr = result.stderr.decode(errors="replace")
@@ -205,7 +179,7 @@ class SandboxRoot:
         Retries the transport when the outcome is unknown or transiently failed: `stat` is side-effect-free, so
         an unknown response can safely be repeated for this read (Runtime_API.md documents the cap: five
         attempts, 0.5/1/2/4 second delays, 30-second retry-admission window). Command exit failures and
-        malformed output are not retried. Cancellation or loss of the lease interrupts the recovery wait.
+        malformed output are not retried. Cancellation interrupts the recovery wait.
         """
         path = self.path(key)
         deadline = self._clock.monotonic() + 30.0
@@ -213,9 +187,7 @@ class SandboxRoot:
         result: ExecResult | None = None
         for attempt in range(5):
             try:
-                result = await self._run(
-                    (BUSYBOX, "stat", "-c", "%a %u %g %s", "--", path), stage, read_only=True, check=False
-                )
+                result = await self._run((BUSYBOX, "stat", "-c", "%a %u %g %s", "--", path), stage, check=False)
             except FlotillaError as exc:
                 # `_run` restages the error (a copy when the stage differs) with the original as `__cause__`; an
                 # unknown command outcome is recognizable in either form.
@@ -227,7 +199,7 @@ class SandboxRoot:
                     raise
                 # This bounds retry admission, not the duration of an in-flight remote call.
                 if attempt < len(delays) and self._clock.monotonic() + delays[attempt] < deadline:
-                    await self._until_lost(self._clock.sleep(delays[attempt]), stage)
+                    await self._clock.sleep(delays[attempt])
                     if self._clock.monotonic() < deadline:
                         continue
                 exc.add_note(
@@ -277,7 +249,6 @@ class SandboxRoot:
         put below it; files keep their bits and are written `PARALLEL_WRITES` at a time.
         """
         target = self.path(key)
-        await self._admit(stage)
         if source is None:
             await self._make_dir(target, 0o755, uid, gid, stage)
             return
@@ -305,13 +276,13 @@ class SandboxRoot:
 
     async def _make_dir(self, path: str, mode: int, uid: int, gid: int, stage: Stage) -> None:
         try:
-            await self._send(lambda: self._platform.make_dir(self.handle, path, mode=mode, uid=uid, gid=gid))
+            await self._platform.make_dir(self.handle, path, mode=mode, uid=uid, gid=gid)
         except FlotillaError as exc:
             raise at_stage(exc, stage) from exc
 
     async def _write_file(self, path: str, data: bytes, mode: int, uid: int, gid: int, stage: Stage) -> None:
         try:
-            await self._send(lambda: self._platform.write_file(self.handle, path, data, mode=mode, uid=uid, gid=gid))
+            await self._platform.write_file(self.handle, path, data, mode=mode, uid=uid, gid=gid)
         except FlotillaError as exc:
             raise at_stage(exc, stage) from exc
 
@@ -321,9 +292,8 @@ class SandboxRoot:
         try:
             packed = await self._run((BUSYBOX, "tar", "-cf", scratch, "-C", self.path(key), "."), stage, check=False)
             self._success(packed, stage)
-            self._ensure_alive(stage)
             try:
-                data = await self._send(lambda: self._platform.read_file(self.handle, scratch))
+                data = await self._platform.read_file(self.handle, scratch)
             except FlotillaError as exc:
                 raise at_stage(exc, stage) from exc
             await owned_io(unpack_dir, data, target)
@@ -341,24 +311,6 @@ class SandboxRoot:
                 retryable=False,
             )
 
-    def _ensure_alive(self, stage: Stage) -> None:
-        if self._lease is not None:
-            self._lease.ensure_alive(stage)
-
-    async def _admit(self, stage: Stage) -> None:
-        if self._lease is not None:
-            await self._lease.admit(stage)
-
-    async def _send[T](self, request: Callable[[], Awaitable[T]]) -> T:
-        if self._lease is None:
-            return await request()
-        return await self._lease.send(request)
-
-    async def _until_lost[T](self, aw: Awaitable[T], stage: Stage) -> T:
-        if self._lease is None:
-            return await aw
-        return await self._lease.until_lost(aw, stage)
-
     async def _run(
         self,
         argv: tuple[str, ...],
@@ -366,16 +318,10 @@ class SandboxRoot:
         *,
         timeout_s: float | None = None,
         env: dict[str, str] | None = None,
-        read_only: bool = False,
         check: bool = True,
     ) -> ExecResult:
-        """Run one root command once. `read_only` refuses (instead of waiting) while the lease is paused;
-        `check=False` returns a non-zero exit to the caller, which interprets the exit code itself (`stat`,
-        `exists`). Transport errors are staged and raised; only `stat` retries them."""
-        if read_only:
-            self._ensure_alive(stage)
-        else:
-            await self._admit(stage)
+        """Run one root command once. `check=False` returns a non-zero exit to the caller, which interprets the
+        exit code itself (`stat`, `exists`). Transport errors are staged and raised; only `stat` retries them."""
         if self._busybox and argv[0] != BUSYBOX:
             argv = (BUSYBOX, *argv)
         proc = ProcessSpec(
@@ -387,13 +333,10 @@ class SandboxRoot:
             timeout_s=self._timeout_s if timeout_s is None else timeout_s,
         )
 
-        async def send() -> ExecResult:
-            try:
-                return await self._send(lambda: self._platform.exec(self.handle, proc))
-            except FlotillaError as exc:
-                raise at_stage(exc, stage) from exc
-
-        result = await self._until_lost(send(), stage)
+        try:
+            result = await self._platform.exec(self.handle, proc)
+        except FlotillaError as exc:
+            raise at_stage(exc, stage) from exc
         if check and result.exit_code != 0:
             stderr = result.stderr.decode(errors="replace").strip()[-500:]
             raise FlotillaError(

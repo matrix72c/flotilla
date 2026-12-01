@@ -1,8 +1,8 @@
 # Writing a backend
 
-A backend connects Flotilla to one sandbox platform. Everything above it is platform-independent: Compose parsing, task resolution, the anchor, file publication, network-policy planning, health gates, renewal, cleanup, and GC all go through the `Platform` protocol in [`flotilla/platform/base.py`](../src/flotilla/platform/base.py). The built-in backend is OpenSandbox ([`flotilla/platform/opensandbox/`](../src/flotilla/platform/opensandbox/)), registered in the `BACKENDS` table in the `flotilla/config` package; adding a key to that table is the whole registration mechanism.
+A backend connects Flotilla to one sandbox platform. Everything above it is platform-independent: Compose parsing, task resolution, storage sandboxes, file publication, network-policy planning, health gates, renewal, cleanup, and GC all go through the `Platform` protocol in [`flotilla/platform/base.py`](../src/flotilla/platform/base.py). The built-in backend is OpenSandbox ([`flotilla/platform/opensandbox/`](../src/flotilla/platform/opensandbox/)), registered in the `BACKENDS` table in the `flotilla/config` package; adding a key to that table is the whole registration mechanism.
 
-Read [Architecture](Architecture.md) first for the terminology (anchor, trial, launch).
+Read [Architecture](Architecture.md) first for the terminology (launch, trial, storage sandbox).
 
 ## What the platform must offer
 
@@ -11,10 +11,10 @@ Before writing code, check that the platform can do the following. Flotilla does
 | Need | Used for |
 |---|---|
 | Create, get, list-by-label, delete, and renew (extend the expiry of) single-container instances | Ownership, reconciliation after lost create responses, GC |
-| Run a command with an explicit argv, uid/gid, cwd, and a complete environment; stream or return its output and exit code | All execution, health checks, anchor file operations |
+| Run a command with an explicit argv, uid/gid, cwd, and a complete environment; stream or return its output and exit code | All execution, health checks, file operations in units and storage sandboxes |
 | Run a command in the background, query its status, and interrupt that exact command | Background processes, confirmed timeouts and cancellation |
 | Create a directory and read and write a file with numeric owner and mode, without running a command | BusyBox at `/.flotilla/bin/busybox`, `/etc/hosts`, task files (one request per directory and per file), file transfer |
-| Mount subdirectories of one shared storage root, read-only or read-write | Trial volumes, read-only input roots, the anchor |
+| Mount subdirectories of one shared storage root, read-only or read-write | Trial volumes, read-only input roots, the work root a storage sandbox mounts |
 | A per-instance egress policy: none, an allowlist, or any | Network isolation |
 | A way for instances of one environment to reach each other by address | Multi-service tasks (optional: single-service tasks work without it) |
 
@@ -173,7 +173,7 @@ Never include raw response bodies, credentials, environment values, or command o
 
 **Files.** `make_dir` creates a directory and any missing parents, `write_file` creates the file (its parent must exist), both with the given numeric `uid`, `gid`, and `mode`, and `read_file` returns raw bytes; reads and writes are binary-safe. None of them may run a command in the instance: the core uses `make_dir` and `write_file` to put BusyBox at `/.flotilla/bin/busybox` before the instance has any tools.
 
-**Storage.** `spec.volumes` is a tuple of `SharedVolume(key, mount_path, read_only, root, owner)`. `key` is a path relative to the shared root (`""` means the root itself, used only by the anchor). `root` is `"work"` (`[storage]`) or the name of an `[inputs.<name>]` root; input volumes are always read-only. `owner` is the `(uid, gid)` the core wants a writable volume's mount point owned by, `None` on read-only mounts. The platform creates a volume's directory with the first instance that mounts it; nothing else does. Honor `owner` when your platform can declare a volume entry's owner, as OpenSandbox does under its `volume_ownership` setting, and return that handle with `mount_ownership_declared=True`: the core then leaves the directory as the platform made it. Without the flag the core changes the owner itself, as root, through the instances that mount the volume, so a root that cannot `chown` on the mount must report the command's non-zero exit, not a zero one. Compile each volume against its root's settings and reject unknown names. Mount exactly these and nothing else: anything extra is a `no_auto_mount` security gap.
+**Storage.** `spec.volumes` is a tuple of `SharedVolume(key, mount_path, read_only, root, owner)`. `key` is a path relative to the shared root (`""` means the root itself, mounted by a storage sandbox). `root` is `"work"` (`[storage]`) or the name of an `[inputs.<name>]` root; input volumes are always read-only. `owner` is the `(uid, gid)` the core wants a writable volume's mount point owned by, `None` on read-only mounts. The platform creates a volume's directory with the first instance that mounts it; nothing else does. Honor `owner` when your platform can declare a volume entry's owner, as OpenSandbox does under its `volume_ownership` setting, and return that handle with `mount_ownership_declared=True`: the core then leaves the directory as the platform made it. Without the flag the core changes the owner itself, as root, through the instances that mount the volume, so a root that cannot `chown` on the mount must report the command's non-zero exit, not a zero one. Compile each volume against its root's settings and reject unknown names. Mount exactly these and nothing else: anything extra is a `no_auto_mount` security gap.
 
 **Network.**
 
@@ -189,7 +189,7 @@ Never include raw response bodies, credentials, environment values, or command o
 
 `flotilla probe` measures isolation through your `Platform` and reports it through its output and exit status; it writes nothing. A check your backend cannot express must raise `NotImplementedError`, which the probe records as not-shown. Never fabricate a success. See the [deployment guide](Deployment.md#isolation-measurement).
 
-The probe follows the normal [deployment guide](Deployment.md): build and push the anchor and probe images, run `flotilla probe`, and read its output and exit status. Common checks use the Platform contract. Current independent ingress, execd authentication and privileged-runtime checks also use explicit OpenSandbox helpers; another backend must provide equivalent measured controls before those capabilities can be enabled. Management bootstrap uses conservative capabilities and must not bypass normal create gates.
+The probe follows the normal [deployment guide](Deployment.md): build and push the storage and probe images, run `flotilla probe`, and read its output and exit status. Common checks use the Platform contract. Current independent ingress, execd authentication and privileged-runtime checks also use explicit OpenSandbox helpers; another backend must provide equivalent measured controls before those capabilities can be enabled. The probe's sandboxes go through the same create path as any client's: nothing is created with capabilities the config does not select.
 
 ## Testing
 

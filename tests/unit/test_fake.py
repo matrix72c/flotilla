@@ -83,8 +83,8 @@ async def test_list_filters_by_labels(platform: FakePlatform, clock: ManualClock
     await clock.advance(30.0)
     listed = await platform.list({"flotilla/trial": "t1"})
     assert [s.iid for s in listed] == [a.iid]
-    anchors = await platform.list({"flotilla/role": "unit"})
-    assert len(anchors) == 2
+    units = await platform.list({"flotilla/role": "unit"})
+    assert len(units) == 2
 
 
 @pytest.mark.asyncio
@@ -317,7 +317,7 @@ def _mounting(*volumes: SharedVolume) -> InstanceSpec:
 
 @pytest.mark.asyncio
 async def test_units_sharing_a_volume_see_the_same_content(platform: FakePlatform) -> None:
-    """The tree is reached through each instance's own volumes, not a fixed anchor mount path."""
+    """The tree is reached through each instance's own volumes, not through one fixed mount."""
     tree = SharedTree(platform)
     tree.dirs.add("launches/L1/t1/data")
     writer = await platform.create(_mounting(SharedVolume("launches/L1/t1/data", "/var/lib/db", False)))

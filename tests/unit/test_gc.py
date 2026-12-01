@@ -2,29 +2,40 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
 from flotilla.core import labels
-from flotilla.core.anchor import Anchor, AnchorSettings
 from flotilla.core.deletion import Deleter
 from flotilla.core.gc import Gc
-from flotilla.platform.base import ErrorCategory, ExternalPolicy, FlotillaError, InstanceSpec, Resources
+from flotilla.core.storage_sandbox import StorageSandboxSettings, work_root
+from flotilla.core.volumes import LAUNCHES
+from flotilla.platform.base import (
+    ErrorCategory,
+    ExternalPolicy,
+    FlotillaError,
+    InstanceSpec,
+    Resources,
+    Stage,
+)
+from flotilla.platform.fileroot import LocalRoot
+from flotilla.platform.sandbox_root import SandboxRoot
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
-ANCHOR = AnchorSettings(image="anchor@sha256:abc")
+STORAGE = StorageSandboxSettings(image="storage@sha256:abc")
 W = 180.0
-VIS = 30.0
+VIS = 30.0  # the fixture platform's list visibility
 
 
-def _unit(launch: str, trial: str = "t1") -> InstanceSpec:
+def _instance(launch: str, role: str) -> InstanceSpec:
+    extra = {labels.UNIT: "web"} if role == labels.ROLE_UNIT else {}
     return InstanceSpec(
         image="svc@sha256:abc",
         entrypoint=("sleep",),
-        labels={labels.LAUNCH: launch, labels.TRIAL: trial, labels.UNIT: "web", labels.ROLE: labels.ROLE_UNIT},
+        labels={labels.LAUNCH: launch, labels.TRIAL: "t1", labels.ROLE: role, **extra},
         timeout_seconds=3600,
         resources=Resources(cpu="1", memory="2Gi"),
         volumes=(),
@@ -32,161 +43,148 @@ def _unit(launch: str, trial: str = "t1") -> InstanceSpec:
     )
 
 
+def _unit(launch: str) -> InstanceSpec:
+    return _instance(launch, labels.ROLE_UNIT)
+
+
+def _leftover(launch: str) -> InstanceSpec:
+    """An instance of the launch that is not a unit: a storage sandbox the process did not delete."""
+    return _instance(launch, labels.ROLE_STORAGE)
+
+
 def _err() -> FlotillaError:
     return FlotillaError("503", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
 
 
 @pytest_asyncio.fixture
-async def anchor(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -> AsyncIterator[Anchor]:
-    """Anchor of this process (launch L1), with launches/L1 already created."""
-    a = Anchor(platform, clock, "L1", ANCHOR)
-    await clock.run(a.start())
-    await a.root.mkdir("launches/L1", stage="prepare")
-    yield a
-    await a.close()
+async def root(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -> AsyncIterator[SandboxRoot]:
+    """The work root as a temporary storage sandbox mounts it, as `flotilla gc` gets one per round. Runs create
+    `launches/`; gc lists it."""
+    tree.dirs.add(LAUNCHES)
+    async with work_root(platform, clock, STORAGE) as mounted:
+        yield mounted
 
 
 @pytest.fixture
-def gc(platform: FakePlatform, clock: ManualClock, anchor: Anchor) -> Gc:
-    return Gc(platform, clock, anchor, Deleter(platform, clock), window_s=W)
+def gc(platform: FakePlatform, clock: ManualClock, root: SandboxRoot) -> Gc:
+    return Gc(platform, clock, root, Deleter(platform, clock), window_s=W)
 
 
-async def _orphan(platform: FakePlatform, tree: SharedTree, launch: str, n: int = 2) -> list[str]:
-    """A launch whose process is dead: directory and instances exist, no anchor."""
-    tree.dirs.update({"launches", f"launches/{launch}", f"launches/{launch}/t1"})
-    return [(await platform.create(_unit(launch))).iid for _ in range(n)]
+async def _dead(tree: SharedTree, launch: str) -> None:
+    """A dead launch: its instances are all gone, its directory is left behind."""
+    tree.dirs.update({LAUNCHES, f"launches/{launch}", f"launches/{launch}/t1"})
 
 
 def _of(platform: FakePlatform, launch: str) -> list[str]:
-    """Workload instances of that launch (excluding the anchor)."""
-    return [
-        s.iid
-        for s in platform.instances()
-        if s.labels.get(labels.LAUNCH) == launch and s.labels.get(labels.ROLE) == labels.ROLE_UNIT
-    ]
+    """Every live instance carrying the launch label, listed or not yet."""
+    return [s.iid for s in platform.instances() if s.labels.get(labels.LAUNCH) == launch]
 
 
 @pytest.mark.asyncio
-async def test_orphan_deleted_only_after_two_observations(
+async def test_directory_collected_only_after_two_observations(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
 ) -> None:
-    await _orphan(platform, tree, "L0")
-    await clock.advance(VIS)
+    await _dead(tree, "L0")
     first = await clock.run(gc.run_once())
     assert first.candidates == {"L0"} and not first.removed  # first pass only records it
     await clock.advance(W - 1)
-    second = await clock.run(gc.run_once())
-    assert not second.removed and _of(platform, "L0")  # W not yet elapsed
+    assert not (await clock.run(gc.run_once())).removed  # W not yet elapsed
     await clock.advance(1)
-    third = await clock.run(gc.run_once())
-    assert third.removed == {"L0"}
-    assert _of(platform, "L0") == []
+    assert (await clock.run(gc.run_once())).removed == {"L0"}
+    assert "launches/L0" not in tree.dirs and platform.calls["delete"] == 0
+
+
+@pytest.mark.asyncio
+async def test_launch_with_units_is_alive_and_never_collected(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
+) -> None:
+    # Another live process's launch: its units are listed. Repeated rounds never touch it.
+    tree.dirs.update({LAUNCHES, "launches/L2", "launches/L2/t1"})
+    mine = (await platform.create(_unit("L2"))).iid
+    await clock.advance(VIS)
+    for _ in range(3):
+        report = await clock.run(gc.run_once())
+        assert report.alive == {"L2"} and not report.candidates and not report.removed
+        await clock.advance(W)
+    assert _of(platform, "L2") == [mine] and "launches/L2" in tree.dirs
+
+
+@pytest.mark.asyncio
+async def test_candidate_whose_unit_appears_is_forgotten(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
+) -> None:
+    # The launch's first unit reaches the list after the first observation: nothing is collected, and once the
+    # unit is gone two fresh observations are required.
+    await _dead(tree, "L0")
+    assert (await clock.run(gc.run_once())).candidates == {"L0"}
+    late = (await platform.create(_unit("L0"))).iid
+    await clock.advance(W)
+    report = await clock.run(gc.run_once())
+    assert report.alive == {"L0"} and not report.candidates and not report.removed
+    await platform.delete(late)
+    await clock.advance(VIS)
+    assert (await clock.run(gc.run_once())).candidates == {"L0"}
+    assert not (await clock.run(gc.run_once())).removed
+    assert "launches/L0" in tree.dirs
+
+
+@pytest.mark.asyncio
+async def test_storage_sandbox_is_not_a_launch(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
+) -> None:
+    # A temporary storage sandbox (another gc round, a probe) belongs to no launch: neither alive nor a candidate.
+    async with work_root(platform, clock, STORAGE):
+        await clock.advance(VIS)
+        report = await clock.run(gc.run_once())
+        assert report.alive == frozenset() and not report.candidates and not report.removed
+
+
+@pytest.mark.asyncio
+async def test_leftover_instance_goes_before_the_directory(
+    platform: FakePlatform,
+    clock: ManualClock,
+    tree: SharedTree,
+    root: SandboxRoot,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The process died leaving one of its storage sandboxes behind. No unit is listed, so the launch is collected:
+    # the sweep by label takes the leftover first, then the directory goes.
+    await _dead(tree, "L0")
+    leftover = (await platform.create(_leftover("L0"))).iid
+    await clock.advance(VIS)
+    order: list[str] = []
+    original_delete, original_remove = platform.delete, root.remove
+
+    async def delete(iid: str) -> None:
+        order.append(f"delete {iid}")
+        await original_delete(iid)
+
+    async def remove(key: str, *, stage: Stage) -> None:
+        order.append(f"rm {key}")
+        await original_remove(key, stage=stage)
+
+    monkeypatch.setattr(platform, "delete", delete)
+    monkeypatch.setattr(root, "remove", remove)
+    gc = Gc(platform, clock, root, Deleter(platform, clock), window_s=W)
+    await clock.run(gc.run_once())
+    await clock.advance(W)
+    assert (await clock.run(gc.run_once())).removed == {"L0"}
+    assert order == [f"delete {leftover}", "rm launches/L0"]
     assert "launches/L0" not in tree.dirs
 
 
 @pytest.mark.asyncio
-async def test_directory_removed_after_instances(
-    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
+async def test_undeletable_leftover_keeps_directory(
+    platform: FakePlatform,
+    clock: ManualClock,
+    tree: SharedTree,
+    root: SandboxRoot,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _orphan(platform, tree, "L0")
-    await clock.run(gc.run_once())
-    await clock.advance(W)
-    deletes_before = platform.calls["delete"]
-    tree.events.clear()
-    await clock.run(gc.run_once())
-    assert platform.calls["delete"] - deletes_before == 2
-    assert tree.events == ["rm launches/L0"]  # directory removed only after all instances are gone (and only once)
-
-
-@pytest.mark.asyncio
-async def test_alive_launch_never_collected(
-    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
-) -> None:
-    # Another live process: anchor being renewed, directory and instances present. Repeated gc passes
-    # never touch it (renewed instances are not collected).
-    other = Anchor(platform, clock, "L2", ANCHOR)
-    await clock.run(other.start())
-    await other.root.mkdir("launches/L2", stage="prepare")
-    mine = (await platform.create(_unit("L2"))).iid
-    for _ in range(5):
-        report = await clock.run(gc.run_once())
-        assert "L2" in report.alive and "L2" not in report.candidates
-        await clock.advance(W)
-    assert mine in _of(platform, "L2")
-    assert "launches/L2" in tree.dirs
-    await other.close()
-
-
-@pytest.mark.asyncio
-async def test_own_launch_never_candidate(platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc) -> None:
-    # Even if this process's anchor is temporarily unlisted (list lag), its own launch is not a candidate.
-    for _ in range(3):
-        report = await clock.run(gc.run_once())
-        assert "L1" not in report.candidates and "L1" not in report.removed
-        await clock.advance(W)
-    assert "launches/L1" in tree.dirs
-
-
-@pytest.mark.asyncio
-async def test_candidate_that_revives_is_forgotten(
-    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
-) -> None:
-    # Anchor temporarily missing from the list on the first observation, back on the second: nothing is
-    # deleted and the candidate is dropped.
-    await _orphan(platform, tree, "L0")
-    await clock.run(gc.run_once())
-    late = Anchor(platform, clock, "L0", ANCHOR)
-    await clock.run(late.start())
-    await clock.advance(W)
-    report = await clock.run(gc.run_once())
-    assert "L0" in report.alive and not report.removed
-    assert len(_of(platform, "L0")) == 2
-    await late.close()
-    # Then the anchor really disappears: two fresh observations are required again.
+    await _dead(tree, "L0")
+    stuck = (await platform.create(_leftover("L0"))).iid
     await clock.advance(VIS)
-    assert (await clock.run(gc.run_once())).candidates == {"L0"}
-    assert not (await clock.run(gc.run_once())).removed
-
-
-@pytest.mark.asyncio
-async def test_temporary_anchor_is_not_candidate(
-    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
-) -> None:
-    # Ephemeral anchors (publish / CLI gc) create no launch directory: never candidates, dead or alive.
-    temp = Anchor(platform, clock, "T9", ANCHOR)
-    await clock.run(temp.start())
-    await temp.close()
-    for _ in range(2):
-        report = await clock.run(gc.run_once())
-        assert "T9" not in report.candidates and "T9" not in report.removed
-        await clock.advance(W)
-
-
-@pytest.mark.asyncio
-async def test_late_instance_of_dead_launch_is_caught(
-    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
-) -> None:
-    # The last create request before the process died reaches the platform late and only shows up in the
-    # list within the visibility delay. W > G + list_visibility_s guarantees it is visible by the second
-    # observation and deleted before the directory.
-    tree.dirs.update({"launches", "launches/L0"})
-    platform.set_latency("create", 5.0)
-    late = asyncio.create_task(platform.create(_unit("L0")))
-    await clock.run(gc.run_once())  # first observation: instance has not reached the platform yet
-    assert _of(platform, "L0") == []
-    await clock.advance(W)
-    iid = (await late).iid
-    report = await clock.run(gc.run_once())
-    assert report.removed == {"L0"}
-    assert iid not in _of(platform, "L0")
-
-
-@pytest.mark.asyncio
-async def test_undeletable_instance_keeps_directory(
-    platform: FakePlatform, clock: ManualClock, tree: SharedTree, anchor: Anchor, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    gc = Gc(platform, clock, anchor, Deleter(platform, clock, retry_deadline_s=30.0), window_s=W)
-    [stuck, _] = await _orphan(platform, tree, "L0")
+    gc = Gc(platform, clock, root, Deleter(platform, clock, retry_deadline_s=30.0), window_s=W)
     original = platform.delete
 
     async def delete(iid: str) -> None:
@@ -201,38 +199,45 @@ async def test_undeletable_instance_keeps_directory(
     assert report.pending == {"L0"} and not report.removed
     assert "launches/L0" in tree.dirs  # the directory is gc's only way to find it; keep it until all instances are gone
     monkeypatch.setattr(platform, "delete", original)
-    report = await clock.run(gc.run_once())  # next pass finishes without waiting for W again
-    assert report.removed == {"L0"}
+    assert (await clock.run(gc.run_once())).removed == {"L0"}  # next round finishes without waiting for W again
     assert "launches/L0" not in tree.dirs
 
 
 @pytest.mark.asyncio
-async def test_listing_anchors_failure_aborts_round(
+async def test_listing_units_failure_aborts_round(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
 ) -> None:
-    await _orphan(platform, tree, "L0")
+    # Failing to list units is not "no unit": the round is abandoned before anything is collected.
+    await _dead(tree, "L0")
     await clock.run(gc.run_once())
     await clock.advance(W)
     platform.inject_fault("list", _err())
     with pytest.raises(FlotillaError):
         await clock.run(gc.run_once())
-    assert len(_of(platform, "L0")) == 2  # failing to list the anchor != no anchor
-    assert "launches/L0" in tree.dirs
+    assert "launches/L0" in tree.dirs and platform.calls["delete"] == 0
+    platform.clear_faults()
+    assert (await clock.run(gc.run_once())).removed == {"L0"}  # the round is simply run again
+
+
+class _RefusingRoot(LocalRoot):
+    async def list(self, key: str, *, stage: Stage) -> list[str]:
+        raise _err()
 
 
 @pytest.mark.asyncio
-async def test_gc_refuses_when_own_launch_deactivated(
-    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
+async def test_listing_directories_failure_aborts_round(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc, tmp_path: Path
 ) -> None:
-    await _orphan(platform, tree, "L0")
-    for _ in range(1000):
-        platform.inject_fault("renew", _err())
-    await clock.advance(ANCHOR.lost_after_s)
-    platform.clear_faults()
-    with pytest.raises(FlotillaError) as exc:
+    # Failing to list directories is not "no launch": nothing is swept against an incomplete picture.
+    await _dead(tree, "L0")
+    stuck = (await platform.create(_leftover("L0"))).iid
+    await clock.advance(VIS)
+    await clock.run(gc.run_once())
+    await clock.advance(W)
+    gc.root = _RefusingRoot(tmp_path)
+    with pytest.raises(FlotillaError):
         await clock.run(gc.run_once())
-    assert exc.value.category is ErrorCategory.LOST
-    assert len(_of(platform, "L0")) == 2
+    assert _of(platform, "L0") == [stuck] and "launches/L0" in tree.dirs
 
 
 # ───────────────────────────── gc --launch ─────────────────────────────
@@ -242,39 +247,31 @@ async def test_gc_refuses_when_own_launch_deactivated(
 async def test_collect_launch_skips_waiting(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
 ) -> None:
-    await _orphan(platform, tree, "L0")
+    await _dead(tree, "L0")
     assert await clock.run(gc.collect("L0"))
-    assert _of(platform, "L0") == []
     assert "launches/L0" not in tree.dirs
 
 
 @pytest.mark.asyncio
-async def test_collect_launch_refuses_while_anchor_exists(
+async def test_collect_launch_refuses_while_units_are_listed(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
 ) -> None:
-    await _orphan(platform, tree, "L0")
-    alive = Anchor(platform, clock, "L0", ANCHOR)
-    await clock.run(alive.start())
+    tree.dirs.update({LAUNCHES, "launches/L0"})
+    unit = (await platform.create(_unit("L0"))).iid
+    await clock.advance(VIS)
     with pytest.raises(FlotillaError) as exc:
         await clock.run(gc.collect("L0"))
-    assert exc.value.category is ErrorCategory.INVALID
-    assert len(_of(platform, "L0")) == 2
-    await alive.close()
+    assert exc.value.category is ErrorCategory.INVALID and not exc.value.retryable
+    assert _of(platform, "L0") == [unit] and "launches/L0" in tree.dirs
 
 
 @pytest.mark.asyncio
-async def test_collect_refuses_own_launch(clock: ManualClock, gc: Gc) -> None:
-    with pytest.raises(ValueError):
-        await clock.run(gc.collect("L1"))
-
-
-@pytest.mark.asyncio
-async def test_collect_launch_catches_instance_appearing_within_visibility(
+async def test_collect_launch_waits_out_the_visibility_delay(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
 ) -> None:
-    # Process just exited and its last create request just reached the platform, not yet listed:
-    # --launch has no second observation, so it must wait out the visibility delay before concluding.
-    tree.dirs.update({"launches", "launches/L0"})
+    # The process just exited and its last create request just reached the platform, not yet listed: --launch has
+    # no second observation, so it must wait out the visibility delay before concluding.
+    await _dead(tree, "L0")
     straggler = await platform.create(_unit("L0"))
     start = clock.monotonic()
     assert await clock.run(gc.collect("L0"))
@@ -283,31 +280,51 @@ async def test_collect_launch_catches_instance_appearing_within_visibility(
     assert tree.events[-1] == "rm launches/L0"
 
 
+# ───────────────────────────── roots ─────────────────────────────
+
+
 @pytest.mark.asyncio
-async def test_launch_without_directory_is_found_by_labels(
+async def test_platform_only_mode_sees_only_launches_with_units(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree
+) -> None:
+    # Without a storage sandbox gc has no directory listing: a launch exists for it while units are listed, and
+    # nothing else is touched.
+    gc = Gc(platform, clock, None, Deleter(platform, clock), window_s=W)
+    tree.dirs.update({LAUNCHES, "launches/L0", "launches/L0/t1"})
+    unit = (await platform.create(_unit("L0"))).iid
+    await clock.advance(VIS)
+    report = await clock.run(gc.run_once())
+    assert report.mode == "platform" and report.alive == {"L0"} and not report.candidates
+    await platform.delete(unit)
+    await clock.advance(VIS + W)
+    report = await clock.run(gc.run_once())
+    assert report.alive == frozenset() and not report.candidates and not report.directories_skipped
+    assert "launches/L0" in tree.dirs
+
+
+@pytest.mark.asyncio
+async def test_platform_only_round_sweeps_what_earlier_rounds_tracked(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
 ) -> None:
-    # The process died after creating sandboxes but before `launches/<id>` existed.
-    tree.dirs.add("launches")
-    await platform.create(_unit("L0"))
+    # Storage became unavailable between the two observations: the instances still go, the directory is reported
+    # as left behind.
+    await _dead(tree, "L0")
+    await platform.create(_leftover("L0"))
     await clock.advance(VIS)
+    assert (await clock.run(gc.run_once())).candidates == {"L0"}
+    gc.root = None
+    await clock.advance(W)
+    report = await clock.run(gc.run_once())
+    assert report.mode == "platform" and report.directories_skipped == {"L0"} and not report.removed
+    assert _of(platform, "L0") == [] and "launches/L0" in tree.dirs
+    assert not (await clock.run(gc.run_once())).directories_skipped  # nothing left to track
+
+
+@pytest.mark.asyncio
+async def test_gc_over_a_local_root(platform: FakePlatform, clock: ManualClock, tmp_path: Path) -> None:
+    (tmp_path / "launches" / "L0").mkdir(parents=True)
+    gc = Gc(platform, clock, LocalRoot(tmp_path), Deleter(platform, clock), window_s=W)
     assert (await clock.run(gc.run_once())).candidates == {"L0"}
     await clock.advance(W)
     assert (await clock.run(gc.run_once())).removed == {"L0"}
-    assert _of(platform, "L0") == []
-
-
-@pytest.mark.asyncio
-async def test_platform_only_mode_deletes_sandboxes_and_reports_directories(
-    platform: FakePlatform, clock: ManualClock, tree: SharedTree
-) -> None:
-    await _orphan(platform, tree, "L0")
-    gc = Gc(platform, clock, None, Deleter(platform, clock), window_s=W)
-    await clock.advance(VIS)
-    first = await clock.run(gc.run_once())
-    assert first.mode == "platform" and first.candidates == {"L0"}
-    await clock.advance(W)
-    second = await clock.run(gc.run_once())
-    assert second.directories_skipped == {"L0"} and not second.removed
-    assert _of(platform, "L0") == []
-    assert "launches/L0" in tree.dirs  # nothing on shared storage is touched without an anchor
+    assert not (tmp_path / "launches" / "L0").exists()

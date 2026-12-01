@@ -1,6 +1,6 @@
 """End-to-end: run a web + app + db trial on one deployment (Architecture section 14, "End-to-end").
 
-Starts a real trial through `Anchor` / `Reaper` / `Trial`, runs checks in the units once ready, then hands off to the
+Starts a real trial through `Reaper` / `Trial`, runs checks in the units once ready, then hands off to the
 reaper and confirms all instances are deleted. Requires a deployment config and capability report from a prior
 `flotilla probe`; no provider startup validation is done, and gaps in the report are only printed.
 
@@ -37,7 +37,6 @@ from pathlib import Path
 
 from flotilla.config import PlatformConfig
 from flotilla.core import labels
-from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper
 from flotilla.core.trial import Ready, Trial
@@ -234,16 +233,12 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, object], list[Result]
     out: dict[str, object] = {"accepted_gaps": sorted(cfg.security.accept_insecure)}
     launch_id = f"e2e-{uuid.uuid4().hex[:12]}"
     trial_id = f"t{uuid.uuid4().hex[:12]}"
-    anchor = Anchor(platform, clock, launch_id, cfg.anchor_settings())
-    reaper: Reaper | None = None
+    reaper = Reaper(platform, clock, launch_id, Deleter(platform, clock), cfg.reaper_settings())
     results: list[Result] = []
     began = time.monotonic()
     try:
-        await anchor.start()
-        await anchor.root.mkdir(f"launches/{launch_id}", stage="prepare")
-        reaper = Reaper(platform, clock, anchor, Deleter(platform, clock), cfg.reaper_settings())
         reaper.track(trial_id)
-        trial = Trial(platform, clock, anchor, reaper, web_app_db(args.image), trial_id, cfg.trial_settings())
+        trial = Trial(platform, clock, launch_id, reaper, web_app_db(args.image), trial_id, cfg.trial_settings())
         try:
             ready = await trial.start()
         except FlotillaError as exc:
@@ -258,11 +253,8 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, object], list[Result]
         results = [await check(checks) for check in CHECKS]
         out["checks"] = [r.__dict__ for r in results]
     finally:
-        if reaper is not None:
-            reaper.release(trial_id)
-            out["reaper_clean"] = await reaper.close()
-        else:
-            await anchor.close()
+        reaper.release(trial_id)
+        out["reaper_clean"] = await reaper.close()
         out["leftover"] = await _leftover(platform, launch_id)
         await platform.aclose()
     return out, results

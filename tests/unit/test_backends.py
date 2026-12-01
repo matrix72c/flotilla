@@ -65,14 +65,6 @@ def fake_data(**table: Any) -> dict[str, Any]:
     return data
 
 
-def test_the_management_client_is_bounded_regardless_of_what_the_platform_supports() -> None:
-    """A management anchor gets no capability a task would get, so it cannot become a task runner."""
-    cfg = PlatformConfig.from_mapping(config_data())
-    management = cfg.management_capabilities()
-    assert not management.privileged_runtime and not management.shared_volume and not management.link
-    assert cfg.platform_capabilities().privileged_runtime
-
-
 def test_builtin_backend_is_the_default() -> None:
     cfg = PlatformConfig.from_mapping(config_data())
     assert cfg.backend == "opensandbox"

@@ -2,7 +2,7 @@
 
 Requires an accepted capability report, credential environment variable,
 plus a digest-pinned images/probe image. This tests lifecycle, not dataset conversion.
-Creates CPU instances (0.5 CPU / 512Mi each) and only cleans its own launch IDs.
+Creates CPU instances (0.5 CPU / 512Mi each) and temporary storage sandboxes, and only cleans its own launch.
 
     python -m tests.e2e.runtime_lifecycle --config <config> --image <digest> --out <directory>
 """
@@ -13,7 +13,7 @@ import argparse
 import asyncio
 import json
 import time
-import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
@@ -23,12 +23,13 @@ from typing import Any
 from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.core import labels
-from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter
+from flotilla.core.storage_sandbox import work_root
 from flotilla.models.plan import Healthcheck, Mount, TrialPlan, TrialVolume
 from flotilla.platform.base import ErrorCategory, FlotillaError
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.opensandbox import build
+from flotilla.platform.sandbox_root import SandboxRoot
 from flotilla.testing.environments import FixtureRequest as RunRequest
 from flotilla.testing.environments import open_fixture
 from tests.e2e.web_app_db import web_app_db
@@ -83,16 +84,13 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         group_extension=cfg.opensandbox_settings().group_extension,
         privileged_extensions=cfg.opensandbox_settings().privileged_extensions,
     )
-    # The observer shares the deliberately blocked caller loop, so its grace must
-    # exceed that pause. The runtime under test retains the deployment's 90s grace.
-    audit_settings = cfg.anchor_settings()
-    audit_grace = max(300, audit_settings.grace_s)
-    audit = Anchor(
-        observer,
-        clock,
-        f"audit-{uuid.uuid4().hex[:16]}",
-        replace(audit_settings, grace_s=audit_grace, ttl_s=max(audit_settings.ttl_s, int(audit_grace) + 300)),
-    )
+    storage = cfg.storage_sandbox_settings()
+
+    async def on_storage[T](action: Callable[[SandboxRoot], Awaitable[T]]) -> T:
+        """Read or change the work root through a temporary storage sandbox, as `flotilla gc` does."""
+        async with work_root(observer, clock, storage, labels={"flotilla/purpose": "e2e-audit"}) as root:
+            return await action(root)
+
     fleet = Flotilla(config=cfg)
     out: dict[str, Any] = {"started_at": datetime.now(UTC).isoformat(), "trial_ttl": 180, "checks": [], "instances": {}}
     launch: str | None = None
@@ -127,22 +125,13 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             return False
         return True
 
-    async def drained(name: str, eid: str | None = None) -> None:
+    async def drained(name: str) -> None:
+        """After a release drains, nothing of the launch is left on the platform; its directories wait for gc."""
         report = await fleet.drain(timeout=100)
         states = await remember()
-        directory_absent = eid is None or not await audit.root.exists(f"launches/{launch}/{eid}", stage="prepare")
-        record(
-            name,
-            report.clean and all(s.labels.get(labels.ROLE) == labels.ROLE_ANCHOR for s in states) and directory_absent,
-            cleanup=asdict(report),
-            trial_directory_absent=directory_absent,
-        )
+        record(name, report.clean and not states, cleanup=asdict(report), remaining=[s.iid for s in states])
 
     try:
-        await audit.start()
-        out["audit_instance"] = audit.iid
-        out["audit_launch"] = audit.launch_id
-        save()
         await fleet.start()
         assert fleet._manager is not None  # Read identity only; all lifecycle operations use public API.
         launch = fleet._manager.launch_id
@@ -195,7 +184,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         record("background_process_exit", status.found and status.exit_code == 7, status=asdict(status))
         before = {s.iid: s.expires_at for s in await remember()}
         record("expiry_observable", all(value is not None for value in before.values()))
-        # Deliberately block the caller event loop; the worker must still renew every service and its anchor.
+        # Deliberately block the caller event loop; the worker must still renew every service.
         for _ in range(3):
             print("Blocking caller loop for 40s; runtime renewal remains on its owned loop.", flush=True)
             time.sleep(40)
@@ -209,7 +198,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         await env.check()
         await env.release()
         await env.release()
-        await drained("release_idempotent_and_reaped", env.id)
+        await drained("release_idempotent_and_reaped")
 
         pending = asyncio.create_task(
             open_fixture(
@@ -233,7 +222,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         with suppress(asyncio.CancelledError):
             await pending
         record("cancel_after_remote_creation", pending.cancelled(), instances=[s.iid for s in units])
-        await drained("cancelled_start_reaped", units[0].labels[labels.TRIAL])
+        await drained("cancelled_start_reaped")
         pending = None
 
         began = time.monotonic()
@@ -249,7 +238,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             record("total_deadline_rejects_use", exc.category is ErrorCategory.LOST, category=exc.category.value)
         else:
             record("total_deadline_rejects_use", False)
-        await drained("deadline_reaped", expiring.id)
+        await drained("deadline_reaped")
         record("deadline_instances_not_found", await absent([s.instance_id for s in expiry_info.services]))
 
         lost = await open_fixture(
@@ -267,7 +256,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         else:
             record("lost_instance_reported", False)
         await lost.release()
-        await drained("lost_environment_reaped", lost.id)
+        await drained("lost_environment_reaped")
     except Exception as exc:
         out["error"] = {"type": type(exc).__name__, "message": str(exc)}
         print(json.dumps(out["error"], ensure_ascii=False), flush=True)
@@ -292,9 +281,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     not states and await absent(list(out["instances"])),
                     remaining=[s.iid for s in states],
                 )
-                record(
-                    "independent_no_launch_directory",
-                    not await audit.root.exists(f"launches/{launch}", stage="prepare"),
+                # The launch directory stays on shared storage for `flotilla gc`; the fallback below plays gc.
+                out["launch_directory_left_for_gc"] = await on_storage(
+                    lambda root: root.exists(f"launches/{launch}", stage="prepare")
                 )
         except Exception as exc:
             out["cleanup_error"] = {"type": type(exc).__name__, "message": str(exc)}
@@ -308,26 +297,16 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                             out["fallback_instances_clean"] = await scope.sweep(
                                 {labels.LAUNCH: launch}, until=clock.monotonic() + observer.caps.list_visibility_s
                             )
-                        if await audit.root.exists(f"launches/{launch}", stage="prepare"):
-                            await audit.root.remove(f"launches/{launch}", stage="prepare")
+                        if await on_storage(lambda root: root.exists(f"launches/{launch}", stage="prepare")):
+                            await on_storage(lambda root: root.remove(f"launches/{launch}", stage="prepare"))
                     finally:
                         scope.cancel()
             except Exception as exc:
                 out["fallback_error"] = {"type": type(exc).__name__, "message": str(exc)}
             finally:
-                await audit.close()
-                scope = Deleter(observer, clock, retry_deadline_s=60).scope()
-                try:
-                    async with asyncio.timeout(120):
-                        out["audit_cleanup"] = await scope.sweep(
-                            labels.anchor_labels(audit.launch_id),
-                            until=clock.monotonic() + observer.caps.list_visibility_s,
-                        )
-                finally:
-                    scope.cancel()
-                    await observer.aclose()
-                    out["finished_at"] = datetime.now(UTC).isoformat()
-                    save()
+                await observer.aclose()
+                out["finished_at"] = datetime.now(UTC).isoformat()
+                save()
     return out
 
 
@@ -341,7 +320,6 @@ def main() -> int:
     result = asyncio.run(run(args))
     ok = (
         not any(key in result for key in ("error", "cleanup_error", "fallback_error"))
-        and result.get("audit_cleanup")
         and result.get("fallback_instances_clean")
         and all(c["ok"] for c in result["checks"])
     )

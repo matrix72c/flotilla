@@ -76,8 +76,8 @@ sandbox_cidrs = ["10.42.0.0/16"]
 [storage]
 host_path = "/shared"
 
-[reaper]
-anchor_image = "registry.example.com/team/anchor@sha256:..."
+[storage_sandbox]
+image = "registry.example.com/team/flotilla-storage@sha256:..."
 ```
 
 Measure the deployment's isolation once, before running anything on it. Commands outside your process
@@ -87,7 +87,7 @@ load the same file:
 flotilla probe --config platform.toml --env sandbox.env
 ```
 
-See [Running tasks](docs/Native_Tasks.md) for path binding and [Deployment](docs/Deployment.md) for credentials and the anchor.
+See [Running tasks](docs/Native_Tasks.md) for path binding and [Deployment](docs/Deployment.md) for credentials and the storage image.
 
 ```python
 import asyncio
@@ -170,7 +170,7 @@ Then pick a path:
 
 **Operating a deployment**
 
-- [Deployment guide](docs/Deployment.md): one-time setup of the anchor, the isolation probe, and feature enablement.
+- [Deployment guide](docs/Deployment.md): one-time setup of the storage image, the isolation probe, and feature enablement.
 - [Configuration reference](docs/Configuration.md): every field of a deployment spec.
 - [OpenSandbox backend](docs/backends/opensandbox.md): the execd protocol, storage/network mapping, and read-only rootfs, tmpfs and shared memory.
 
@@ -191,4 +191,4 @@ Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulner
 
 ## License
 
-Flotilla is licensed under the [Apache License 2.0](LICENSE). The anchor image includes BusyBox, which is licensed under GPLv2; see [third-party components](THIRD_PARTY.md).
+Flotilla is licensed under the [Apache License 2.0](LICENSE). The storage image includes BusyBox, which is licensed under GPLv2; see [third-party components](THIRD_PARTY.md).

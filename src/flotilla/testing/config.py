@@ -19,7 +19,7 @@ def config_data(**sections: Any) -> dict[str, Any]:
         # A read-only input root: an external payload shared with this deployment.
         "inputs": {"datasets": {"host_path": "/mnt/datasets"}},
         "network": {"external": ["gateway.example.com", "10.20.0.0/24"]},
-        "reaper": {"anchor_image": "reg/flotilla@sha256:" + "a" * 64},
+        "storage_sandbox": {"image": "reg/flotilla@sha256:" + "a" * 64},
     }
     data.update(sections)
     return data

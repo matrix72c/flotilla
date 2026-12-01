@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from flotilla.config import ConfigError, PlatformConfig
+from flotilla.core.storage_sandbox import StorageSandboxSettings
 from flotilla.platform.base import ExternalPolicy
 from flotilla.testing.config import config, config_data
 from flotilla.testing.reports import evidence, no
@@ -141,9 +142,6 @@ def test_endpoint_trailing_slash_normalized() -> None:
         {"network": {"external": ["example.-com-"]}},
         {"network": {"external": ["https://gateway"]}},
         {"network": {"external": "all"}},
-        {"reaper": {"renew_interval": 60, "grace": 90}},  # renewal interval not "clearly smaller" than G
-        {"reaper": {"renew_interval": 2, "grace": 90}},  # shorter than the anchor's renewal-failure retry interval
-        {"reaper": {"grace": 90, "gc_window": 60}},
         {"limits": {"exec_rate": 0}},
     ],
 )
@@ -221,17 +219,18 @@ def test_security_gaps_require_explicit_acceptance_and_no_stale_entries() -> Non
     config(security={"accept_insecure": ["exec_auth"]}).check_isolation(evidence())
 
 
-def test_gc_window_must_exceed_grace_plus_declared_visibility() -> None:
-    """The listing budget is a platform fact, so the timing is settled at load, not at probe time."""
+def test_gc_window_must_exceed_declared_visibility() -> None:
+    """The listing budget is a platform fact, so the timing is settled at load, not at gc time: the second of gc's
+    two observations must see a unit created just after the first."""
     with pytest.raises(ValidationError, match="gc_window"):
-        config(platform={"list_visibility_s": 120.0})
-    cfg = config(platform={"list_visibility_s": 120.0}, reaper={**config_data()["reaper"], "gc_window": 300})
-    assert cfg.platform_capabilities().list_visibility_s == 120.0
+        config(platform={"list_visibility_s": 240.0})
+    cfg = config(platform={"list_visibility_s": 240.0}, reaper={"gc_window": 300})
+    assert cfg.platform_capabilities().list_visibility_s == 240.0
 
 
-def test_anchor_ttl_must_fit_a_declared_platform_cap() -> None:
+def test_storage_sandbox_ttl_must_fit_a_declared_platform_cap() -> None:
     with pytest.raises(ValidationError, match="max_ttl_s"):
-        config(platform={"max_ttl_s": 300}, reaper={**config_data()["reaper"], "anchor_ttl": 600})
+        config(platform={"max_ttl_s": 300}, storage_sandbox={"ttl_s": 600})
     assert config(platform={"max_ttl_s": 7200}).platform_capabilities().max_ttl_seconds == 7200
     assert config().platform_capabilities().max_ttl_seconds is None  # uncapped unless declared
 
@@ -272,14 +271,14 @@ def test_external_policy_forms() -> None:
 def test_translates_to_core_and_backend_settings() -> None:
     cfg = config(
         timeouts={"create": 300, "close": 5},
-        reaper={**config_data()["reaper"], "trial_ttl": 7200},
+        reaper={"trial_ttl": 7200},
     )
     trial = cfg.trial_settings()
     assert trial.create_timeout_s == 300 and trial.ttl_s == 7200
     assert trial.external.mode == "allowlist"
     assert cfg.reaper_settings().close_timeout_s == 5
     assert cfg.monitor_settings().ttl_s == 7200
-    assert cfg.anchor_settings().grace_s == 90 and cfg.anchor_settings().image.startswith("reg/flotilla@")
+    assert trial.storage.image.startswith("reg/flotilla@") and trial.storage.ttl_s == 600
     assert cfg.execd_settings().output_limit_bytes == cfg.runtime.exec_output_limit_bytes
     assert cfg.network_settings().sandbox_cidrs == ("10.0.0.0/16",)
     assert cfg.resources.effective("task", "main", {})["memory"] == "2Gi"
@@ -321,14 +320,17 @@ def test_pending_timeout_full_snapshot_roundtrip(timeouts: dict[str, float | Non
     assert restored.model_dump(mode="json") == snapshot
 
 
-def test_anchor_image_required_for_anchor_settings() -> None:
-    with pytest.raises(ConfigError, match="anchor_image"):
-        config(reaper={}).anchor_settings()
+def test_storage_sandbox_image_is_required_where_a_sandbox_is_created() -> None:
+    cfg = config(storage_sandbox={})  # a gc-only or inspect-only deployment file names no image
+    with pytest.raises(ConfigError, match=r"storage_sandbox\.image"):
+        cfg.storage_sandbox_settings()
+    with pytest.raises(ConfigError, match=r"storage_sandbox\.image"):
+        cfg.trial_settings()
 
 
 @pytest.mark.parametrize("ttl", [1, 180, 1800, 21600])
 def test_configured_trial_ttl_reaches_the_monitor_verbatim(ttl: int) -> None:
-    cfg = config(reaper={**config_data()["reaper"], "trial_ttl": ttl})
+    cfg = config(reaper={"trial_ttl": ttl})
     settings = cfg.monitor_settings()
     assert settings.ttl_s == cfg.trial_settings().ttl_s == ttl
     # Values pass through raw: the Monitor clamps renewal timing to the capped TTL itself.
@@ -408,41 +410,36 @@ def test_the_filesystem_protocol_decides_the_filesystem_capabilities() -> None:
     assert internal.filesystem_limits.max_tmpfs_mounts == 8
 
 
-def test_management_settings_roundtrip_without_touching_task_capabilities(tmp_path: Path) -> None:
-    probe = {"image": "reg/probe@sha256:" + "1" * 64}
-    cfg = config(
-        opensandbox={**config_data()["opensandbox"], "management_extensions": {"runtimeClassName": "kata"}},
-        prepare={"management_profile": "management", "management_resources": {"cpu": "2", "memory": "4Gi"}},
-        probe=probe,
-    )
-    assert cfg.probe_settings() == config(probe=probe).probe_settings()
-    assert cfg.platform_capabilities() == config().platform_capabilities()
+def test_storage_sandbox_settings_roundtrip() -> None:
+    image = "reg/storage@sha256:" + "b" * 64
+    cfg = config(storage_sandbox={"image": image, "ttl_s": 900})
     restored = PlatformConfig.from_mapping(cfg.model_dump(mode="json"))
-    assert restored.prepare == cfg.prepare
-    assert restored.opensandbox_settings().management_extensions == {"runtimeClassName": "kata"}
-    assert restored.anchor_settings(runtime=True) == cfg.anchor_settings(runtime=True)
+    assert restored.storage_sandbox == cfg.storage_sandbox
+    assert restored.storage_sandbox_settings() == StorageSandboxSettings(image=image, ttl_s=900)
+
+
+@pytest.mark.parametrize("storage_sandbox", [{"ttl_s": 0}, {"image": "reg/x", "extra": 1}])
+def test_invalid_storage_sandbox_configuration_is_rejected(storage_sandbox: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="storage_sandbox"):
+        config(storage_sandbox=storage_sandbox)
 
 
 @pytest.mark.parametrize(
-    "prepare",
+    "section",
     [
-        {"management_profile": "kata"},  # Only a closed internal marker, not a free-form runtime name.
-        {"management_profile": "management"},  # No backend-specific management settings.
-        {"management_resources": {"cpu": "0", "memory": "4Gi"}},
-        {"management_resources": {"cpu": "2", "memory": "0"}},
-        {"management_resources": {"cpu": "2", "memory": "4Gi", "privileged": True}},
+        {"prepare": {"management_profile": "management"}},
+        {"reaper": {"anchor_image": "reg/flotilla@sha256:" + "a" * 64}},
+        {"reaper": {"anchor_ttl": 600}},
+        {"reaper": {"renew_interval": 60}},
+        {"reaper": {"grace": 90}},
+        {"limits": {"anchor_concurrency": 4}},
+        {"timeouts": {"client_start": 30}},
+        {"opensandbox": {**config_data()["opensandbox"], "management_extensions": {"runtimeClassName": "kata"}}},
     ],
 )
-def test_invalid_management_configuration_is_rejected(prepare: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError, match="management"):
-        config(prepare=prepare)
-
-
-def test_bootstrap_grants_no_capabilities() -> None:
-    cfg = config()
-    caps = cfg.management_capabilities()
-    assert not caps.link and not caps.privileged_runtime and not caps.shared_volume
-    assert not caps.external_forms and not caps.readonly_rootfs
+def test_anchor_and_management_keys_are_rejected(section: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        config(**section)
 
 
 def test_probe_inputs_are_config_not_capability_declarations() -> None:
@@ -494,7 +491,7 @@ def test_datasets_are_declared_by_runs_not_specs() -> None:
         config(datasets={"tb": {"local_root": "/r", "platform_root": "datasets/tb"}})
 
 
-def test_named_inputs_bind_the_anchor(tmp_path: Path) -> None:
+def test_named_inputs_bind_their_roots() -> None:
     cfg = config(
         storage={"host_path": "@user", "root_subpath": "work"},
         inputs={
@@ -505,8 +502,6 @@ def test_named_inputs_bind_the_anchor(tmp_path: Path) -> None:
     assert cfg.storage_settings().root == "host:@user/work"
     assert cfg.storage_settings_for("datasets").root == "host:@user:owner/datasets"
     assert set(cfg.input_settings()) == {"datasets", "runtimes"}
-    assert cfg.anchor_settings().inputs == ("datasets", "runtimes")
-    assert cfg.anchor_settings(runtime=True).inputs == ("datasets", "runtimes")
 
 
 @pytest.mark.parametrize(

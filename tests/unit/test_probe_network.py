@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from flotilla.capabilities import Evidence, ExternalTarget
-from flotilla.core.anchor import Anchor, AnchorSettings
+from flotilla.core.storage_sandbox import StorageSandboxSettings
 from flotilla.platform.base import InstanceHandle, Platform
 from flotilla.probe import ProbeSettings, _Run, network
 from flotilla.testing.platform import FakePlatform, ManualClock
@@ -27,6 +27,7 @@ SETTINGS = ProbeSettings(
     image="r/probe@sha256:" + "1" * 64,
     endpoint="http://os.test",
 )
+STORAGE = StorageSandboxSettings(image="storage@sha256:abc")
 
 
 @pytest.mark.asyncio
@@ -34,9 +35,7 @@ SETTINGS = ProbeSettings(
 async def test_inbound_isolation_needs_allow_deny_and_restore(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
-    anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor"))
-    await clock.run(anchor.start())
-    run = _Run(platform, clock, anchor, SETTINGS, "p1")
+    run = _Run(platform, clock, SETTINGS, "Lp", STORAGE, "p1")
 
     async def exchange(_run: _Run, source: InstanceHandle, host: str, port: int, protocol: str, token: str) -> str:
         if host == "127.0.0.1":
@@ -64,7 +63,6 @@ async def test_inbound_isolation_needs_allow_deny_and_restore(
     if fault.startswith("leak-"):
         assert "stayed reachable" in inbound.observed
     await clock.run(run.cleanup())
-    await anchor.close()
 
 
 @pytest.mark.asyncio
@@ -74,11 +72,9 @@ async def test_inbound_isolation_needs_allow_deny_and_restore(
 async def test_egress_requires_both_protocols_and_every_policy_transition(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
-    anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor"))
-    await clock.run(anchor.start())
     protocols = () if fault == "missing" else (("tcp",) if fault.startswith("tcp-only") else ("tcp", "udp"))
     targets = tuple(("192.0.2.1", 48080, protocol) for protocol in protocols)
-    run = _Run(platform, clock, anchor, replace(SETTINGS, external_targets=targets), "p1")
+    run = _Run(platform, clock, replace(SETTINGS, external_targets=targets), "Lp", STORAGE, "p1")
 
     async def exchange(_run: _Run, source: InstanceHandle, host: str, port: int, protocol: str, token: str) -> str:
         if fault == "positive" and token.endswith("external"):
@@ -103,7 +99,6 @@ async def test_egress_requires_both_protocols_and_every_policy_transition(
     if fault == "missing":
         assert "not configured" in none.observed
     await clock.run(run.cleanup())
-    await anchor.close()
 
 
 @pytest.mark.asyncio
@@ -116,9 +111,7 @@ async def test_acceptance_needs_both_egress_enforcement_and_measured_dns(
     egress_held: bool,
     dns_held: bool,
 ) -> None:
-    anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor"))
-    await clock.run(anchor.start())
-    run = _Run(platform, clock, anchor, SETTINGS, "p1")
+    run = _Run(platform, clock, SETTINGS, "Lp", STORAGE, "p1")
     unit = await clock.run(run._create(run._spec("unit")))
     implicit = ("192.0.2.53:53/tcp", "192.0.2.53:53/udp")
 
@@ -142,16 +135,13 @@ async def test_acceptance_needs_both_egress_enforcement_and_measured_dns(
     if evidence.network_acceptance.held:
         assert "not complete network disconnection" in evidence.network_acceptance.observed
     await clock.run(run.cleanup())
-    await anchor.close()
 
 
 @pytest.mark.asyncio
 async def test_a_leak_under_any_mode_cannot_be_hidden_by_the_allowlist_controls(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor"))
-    await clock.run(anchor.start())
-    run = _Run(platform, clock, anchor, replace(SETTINGS, test_external_any=True), "p1")
+    run = _Run(platform, clock, replace(SETTINGS, test_external_any=True), "Lp", STORAGE, "p1")
     unit = await clock.run(run._create(run._spec("unit")))
 
     async def inbound(_run: _Run) -> Evidence:
@@ -172,7 +162,6 @@ async def test_a_leak_under_any_mode_cannot_be_hidden_by_the_allowlist_controls(
     assert not evidence.external_none.held
     assert not evidence.network_acceptance.held
     await clock.run(run.cleanup())
-    await anchor.close()
 
 
 def test_legacy_direct_settings_targets_normalize_to_echo() -> None:

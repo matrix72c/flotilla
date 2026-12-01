@@ -29,7 +29,6 @@ A configuration contains exactly one backend table: `[opensandbox]` for the buil
 | `filesystem_protocol` | `"upstream"` | Lifecycle filesystem mapping: `"upstream"` omits extension fields and rejects tasks needing read-only rootfs, tmpfs or `shm_size`; `"sandbox-system-v1"` enables the internal wire format and those capabilities |
 | `extensions` | `{}` | Extra `extensions` sent with every create request |
 | `privileged_extensions` | `{}` | Extra `extensions` sent only for privileged services, including services declaring `/dev/fuse`, `/dev/kvm` or `/dev/net/tun`. The device keys `fuse`, `kvm` and `tun` are written per instance and cannot be set in any extensions table |
-| `management_extensions` | `{}` | Overrides of `extensions` sent only by a runtime anchor explicitly selecting `prepare.management_profile = "management"`; never merged with `privileged_extensions` |
 | `create_fields` | `{}` | Extra top-level create-request fields. Fields managed by Flotilla (`image`, `entrypoint`, `metadata`, `timeout`, `resourceLimits`, `resourceRequests`, `volumes`, `networkPolicy`, `extensions`, `env`, `readOnlyRootFilesystem`, `tmpfsMounts`) are rejected |
 | `group_extension` | unset | Extension key used to place all sandboxes of one environment in one scheduling group. Set only if the deployment implements it |
 | `max_connections` | `100` | HTTP connections per pool. There are three pools: control plane, internal commands (health probes, address and hosts setup), and user commands. Requests beyond this wait in Flotilla; a command's timeout starts when it is sent, not while it waits |
@@ -54,13 +53,13 @@ Filesystem checks run when the explicitly selected backend protocol can express 
 | `volumes` | `"host"` | `"host"`: a host path backed by the same shared storage on every worker. `"pvc"`: an existing volume every worker can mount read-write |
 | `host_path` | `""` | Shared root for `volumes = "host"`: an absolute host path or a platform-defined identifier, passed to the platform verbatim |
 | `claim_name` | `""` | Volume claim for `volumes = "pvc"` |
-| `root_subpath` | `""` | Subdirectory of the host path or claim used as the shared root; every mount, including the Anchor's, stays inside it |
+| `root_subpath` | `""` | Subdirectory of the host path or claim used as the shared root; every mount, including a storage sandbox's, stays inside it |
 
-`[storage]` is the writable work root: launch and trial state, Anchor operations and GC.
+`[storage]` is the writable work root: launch and trial directories live there, and `flotilla gc` collects the launches that ended.
 
 ### `[inputs.<name>]` (optional)
 
-Same keys as `[storage]`. Each section declares a named read-only root for external read-only payloads such as an Agent runtime, for example an owner's storage shared read-only with this deployment. Names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters; `work` is reserved for `[storage]`. A runtime layer binding selects its root with `input`; other consumers name the root on their mounts. Task instances mount files from an input root read-only when a caller passes layer mounts. Nothing is written, cleaned or garbage-collected there, and Flotilla checks at startup that each input root exists.
+Same keys as `[storage]`. Each section declares a named read-only root for external read-only payloads such as an Agent runtime, for example an owner's storage shared read-only with this deployment. Names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters; `work` is reserved for `[storage]`. A runtime layer binding selects its root with `input`; other consumers name the root on their mounts. Task instances mount files from an input root read-only when a caller passes layer mounts. Nothing is written, cleaned or garbage-collected there.
 
 Runtime upload is outside Flotilla. Run `flotilla probe` again after changing these sections.
 
@@ -88,8 +87,8 @@ Platform properties a request cannot discover. Everything else a platform either
 
 | Key | Default | Meaning |
 |---|---|---|
-| `list_visibility_s` | `30` | Worst-case delay before a created instance appears in listings. GC waits this out, so a value below the truth can collect a live launch. Subject to `reaper.grace + list_visibility_s < reaper.gc_window` |
-| `max_ttl_s` | unset | Largest TTL the platform grants an instance, if it caps them. A trial's TTL is clamped to it; a value above the truth lets a sandbox expire mid-trial. `reaper.anchor_ttl` must not exceed it |
+| `list_visibility_s` | `30` | Worst-case delay before a created instance appears in listings. GC waits this out, so a value below the truth can collect a live launch. Subject to `list_visibility_s < reaper.gc_window` |
+| `max_ttl_s` | unset | Largest TTL the platform grants an instance, if it caps them. A trial's TTL is clamped to it; a value above the truth lets a sandbox expire mid-trial. `storage_sandbox.ttl_s` must not exceed it |
 | `max_label_value_len` | `63` | Longest label value the platform stores; longer values are truncated to fit |
 | `link_max_members` | `9` | Largest group the platform links; a task with more services is rejected before any create |
 | `implicit_egress` | `[]` | Destinations a sandbox reaches regardless of policy, as `host:port/proto` (for example `10.96.0.10:53/udp,tcp`). An entry outside `cluster_dns` on port 53 forbids offline tasks |
@@ -105,11 +104,7 @@ Platform properties a request cannot discover. Everything else a platform either
 
 | Key | Default | Meaning |
 |---|---|---|
-| `anchor_image` | required for use | Anchor image by remote digest (`repo@sha256:...`), built with `flotilla.anchor_build.build_anchor`. Also the image of each trial's temporary storage sandbox |
-| `anchor_ttl` | `600` | TTL requested for the anchor and for each trial's temporary storage sandbox. Must not exceed `platform.max_ttl_s` when that is declared |
-| `renew_interval` | `30` | Anchor renewal interval |
-| `grace` | `90` | After this long without a successful renewal, the launch pauses new creates and directory operations until a renewal succeeds; running trials continue. The launch is lost only 60s before `anchor_ttl` without renewal. Must be at least `2 * renew_interval` and less than `anchor_ttl - 60` |
-| `gc_window` | `180` | Minimum age before GC may collect another launch. Must exceed `grace + platform.list_visibility_s` |
+| `gc_window` | `180` | Time between GC's two observations: a launch listed without units at both is collected. Must exceed `platform.list_visibility_s` |
 | `trial_ttl` | `1800` | Platform TTL of each service sandbox; renewed while the environment is alive. Sandboxes are not renewed during startup, so each is created with at least the open's startup budget plus `renew_before_s` |
 | `renew_before_s` | `600` | Renew a service sandbox when this much TTL remains (capped at `trial_ttl / 2`) |
 | `renew_margin_s` | `120` | Safety margin for renewal (capped at half of `renew_before_s`) |
@@ -118,7 +113,7 @@ Platform properties a request cannot discover. Everything else a platform either
 
 | Key | Default | Meaning |
 |---|---|---|
-| `startup_timeout_s` | `1800` | Default `OpenOptions.startup_timeout`: from admission until the environment is ready. Queueing and client start are bounded separately |
+| `startup_timeout_s` | `1800` | Default `OpenOptions.startup_timeout`: from admission until the environment is ready. Queueing is bounded separately |
 | `run_timeout_s` | `21600` | Upper bound for `OpenOptions.lifetime` |
 | `exec_default_timeout_s` | `300` | Command timeout when none is given |
 | `cancel_confirm_timeout_s` | `15` | One budget for confirming that a timed-out or cancelled command stopped |
@@ -132,13 +127,12 @@ Set these from measured platform quotas.
 | Key | Default | Meaning |
 |---|---|---|
 | `trial_concurrency` | `512` | Maximum concurrent environments per client |
-| `instance_budget` | `4096` | Maximum sandboxes per client, including startup replacement reservations and the anchor |
+| `instance_budget` | `4096` | Maximum sandboxes per client, including startup replacement reservations |
 | `create_rate` | `5.0` | Sandbox create requests per second |
 | `create_concurrency` | `64` | Concurrent create requests |
 | `reap_concurrency` | `16` | Concurrent deletions |
 | `exec_rate` | `500.0` | Command requests per second |
 | `exec_concurrency` | `64` | Concurrent commands in task environments. A command waits for a slot within its own `timeout` and fails unsent (`CAPACITY`, retryable) when it passes |
-| `anchor_concurrency` | `16` | Concurrent requests to an anchor's command service: checking the storage roots and creating or removing the launch directory. Excess requests queue in the client. Size it with `prepare.management_resources` |
 | `exec_timeout` | `21600` | Maximum timeout accepted for a single command |
 | `admission_timeout` | `3600` | Default `OpenOptions.admission_timeout`: how long an open waits for a `trial_concurrency` / `instance_budget` slot. On expiry it raises `AdmissionTimeout` (a `TimeoutError`) with the current counts; nothing has been created |
 
@@ -158,7 +152,6 @@ Per-stage startup deadlines. The whole startup, from admission to ready, is also
 | `upload` | `300` | Uploading a unit's declared task files into its sandbox |
 | `start_max` | `1800` | Upper bound for starting services and waiting for health gates |
 | `close` | `60` | Default timeout for `fleet.drain()` and `fleet.close()` |
-| `client_start` | `300` | Starting the client's anchor and checking the storage roots, once per client before its first open |
 
 `[process].poll_interval` (default `2`) sets how often background process status is polled.
 
@@ -184,33 +177,14 @@ resources=ResourceDefaults(
 
 Precedence, lowest first: `[resources.default]`, resources declared in the Compose file, `[resources.services.*]`, `[resources.tasks.*]`, and finally `OpenOptions.resources` at runtime.
 
-### `[prepare]`
+### `[storage_sandbox]`
 
-Management profile, resources, network and mounts of the launch anchor every client creates. A trial's temporary storage sandboxes take only its resources: never the profile, network or mounts.
+The image and TTL of the temporary storage sandboxes: ordinary instances, `0.5` CPU and `512Mi` each, that mount a directory of shared storage for the moments a process has to act on it directly. A trial creates one to arrange a volume no unit's root can; `flotilla probe` and `flotilla gc` take one whenever they read or change the work root. Each is deleted as soon as its caller is done with it.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `management_profile` | `"default"` | `"management"` selects the trusted backend-specific management overrides for the runtime anchor only; OpenSandbox requires nonempty `management_extensions` |
-| `management_resources` | unset (`0.5` CPU / `512Mi`) | Optional `{cpu, memory}` allocation for the launch anchor and the storage sandboxes a trial creates |
-| `management_network` | external none | Explicit management-only destinations; no automatic unrestricted egress |
-| `management_mounts` | `[]` | Explicit read-only shared-volume mounts for credential/config files, never baked into images or passed to task sandboxes |
-| `management_env` | `{}` | Nonsecret connection settings; credential contents belong in mounted files |
-
-The launch anchor can be sized and placed separately from the ordinary task runtime:
-
-```python
-prepare=Prepare(management_profile="management", management_resources=Resource(cpu="2", memory="4Gi")),
-opensandbox=OpenSandbox(
-    # Keep the rest of the backend table as it is.
-    management_extensions={"nodeSelector": {"example.com/pool": "metadata"}},
-),
-```
-
-These are operator-owned deployment settings, not Compose fields or task runtime parameters. The internal profile is closed (`default` or `management`); selecting it does not grant task privileged permission, and combining management with `privileged=True` is rejected. Task units, probe, bootstrap and GC requests retain their existing extensions and resource allocations. Management extensions may override global deployment extensions but cannot set Flotilla-managed placement-group or shared-memory keys.
-
-The management image still comes from `reaper.anchor_image`, and the anchor retains its explicit entrypoint. Inspection reads the task's Compose files in-process; it runs no tool and needs no Docker daemon in the anchor.
-
-Probes do not use the management-only extensions, profile or resources, so a passing probe says nothing about them; check a management anchor separately against the exact image digest, extensions and resources when changing them.
+| `image` | required | Storage image by remote digest (`repo@sha256:...`), built with `flotilla.storage_build.build_storage_image`. Required by every command that reaches the platform: opening environments, `flotilla probe` and `flotilla gc` |
+| `ttl_s` | `600` | TTL requested for each storage sandbox: the bound on one whose deletion fails, since it is deleted when its caller is done. Must not exceed `platform.max_ttl_s` when that is declared |
 
 ### `runtime_params` and `[agent_overlay]`
 

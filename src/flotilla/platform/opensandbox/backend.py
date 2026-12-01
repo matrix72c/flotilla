@@ -27,8 +27,6 @@ class OpenSandboxBackend:
 
     def check(self, settings: OpenSandbox, cfg: PlatformConfig) -> list[str]:
         problems = []
-        if cfg.prepare.management_profile == "management" and not settings.management_extensions:
-            problems.append("prepare.management_profile = management requires opensandbox.management_extensions")
         net = settings.network
         external = cfg.network.external
         if net.ingress == "sandbox" and net.link != "sandbox":
@@ -77,7 +75,6 @@ class OpenSandboxBackend:
             group_extension=settings.group_extension,
             volume_ownership=settings.volume_ownership,
             privileged_extensions=settings.privileged_extensions,
-            management_extensions=settings.management_extensions,
             create_timeout_s=cfg.timeouts.create_request,
             max_connections=settings.max_connections,
         )

@@ -151,7 +151,7 @@ class ManualClock:
         Core operations often involve backoff and rate limiting; tests use this instead of manual `advance`. Raises
         `RuntimeError` (deadlock) when `aw` waits on something other than virtual time and no `sleep` can wake it;
         raises `TimeoutError` if it is still unfinished after `limit` virtual seconds. With a resident periodic task
-        (e.g. anchor renewal) there is always a pending `sleep`, so a deadlock only shows up as the latter.
+        (e.g. unit renewal) there is always a pending `sleep`, so a deadlock only shows up as the latter.
         """
         task = asyncio.ensure_future(aw)
         stop_at = self._elapsed + limit
@@ -161,6 +161,8 @@ class ManualClock:
             if deadline is None or deadline > stop_at:
                 if await self._settle(task, rounds=100):
                     continue
+                if deadline is None and self._next_deadline() is not None:
+                    continue  # the worker thread's completion led to a sleep
                 task.cancel()
                 await asyncio.wait({task})
                 if deadline is None:
@@ -467,9 +469,9 @@ class FakePlatform:
             files=dict(self.initial_files),
         )
         # The platform creates the directory a volume mounts when it is missing; the owner is the volume's declared
-        # one when this instance's create declares ownership (never for the management profile), else root.
+        # one when this instance's create declares ownership, else root.
         klass = "privileged" if spec.privileged else "ordinary"
-        declared = spec.profile != "management" and klass in self.declared_ownership
+        declared = klass in self.declared_ownership
         if self.shared_tree is not None:
             self.shared_tree.mount_dirs(spec.volumes, declared)
         if self.on_create is not None:
@@ -714,13 +716,14 @@ class SharedTree:
     """In-memory model of shared storage, seen by every instance through the volumes it was created with.
 
     Storage is one set of keys (relative to the work root; `@<name>/...` on a read-only input root, see
-    `input_key`). An instance reaches a key only through a `SharedVolume` in its own `InstanceSpec`: the anchor
-    mounts the whole work root, and each unit mounts its trial volumes, so several units sharing a volume read and
-    write the same content, and a path under no mount is that instance's own filesystem. `write_file`, `make_dir`
-    and `read_file` on a mounted path go to the tree; a write through a read-only mount fails as the kernel would.
+    `input_key`). An instance reaches a key only through a `SharedVolume` in its own `InstanceSpec`: a storage
+    sandbox mounts a directory of the work root and each unit its trial volumes, so several units sharing a
+    volume read and write the same content, and a path under no mount is that instance's own filesystem.
+    `write_file`, `make_dir` and `read_file` on a mounted path go to the tree; a write through a read-only
+    mount fails as the kernel would.
     Each create mounts its volumes' directories into existence (`mount_dirs`), as the platform does.
 
-    Commands are the busybox applets the runtime actually issues -- the anchor's `mkdir` / `rm` / `ls` (including
+    Commands are the busybox applets the runtime actually issues -- a storage sandbox's `mkdir` / `rm` / `ls` (including
     `ls -d` for existence) / `mv` and `busybox stat` / `busybox tar -xf`, and `chown` / `chmod`, which a unit runs as
     `/.flotilla/bin/busybox <applet>` when it arranges a volume's ownership. A command whose operand is not on shared
     storage goes to the exec handler installed before this tree (by default: unknown commands fail). Once
@@ -728,7 +731,7 @@ class SharedTree:
     `refuse_ownership` names instances whose root cannot change ownership on storage: their `chown` and `chmod`
     exit non-zero, as a privileged unit's does when it is not the storage owner's peer.
 
-    `mount` and `inputs_mount` are where the anchor mounts the work root and the input roots; they only name the
+    `mount` and `inputs_mount` are where a storage sandbox mounts the work root and the input roots; they only name the
     defaults, since every path is resolved through the instance's volumes.
     """
 
@@ -809,7 +812,7 @@ class SharedTree:
             dest, locked = target
             if locked:
                 return read_only
-            # The archive lands on shared storage (the anchor) or in the unit's own scratch directory (a unit
+            # The archive lands on shared storage (a storage sandbox) or in the unit's own scratch directory (a unit
             # uploading into a mounted volume); either way it is what this instance reads at that path.
             data = self._platform.file(iid, archive_path)
             if data is None or dest not in self.dirs:
@@ -840,7 +843,7 @@ class SharedTree:
                 return missing
             if dest in self.dirs or dest in self.files:
                 # Real BusyBox 1.36 `-n`: when the target exists it **exits 0 and moves nothing** (verified), rather
-                # than failing. `Anchor.rename` detects this via "source still present after the move", so it must be
+                # than failing. The caller detects this via "source still present after the move", so it must be
                 # simulated faithfully here, otherwise that check is never reached.
                 if _has_short_flag(argv, "n"):
                     return ExecResult(exit_code=0, stdout=b"", stderr=b"")

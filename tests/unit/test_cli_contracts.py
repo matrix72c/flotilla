@@ -1,15 +1,17 @@
 """CPU command contracts and stage-aware deployment validation."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from flotilla.anchor_build import AnchorBuildOptions, AnchorBuildResult
 from flotilla.capabilities import ISOLATION_PROPERTIES, UNMEASURED, IsolationEvidence
 from flotilla.cli import _build_parser, main
 from flotilla.config import ConfigError, PlatformConfig
 from flotilla.deployment import load_env_file
+from flotilla.storage_build import StorageBuildOptions, StorageBuildResult
 from flotilla.testing.config import config
 from flotilla.testing.reports import evidence, no, ok
 
@@ -52,17 +54,17 @@ def test_legacy_prepare_is_not_silently_warmup() -> None:
         _build_parser().parse_args(["prepare", "task-key", "--config", "d.toml"])
 
 
-def test_building_an_anchor_does_not_publish_unless_asked() -> None:
+def test_building_the_storage_image_does_not_publish_unless_asked() -> None:
     """A local build is not a deployable pin: only a remote digest is, and `push` is opt-in."""
-    options = AnchorBuildOptions(image="reg/anchor:v1")
+    options = StorageBuildOptions(image="reg/storage:v1")
     assert not options.push
-    local = AnchorBuildResult(image="reg/anchor:v1", image_id="sha256:test", remote_digest=None, published_image=None)
-    assert local.anchor_pin is None
+    local = StorageBuildResult(image="reg/storage:v1", image_id="sha256:test", remote_digest=None, published_image=None)
+    assert local.pin is None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("broken", ["remove", "close", "platform"])
-async def test_probe_anchor_cleanup_failure_is_persisted_not_admitted(
+@pytest.mark.parametrize("broken", ["remove", "platform"])
+async def test_probe_storage_cleanup_failure_is_persisted_not_admitted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
 ) -> None:
     import importlib
@@ -71,34 +73,27 @@ async def test_probe_anchor_cleanup_failure_is_persisted_not_admitted(
     cfg = config(probe={"image": "reg/probe@sha256:" + "a" * 64}).model_copy(update={"base_dir": tmp_path})
     measured_evidence = evidence()
 
-    class FakeAnchor:
-        launch_id = "probe-test"
-
-        def __init__(self, *args: object) -> None:
-            self.root = self
-
-        async def start(self) -> None:
-            pass
-
+    class FakeRoot:
         async def mkdir(self, *args: object, **kwargs: object) -> None:
-            pass
+            if broken == "mkdir":
+                raise RuntimeError("private details must not enter evidence")
 
         async def remove(self, *args: object, **kwargs: object) -> None:
             if broken == "remove":
                 raise RuntimeError("private details must not enter evidence")
 
-        async def close(self) -> None:
-            if broken == "close":
-                raise RuntimeError("private details must not enter evidence")
+    @asynccontextmanager
+    async def fake_work_root(*args: object, **kwargs: object) -> AsyncIterator[FakeRoot]:
+        yield FakeRoot()
 
     async def close_platform() -> None:
         if broken == "platform":
             raise RuntimeError("private details must not enter evidence")
 
-    async def measured(*args: object) -> IsolationEvidence:
+    async def measured(*args: object, **kwargs: object) -> IsolationEvidence:
         return measured_evidence
 
-    monkeypatch.setattr(module, "Anchor", FakeAnchor)
+    monkeypatch.setattr(module, "work_root", fake_work_root)
     monkeypatch.setattr(module, "probe", measured)
     monkeypatch.setattr(PlatformConfig, "build_platform", lambda *a, **k: SimpleNamespace(aclose=close_platform))
     with pytest.raises(ConfigError) as failure:

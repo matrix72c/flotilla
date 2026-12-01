@@ -39,7 +39,6 @@ class OpenSandbox(BackendSettings):
 
     extensions: dict[str, Any] = Field(default_factory=dict)
     privileged_extensions: dict[str, Any] = Field(default_factory=dict)
-    management_extensions: dict[str, Any] = Field(default_factory=dict)
     network: OpenSandboxNetwork = OpenSandboxNetwork()
     filesystem_protocol: FilesystemProtocol = "upstream"
     create_fields: dict[str, Any] = Field(default_factory=dict)

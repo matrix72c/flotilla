@@ -4,8 +4,8 @@ Flotilla owns the execution protocol. A task is a directory the run names; runni
 computation over that directory plus each image's config, so there is no build step, no
 intermediate artifact and nothing Flotilla writes and reads back. Harbor supplies the task
 format and is a required dependency; using Harbor as an evaluation consumer is optional.
-Installation is in the [README](../README.md#get-started); building the Anchor and binding
-storage are in the [deployment guide](Deployment.md).
+Installation is in the [README](../README.md#get-started); building the storage
+image and binding storage are in the [deployment guide](Deployment.md).
 
 ## A task directory
 
@@ -76,10 +76,9 @@ every identity when the writers' identities differ or one of them runs on the pr
 When the platform declared the mount point's ownership for every writer
 (`[opensandbox].volume_ownership`) and the writers share one identity on the ordinary runtime,
 prepare runs no command at all. Content is copied in through a sandbox that mounts the volume: a
-unit's own root, or a temporary storage sandbox of the management image when no unit's root can do it
-or no unit mounts the volume writable. The directory goes with the launch directory when the client
-closes, after every sandbox of the launch is confirmed deleted; what a crashed client leaves is
-`flotilla gc`'s.
+unit's own root, or a temporary storage sandbox of the storage image when no unit's root can do it
+or no unit mounts the volume writable. The directory stays under the launch directory after the client
+closes; `flotilla gc` removes the launch directory, from a client that closed or one that crashed alike.
 
 ## Running one
 

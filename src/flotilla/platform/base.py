@@ -70,9 +70,6 @@ from flotilla.models.platform import (
     InstanceHandle as InstanceHandle,
 )
 from flotilla.models.platform import (
-    InstanceProfile as InstanceProfile,
-)
-from flotilla.models.platform import (
     InstanceSpec as InstanceSpec,
 )
 from flotilla.models.platform import (

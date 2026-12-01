@@ -1,9 +1,9 @@
 """The three things a deployment needs from outside the process that runs it.
 
 `inspect` checks a dataset before anything is created, `probe` measures isolation, and `gc` cleans
-up after a launch that died. Everything else a deployment needs -- building an Anchor -- is a function
-someone calls from their own code (`flotilla.anchor_build`), because the caller already holds the
-platform config there and does not need a command to load it again.
+up after a launch that died. Everything else a deployment needs -- building the storage sandbox
+image -- is a function someone calls from their own code (`flotilla.storage_build`), because the
+caller already holds the platform config there and does not need a command to load it again.
 """
 
 from __future__ import annotations
@@ -12,16 +12,16 @@ import argparse
 import asyncio
 import json
 import sys
-import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
 from flotilla.capabilities import ISOLATION_PROPERTIES, PRIVILEGED_PROPERTIES, UNMEASURED
 from flotilla.config import ConfigError, PlatformConfig
-from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter
 from flotilla.core.gc import Gc, GcReport
+from flotilla.core.storage_sandbox import work_root
 from flotilla.core.volumes import LAUNCHES
 from flotilla.platform.base import FlotillaError
 from flotilla.platform.clock import SystemClock
@@ -49,7 +49,7 @@ def _build_parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--json", action="store_true", help="print the JSON report instead of one line per failing task"
     )
-    g = sub.add_parser("gc", help="clean up leftover launches via a temporary anchor")
+    g = sub.add_parser("gc", help="clean up leftover launches via a temporary storage sandbox")
     g.add_argument("--config", required=True, type=Path, help=CONFIG_HELP)
     g.add_argument(
         "--launch", help="collect only this launch, skipping the two-observation wait (operator confirms it has exited)"
@@ -129,34 +129,47 @@ def _inspect(args: argparse.Namespace) -> int:
 async def _gc(args: argparse.Namespace) -> int:
     """Clean up leftover launches.
 
-    A one-shot process has no resident anchor, so like `publish` it starts a temporary one for directory
-    operations. It does **not** create `launches/<own id>`, so it never becomes a gc candidate. `--launch`
-    skips the two-observation wait (the operator confirms the launch has exited); `Gc.collect` refuses if the
-    target anchor still exists.
+    A one-shot process keeps no storage sandbox: each observation starts a temporary one for the directory
+    listing and removal, and falls back to deleting sandboxes by label when none can start. The temporary sandbox
+    carries no launch label, so gc never takes it for a launch's unit. `--launch` skips the two-observation wait
+    (the operator confirms the launch has exited); `Gc.collect` refuses while a unit of the launch is still listed.
     """
     cfg = PlatformConfig.from_toml(args.config)
     clock = SystemClock()
     platform = cfg.build_platform(clock=clock, caps=cfg.platform_capabilities())
-    temporary = Anchor(platform, clock, f"gc-{uuid.uuid4().hex[:12]}", cfg.anchor_settings())
-    anchor: Anchor | None = temporary
+    storage = cfg.storage_sandbox_settings()
+    gc = Gc(platform, clock, None, Deleter(platform, clock), window_s=cfg.reaper.gc_window)
     try:
-        try:
-            await temporary.start()
-            # `Gc.run_once` first lists `launches/`; if it is missing, `ls` exits non-zero and the round is abandoned.
-            await temporary.root.mkdir(LAUNCHES, stage="prepare")
-        except FlotillaError as exc:
-            # Without an anchor nothing on shared storage can be touched, but sandboxes can still be deleted by label.
-            print(f"anchor unavailable, collecting sandboxes only (directories are left): {exc}", file=sys.stderr)
-            await temporary.close()
-            anchor = None
-        gc = Gc(platform, clock, anchor, Deleter(platform, clock), window_s=cfg.reaper.gc_window)
+
+        async def through_storage[T](action: Callable[[Gc], Awaitable[T]], *, list_directories: bool) -> tuple[T, bool]:
+            """Run `action` while a storage sandbox of this process mounts the work root. Returns its result and
+            whether there was one; without one gc runs platform-only."""
+            async with AsyncExitStack() as stack:
+                root = None
+                try:
+                    root = await stack.enter_async_context(work_root(platform, clock, storage))
+                    if list_directories:
+                        # `Gc.run_once` first lists `launches/`; if it is missing, `ls` exits non-zero and the
+                        # round is abandoned.
+                        await root.mkdir(LAUNCHES, stage="prepare")
+                except FlotillaError as exc:
+                    # Without a storage sandbox nothing on shared storage can be touched, but sandboxes can still
+                    # be deleted by label.
+                    print(
+                        f"storage sandbox unavailable, collecting sandboxes only (directories are left): {exc}",
+                        file=sys.stderr,
+                    )
+                    root = None
+                gc.root = root
+                return await action(gc), root is not None
+
         if args.launch:
             try:
-                done = await gc.collect(args.launch)
+                done, with_storage = await through_storage(lambda g: g.collect(args.launch), list_directories=False)
             except FlotillaError as exc:
                 print(f"refusing to collect {args.launch}: {exc}", file=sys.stderr)
                 return 1
-            if anchor is None:
+            if not with_storage:
                 state = "sandboxes removed" if done else "sandboxes not fully removed"
                 print(f"{args.launch}: {state}; directory left")
                 return 1
@@ -164,18 +177,16 @@ async def _gc(args: argparse.Namespace) -> int:
             return 0 if done else 1
         window = cfg.reaper.gc_window
         print(f"first observation (candidates are removed only after a second observation {window:.0f}s later)")
-        first = await gc.run_once()
+        first, _ = await through_storage(lambda g: g.run_once(), list_directories=True)
         _print_gc(first)
         await clock.sleep(window)
         print("second observation")
-        second = await gc.run_once()
+        second, with_storage = await through_storage(lambda g: g.run_once(), list_directories=True)
         _print_gc(second)
-        if anchor is None:
+        if not with_storage:
             return 1  # directories were not collected
         return 1 if second.pending else 0
     finally:
-        if anchor is not None:
-            await anchor.close()
         await platform.aclose()
 
 

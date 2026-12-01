@@ -18,7 +18,6 @@ from flotilla.config import PlatformConfig
 from flotilla.deployment import Deployment, RuntimeLayers, memory_gib
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import Resources
-from flotilla.runtime.client import client_reservation
 from flotilla.testing.config import toml_file
 from flotilla.testing.planning import FakeConfigs
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
@@ -66,7 +65,7 @@ def write_deployment(base: Path, *, runtime: bool = False) -> Path:
             "network": {"link": "sandbox"},
         },
         "storage": {"host_path": "/srv/shared"},
-        "reaper": {"anchor_image": "fixture/anchor:1"},
+        "storage_sandbox": {"image": "fixture/storage:1"},
     }
     if runtime:
         spec["inputs"] = {"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}}
@@ -118,8 +117,6 @@ def test_budgets_and_limits(published: tuple[Path, Path]) -> None:
     assert deployment.run_timeout() == config.runtime.run_timeout_s
     assert deployment.trial_concurrency == config.limits.trial_concurrency
     assert deployment.instance_budget == config.limits.instance_budget
-    anchor = client_reservation(config).resources["anchor"]
-    assert float(anchor["cpu"]) > 0 and memory_gib(anchor["memory"]) > 0
 
 
 @pytest.mark.parametrize("startup_timeout_s", [100.0, 100_000.0])
@@ -198,30 +195,25 @@ def test_runtime_layers_and_mounts(published: tuple[Path, Path]) -> None:
 
 
 @pytest.mark.asyncio
-async def test_management_anchor_claims_no_task_capabilities_and_leaves_no_launch(
+async def test_a_client_start_touches_no_storage_and_closes_with_an_empty_report(
     published: tuple[Path, Path],
     platform: FakePlatform,
     clock: ManualClock,
     tree: SharedTree,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Share publication reaches shared storage through this, and must not look like a launch to gc."""
+    """A client keeps no sandbox of its own: starting reaches the platform for nothing, and closing removes
+    nothing from shared storage: the launch directory is `flotilla gc`'s to collect."""
     monkeypatch.setattr("flotilla.platform.clock.SystemClock", lambda: clock)
     monkeypatch.setattr(PlatformConfig, "build_platform", lambda *_, **caps: platform)
     monkeypatch.setattr(platform, "aclose", AsyncMock(), raising=False)
-    deployment = Deployment.from_toml(published[0])
-    caps = deployment.config.management_capabilities()
-    assert not (caps.link or caps.shared_volume or caps.privileged_runtime)
-
-    async def use() -> str:
-        async with deployment.management_anchor() as anchor:
-            assert anchor.iid is not None
-            return anchor.launch_id
-
-    launch = await clock.run(use())
-    assert launch.startswith("mgmt-")
-    assert platform.instances() == []  # the anchor is deleted on exit
-    assert not any(key.startswith("launches") for key in tree.dirs | tree.files)
+    async with Deployment.from_toml(published[0]) as deployment:
+        fleet = deployment.client()
+        await clock.run(fleet.start())
+        assert not platform.calls["create"] and not platform.calls["list"]
+        report = await clock.run(fleet.close())
+    assert report.clean and report.cleaned == 0 and not report.remaining
+    assert not platform.calls["delete"] and not any(key.startswith("launches") for key in tree.dirs | tree.files)
 
 
 def test_runtime_layers_require_a_section(tmp_path: Path) -> None:

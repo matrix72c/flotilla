@@ -5,13 +5,15 @@ from __future__ import annotations
 import pytest
 
 from flotilla.capabilities import Evidence, ProbeSettings
-from flotilla.core.anchor import Anchor, AnchorSettings
+from flotilla.core import labels
+from flotilla.core.storage_sandbox import StorageSandboxSettings
 from flotilla.platform.base import ErrorCategory, ExecResult, FlotillaError, ProcessSpec
 from flotilla.probe import _Run
 from flotilla.probe.checks import _mountinfo, attempt, storage
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 SETTINGS = ProbeSettings(image="probe@sha256:" + "a" * 64, endpoint="http://os.test")
+STORAGE = StorageSandboxSettings(image="storage@sha256:abc")
 
 
 @pytest.mark.asyncio
@@ -36,17 +38,15 @@ async def test_each_storage_restriction_stands_or_falls_on_its_own(
     """One restriction failing must not take the others' evidence with it."""
     from flotilla.probe import checks
 
-    SharedTree(platform)
-    anchor = Anchor(platform, clock, "storage-test", AnchorSettings(image="anchor"))
-    await clock.run(anchor.start())
-    run = _Run(platform, clock, anchor, SETTINGS, "p1")
+    tree = SharedTree(platform)
+    run = _Run(platform, clock, SETTINGS, "storage-test", STORAGE, "p1")
     original_exec = platform.exec_handler
     base = "launches/storage-test/p1/shared-ordinary/visible"
     seen: list[str] = []
 
     def execute(iid: str, proc: ProcessSpec) -> ExecResult:
-        if iid == anchor.iid:
-            return original_exec(iid, proc)
+        if platform.spec_of(iid).labels.get(labels.ROLE) == labels.ROLE_STORAGE:
+            return original_exec(iid, proc)  # the storage sandbox's own mkdir
         script = proc.argv[-1]
         if script == "cat /proc/self/mountinfo":
             seen.append("mountinfo")
@@ -74,9 +74,11 @@ async def test_each_storage_restriction_stands_or_falls_on_its_own(
         assert results["subdir_isolation"].held is (broken != "mount-root")
         assert "secret output" not in str(results)
         assert seen == ["no_auto_mount", "read-only", "mountinfo"]
+        # The check's directory was made through a storage sandbox, gone again before the check returned.
+        assert base in tree.dirs
+        assert not [i for i in platform.iids() if platform.spec_of(i).labels.get(labels.ROLE) == labels.ROLE_STORAGE]
     finally:
         assert await clock.run(run.cleanup()) == []
-        await anchor.close()
     assert not platform.iids()
 
 
@@ -86,10 +88,26 @@ async def test_mountinfo_rejects_failed_command(
     platform: FakePlatform, clock: ManualClock, exit_code: int, timed_out: bool
 ) -> None:
     """A partial mount table must not be read as "nothing extra was mounted"."""
-    anchor = Anchor(platform, clock, "test", AnchorSettings(image="anchor"))
-    run = _Run(platform, clock, anchor, SETTINGS, "p1")
+    run = _Run(platform, clock, SETTINGS, "test", STORAGE, "p1")
     platform.set_exec_handler(lambda *_: ExecResult(exit_code, b"partial", b"", timed_out=timed_out))
     unit = await clock.run(run._create(run._spec("mounted")))
     with pytest.raises(ValueError, match="mount table inspection"):
         await _mountinfo(run, unit)
     await clock.run(run._delete(unit.iid))
+
+
+@pytest.mark.asyncio
+async def test_storage_checks_without_a_storage_sandbox_are_not_evidence(
+    platform: FakePlatform, clock: ManualClock
+) -> None:
+    """No storage sandbox, no directory to mount: the checks come back not held, never passed."""
+    from flotilla.probe.checks import storage
+
+    SharedTree(platform)
+    platform.inject_fault(
+        "create", FlotillaError("HTTP 500", stage="create", category=ErrorCategory.TRANSIENT, retryable=True)
+    )
+    run = _Run(platform, clock, SETTINGS, "test", STORAGE, "p1")
+    results = await attempt(lambda: storage(run))
+    assert isinstance(results, Evidence) and not results.held
+    assert not platform.iids()

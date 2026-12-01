@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from flotilla.core import process
-from flotilla.core.anchor import Anchor
 from flotilla.core.waiting import Backoff, Expired, describe, run_all, within
 from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import (
@@ -66,7 +65,6 @@ class Monitor:
         self,
         platform: Platform,
         clock: Clock,
-        anchor: Anchor,
         plan: TrialPlan,
         handles: Mapping[str, InstanceHandle],
         pids: Mapping[str, str],
@@ -74,7 +72,6 @@ class Monitor:
     ) -> None:
         self._platform = platform
         self._clock = clock
-        self._anchor = anchor
         self._plan = plan
         self._handles = dict(handles)
         self._pids = dict(pids)
@@ -104,7 +101,6 @@ class Monitor:
         if self._tasks:
             raise RuntimeError("monitor can only be started once")
         self._tasks.append(asyncio.create_task(self._renew_loop()))
-        self._tasks.append(asyncio.create_task(self._watch_launch()))
 
     async def stop(self) -> None:
         for task in self._tasks:
@@ -206,8 +202,6 @@ class Monitor:
                 await self._clock.sleep(backoff.next())
 
     async def _check(self, evidence: set[str]) -> FlotillaError | None:
-        if self._anchor.deactivated.is_set():
-            return self.mark_lost(f"launch {self._anchor.launch_id} was deactivated")
         units = sorted(self._handles)
         readings = dict(zip(units, await run_all(self._probe_one(u, evidence) for u in units), strict=True))
         if self._lost is not None:
@@ -365,10 +359,6 @@ class Monitor:
                     return None
                 log.warning("unit %s renewal failed, retrying: %s", unit, exc)
             await self._clock.sleep(min(backoff.next(), max(0.0, left - self._renew_margin)))
-
-    async def _watch_launch(self) -> None:
-        await self._anchor.deactivated.wait()
-        self.mark_lost(f"launch {self._anchor.launch_id} was deactivated")
 
 
 def _left(expires_at: datetime, now: datetime) -> float:

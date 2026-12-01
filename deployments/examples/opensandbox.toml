@@ -46,9 +46,13 @@ external = []
 [security]
 accept_insecure = []
 
+[storage_sandbox]
+# Required by every command that reaches the platform. Replace with the remote manifest digest returned as
+# `pin` by flotilla.storage_build.build_storage_image(StorageBuildOptions(..., push=True)).
+image = "registry.example.com/team/flotilla-storage@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ttl_s = 600
+
 [reaper]
-# Replace with the anchor pin returned by flotilla.anchor_build.build_anchor(..., push=True).
-anchor_image = "registry.example.com/flotilla@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 trial_ttl = 1800
 renew_before_s = 600
 renew_margin_s = 120
@@ -66,7 +70,7 @@ exec_rate = 500
 # Set these from measured CPU/memory and sandbox quotas. A three-service run uses 3 live
 # instances and reserves 6 slots for possible startup replacement.
 trial_concurrency = 32
-instance_budget = 193  # 32 * 6 + one anchor, per process
+instance_budget = 192  # 32 * 6, per process
 
 [timeouts]
 close = 60

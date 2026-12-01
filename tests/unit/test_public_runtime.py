@@ -96,7 +96,7 @@ async def test_queue_deadline_and_instance_budget(deployment: tuple[PlatformConf
     cfg = cfg.model_copy(update={"limits": cfg.limits.model_copy(update={"instance_budget": 3})})
     async with Flotilla(config=cfg) as fleet:
         first = await open_fixture(fleet, RunRequest(task(), "first"))
-        with pytest.raises(AdmissionTimeout, match=r"active=1/\d+, reserved=3\+2/3"):
+        with pytest.raises(AdmissionTimeout, match=r"active=1/\d+, reserved=2\+2/3"):
             await open_fixture(fleet, RunRequest(task(), "queued", timeout=0.05))
         await first.release()
         async with environment(fleet, RunRequest(task(), "after-cleanup", timeout=2)):
@@ -167,39 +167,19 @@ async def test_cancel_during_ready_delivery_does_not_orphan(
 
 
 @pytest.mark.asyncio
-async def test_close_during_anchor_creation_reconciles_unknown_instance(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-) -> None:
-    cfg, platform, _ = deployment
-    platform.set_latency("create", 0.2, phase="after")
-    fleet = Flotilla(config=cfg)
-    opening = asyncio.create_task(fleet.start())
-    await asyncio.sleep(0.04)
-    report = await fleet.close(2)
-    await asyncio.gather(opening, return_exceptions=True)
-    assert report.clean
-    assert not await platform.list({labels.LAUNCH: report.launch_id})
-
-
-@pytest.mark.asyncio
-async def test_failed_startup_check_reclaims_anchor(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-) -> None:
-    cfg, platform, tree = deployment
-    tree.dirs.discard("")  # the shared storage root is missing
-    fleet = Flotilla(config=cfg)
-    with pytest.raises(FlotillaError):
-        await fleet.start()
-    assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
-    assert not await platform.list({labels.LAUNCH: fleet.cleanup_report.launch_id})
-
-
-@pytest.mark.asyncio
 async def test_cancelling_one_start_waiter_does_not_cancel_shared_start(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg, platform, _ = deployment
-    platform.set_latency("create", 0.1, phase="after")
+    from flotilla.runtime.manager import Manager
+
+    cfg, _, _ = deployment
+    original = Manager.start
+
+    async def slow(self: Manager) -> None:
+        await asyncio.sleep(0.1)
+        await original(self)
+
+    monkeypatch.setattr(Manager, "start", slow)
     fleet = Flotilla(config=cfg)
     first = asyncio.create_task(fleet.start())
     second = asyncio.create_task(fleet.start())

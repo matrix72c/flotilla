@@ -36,7 +36,7 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Platfor
     def execute(iid: str, proc: ProcessSpec) -> ExecResult:
         return ExecResult(0, json.dumps({"argv": proc.argv, "env": dict(proc.env)}).encode(), b"")
 
-    # Commands on shared storage -- the anchor's, and a unit's on a mounted volume -- act on the tree;
+    # Commands on shared storage -- a storage sandbox's, and a unit's on a mounted volume -- act on the tree;
     # anything else a unit runs answers with its own argv and environment.
     platform.set_exec_handler(execute)
     tree = SharedTree(platform)

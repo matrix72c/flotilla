@@ -2,51 +2,51 @@
 
 This page is for whoever operates the sandbox platform: what a deployment must provide, how to build the images and measure isolation, and how each optional feature is enabled and verified. Field details are in [Configuration](Configuration.md).
 
-A deployment provides a sandbox endpoint, an image registry, shared storage and the native Anchor image. Users receive the platform's TOML file and its credentials through a separate channel. Isolation is measured by running `flotilla probe` against the deployment, which writes nothing.
+A deployment provides a sandbox endpoint, an image registry, shared storage and the storage image. Users receive the platform's TOML file and its credentials through a separate channel. Isolation is measured by running `flotilla probe` against the deployment, which writes nothing.
 
 ## What the deployment has to provide
 
-Flotilla resolves a task where it runs it: it reads the published task directory and each image's config from the registry, over HTTP and by digest. A client needs registry **read** access and nothing else — no builder, no Compose executable, no Docker. The Anchor is a scratch image with one pinned BusyBox: no Python, Docker/BuildKit or registry-push credentials. Never expose a host Docker socket or unauthenticated build endpoint to task/verifier sandboxes.
+Flotilla resolves a task where it runs it: it reads the published task directory and each image's config from the registry, over HTTP and by digest. A client needs registry **read** access and nothing else — no builder, no Compose executable, no Docker. The storage image is a scratch image with one pinned BusyBox: no Python, Docker/BuildKit or registry-push credentials. Never expose a host Docker socket or unauthenticated build endpoint to task/verifier sandboxes.
 
 Required on every deployment:
 
 - **Lifecycle API.** Server root with `/v1`; create, get, list by label, delete, and TTL renewal for single-container instances. Create must accept the common top-level `networkPolicy` field and the managed create fields (image digest, entrypoint, metadata, timeout, resource limits, volumes, env). A lost create response is reconciled by labels, so `list(labels)` must find an instance by them.
 - **Exec daemon.** One exec daemon per sandbox, reachable through the platform's sandbox proxy route (declare an explicit port in `opensandbox.create_fields` when required). It runs as root to initialize the sandbox and apply each command's numeric identity, and must be release 1.1.1 or later (argv requests and identity file routes). See [OpenSandbox backend](backends/opensandbox.md).
-- **Shared storage.** One shared root visible consistently to every sandbox worker and the Anchor: a host path backed by the same storage on each worker, or an existing RWX PVC with a subpath root. Instances receive only their declared mounts; undeclared volumes must not be auto-mounted. The platform creates a declared mount's directory with the first instance that mounts it; Flotilla never creates a volume's directory any other way.
+- **Shared storage.** One shared root visible consistently to every sandbox worker: a host path backed by the same storage on each worker, or an existing RWX PVC with a subpath root. Instances receive only their declared mounts; undeclared volumes must not be auto-mounted. The platform creates a declared mount's directory with the first instance that mounts it; Flotilla never creates a volume's directory any other way.
 - **Image registry.** Reachable from the sandbox workers, with digest-pinned pulls and linux/amd64 selection. Flotilla reads registries and never writes to them, so client credentials need pull access only.
-- **BusyBox and anchor.** The pinned static BusyBox ships inside the Flotilla package; Flotilla writes it into each sandbox at `/.flotilla/bin/busybox` through the exec daemon's file routes once the sandbox runs, so it needs nothing on shared storage. Sandboxes start with the placeholder entrypoint `tail -f /dev/null`, so every service image must provide `tail`. The digest-pinned anchor image ships its own BusyBox for the launch directory, numeric metadata, and cleanup audits; it is also the image of the storage sandbox a trial creates on demand.
-- **Quotas and labels.** Bounded-length sandbox labels for ownership and reconciliation; instance/TTL quotas at least matching the client's `[limits]` and `[reaper]` budgets, including the anchor instance, startup replacement capacity and the storage sandbox a trial may create.
+- **BusyBox and the storage image.** The pinned static BusyBox ships inside the Flotilla package; Flotilla writes it into each sandbox at `/.flotilla/bin/busybox` through the exec daemon's file routes once the sandbox runs, so it needs nothing on shared storage. Sandboxes start with the placeholder entrypoint `tail -f /dev/null`, so every service image must provide `tail`. The digest-pinned storage image ships its own BusyBox: it is the image of the storage sandboxes, the temporary instances that act on shared storage directly (arranging a trial volume, collecting launch directories, the probe's storage checks).
+- **Quotas and labels.** Bounded-length sandbox labels for ownership and reconciliation; instance/TTL quotas at least matching the client's `[limits]` and `[reaper]` budgets, including startup replacement capacity and the storage sandboxes trials create.
 
-## 1. Build the Anchor image
+## 1. Build the storage image
 
 Run the builder from this repository's fixed commit or a controlled wheel in a Python 3.12 Linux x86_64 environment. Do not use the unrelated public PyPI `flotilla` package. The image is a scratch filesystem with one hash-verified static BusyBox plus its license and identity files; it contains no Python, package index access, or source checkout.
 
 ```python
 from pathlib import Path
 
-from flotilla.anchor_build import AnchorBuildOptions, build_anchor
+from flotilla.storage_build import StorageBuildOptions, build_storage_image
 
-result = build_anchor(
-    AnchorBuildOptions(
-        image="registry.example.org/team/anchor:VERSION",
+result = build_storage_image(
+    StorageBuildOptions(
+        image="registry.example.org/team/flotilla-storage:VERSION",
         push=True,
         authfile=Path("/private/registry-auth.json"),
     )
 )
-print(result.anchor_pin)   # None unless push succeeded
+print(result.pin)   # None unless push succeeded
 ```
 
-BusyBox is downloaded from a fixed source and verified against pinned hashes, and a fresh container exercises the applets without network or source mounts. Publishing uses configurable Docker/Skopeo commands and manifest format (`v2s2` by default for the current internal registry); no `latest` tag is changed. `anchor_pin` is the **remote manifest digest** to put in `reaper.anchor_image`, and is `None` when nothing was published — a local Docker image ID is not something the platform can pull.
+BusyBox is downloaded from a fixed source and verified against pinned hashes, and a fresh container exercises the applets without network or source mounts. Publishing uses configurable Docker/Skopeo commands and manifest format (`v2s2` by default for the current internal registry); no `latest` tag is changed. `pin` is the **remote manifest digest** to put in `storage_sandbox.image`, and is `None` when nothing was published — a local Docker image ID is not something the platform can pull.
 
 ## 2. Provision storage
 
 Copy the [platform template](../deployments/examples/opensandbox.toml) into your project, replacing endpoint, image, network and storage values; keep credentials outside Git. The variable named by `opensandbox.credential_env` supplies runtime API credentials.
 
-Use one shared root visible consistently to all workers and the Anchor.
+Use one shared root visible consistently to all workers.
 
 ## 3. Declare `[platform]` and measure isolation
 
-Most platform behavior is discovered by request: a platform that cannot host a device, a TTL or a tmpfs refuses the create, and that refusal is a better answer than a stored report. Two kinds of fact cannot work that way, because getting one wrong refuses nothing and misbehaves later, so they are declared in `[platform]`: how long a listing may lag (`list_visibility_s`), any TTL cap (`max_ttl_s`), the label and link limits, and the implicit egress with the resolver IPs behind it. `reaper.grace + platform.list_visibility_s < reaper.gc_window` and `reaper.anchor_ttl <= platform.max_ttl_s` are checked when the config loads.
+Most platform behavior is discovered by request: a platform that cannot host a device, a TTL or a tmpfs refuses the create, and that refusal is a better answer than a stored report. Two kinds of fact cannot work that way, because getting one wrong refuses nothing and misbehaves later, so they are declared in `[platform]`: how long a listing may lag (`list_visibility_s`), any TTL cap (`max_ttl_s`), the label and link limits, and the implicit egress with the resolver IPs behind it. `platform.list_visibility_s < reaper.gc_window` and `storage_sandbox.ttl_s <= platform.max_ttl_s` are checked when the config loads.
 
 Isolation is the exception — a deployment that ignores an egress policy, mounts storage a sandbox never asked for, or serves the exec channel without checking the token returns success anyway — so `flotilla probe` measures isolation, and only isolation. Configure an ordinary probe image with the required shell, Python and socket tools, pinned by digest, plus the controlled TCP/UDP targets and DNS inputs (see [Isolation measurement](#isolation-measurement)). A privileged image is optional and explicitly configured, never inferred from a runtime name.
 
@@ -75,7 +75,7 @@ Read-only enforcement for other consumers is the platform's sharing permission; 
 flotilla inspect --config myproject/platform.toml /srv/datasets/example
 ```
 
-Each task is planned exactly as `open` would plan it, so a task that passes here is one that opens there. A nonzero exit means at least one task would not open. Making that a submit gate is the submitter's policy — Flotilla provides the check and the exit code. Configure instance budgets, concurrency, creation/exec rates and timeouts from measured quotas; admission includes replacement capacity and Anchor overhead.
+Each task is planned exactly as `open` would plan it, so a task that passes here is one that opens there. A nonzero exit means at least one task would not open. Making that a submit gate is the submitter's policy — Flotilla provides the check and the exit code. Configure instance budgets, concurrency, creation/exec rates and timeouts from measured quotas; admission includes replacement capacity.
 
 ## Feature enablement
 
@@ -127,12 +127,12 @@ For HTTPS and NTP, probe resolves the hostname once under the allowed policy, pi
 
 ## Acceptance and maintenance
 
-Use real native tasks covering multi-service networking, separate verifier roles, non-root applications, seeded private state, real tmpfs/readonly rootfs, hidden tests, artifact handoff and failure cleanup. They must pass foreground/background execution, timeout and repeated cancellation, binary transfer, service networking, and cleanup, verified with an independent observer that confirms instances and owned directories disappear. Agent evaluation and GPU training are separate checks, not consequences of an image or probe success.
+Use real native tasks covering multi-service networking, separate verifier roles, non-root applications, seeded private state, real tmpfs/readonly rootfs, hidden tests, artifact handoff and failure cleanup. They must pass foreground/background execution, timeout and repeated cancellation, binary transfer, service networking, and cleanup, verified with an independent observer that confirms the instances disappear; launch directories stay on shared storage until `flotilla gc` collects them. Agent evaluation and GPU training are separate checks, not consequences of an image or probe success.
 
-`release()` and `close()` wait for confirmation; inspect `CleanupError.report`, since TTL is only a fallback. Independently confirm acceptance runs leave no owned instances or launch directories.
+`release()` and `close()` wait for confirmation; inspect `CleanupError.report`, since TTL is only a fallback. Independently confirm acceptance runs leave no owned instances, and that `flotilla gc` then collects their launch directories.
 
 ```sh
 flotilla gc --config myproject/platform.toml
 ```
 
-GC is explicit, not a background schedule. Use `gc --launch ID` only after confirming that owner has exited. Native releases and historical runs are not automatically migrated or deleted; old jobs retain their original code, images and evidence. See [RELEASING.md](../RELEASING.md) for the release gates.
+GC is explicit, not a background schedule: it observes twice, `reaper.gc_window` apart, and collects a launch only when neither observation lists a unit of it. Use `gc --launch ID` only after confirming that owner has exited; it skips the wait and refuses while a unit of the launch is still listed. Native releases and historical runs are not automatically migrated or deleted; old jobs retain their original code, images and evidence. See [RELEASING.md](../RELEASING.md) for the release gates.

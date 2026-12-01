@@ -1,4 +1,4 @@
-"""Public client. Construction is local; start owns all remote resources."""
+"""Public client. Construction is local; start admits environments and owns their cleanup."""
 
 from __future__ import annotations
 
@@ -85,12 +85,6 @@ def reservation(plan: TrialPlan) -> ResourceReservation:
     return ResourceReservation(resources, copies=ENVIRONMENT_RESERVATION_COPIES)
 
 
-def client_reservation(config: PlatformConfig) -> ResourceReservation:
-    """Per-client anchor overhead, in addition to environment reservations."""
-    resource = config.anchor_settings(runtime=True).resources
-    return ResourceReservation({"anchor": {"cpu": resource.cpu, "memory": resource.memory}})
-
-
 class Flotilla:
     def __init__(self, *, config: PlatformConfig, on_event: Callable[[RuntimeEvent], None] | None = None) -> None:
         self._deployment = config.model_copy(deep=True)
@@ -121,8 +115,7 @@ class Flotilla:
         if self._on_event is not None:
             self._events = EventDispatcher(self._on_event)
             self._manager.on_event = self._events.emit
-        async with asyncio.timeout(cfg.timeouts.client_start):
-            await self._manager.start()
+        await self._manager.start()
 
     async def start(self) -> None:
         with self._lock:
@@ -165,10 +158,6 @@ class Flotilla:
         """Admission budget of one environment, at the resources its plan resolved to."""
         return reservation(plan)
 
-    def client_reservation(self) -> ResourceReservation:
-        """Per-client anchor overhead, in addition to environment reservations."""
-        return client_reservation(self._deployment)
-
     async def open(self, plan: TrialPlan, options: OpenOptions | None = None) -> Environment:
         """Open an environment for a plan resolved from a task directory. Builds and uploads nothing.
 
@@ -191,8 +180,7 @@ class Flotilla:
             lifetime=lifetime,
         )
         try:
-            # Each budget bounds its own phase: client start (timeouts.client_start, inside start()), the admission
-            # queue, then startup from admission to ready.
+            # Each budget bounds its own phase: the admission queue, then startup from admission to ready.
             await self.start()
             info = await self._call(
                 lambda manager: manager.open(eid, request, admission_s=admission, startup_s=startup)

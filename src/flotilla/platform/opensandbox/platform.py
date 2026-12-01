@@ -110,7 +110,6 @@ class OpenSandboxPlatform:
         command_gate: Callable[[], Awaitable[None]] | None = None,
         extensions: Mapping[str, Any] | None = None,
         privileged_extensions: Mapping[str, Any] | None = None,
-        management_extensions: Mapping[str, Any] | None = None,
         create_fields: Mapping[str, Any] | None = None,
         group_extension: str | None = None,
         volume_ownership: tuple[Literal["ordinary", "privileged"], ...] = (),
@@ -120,7 +119,7 @@ class OpenSandboxPlatform:
         clash = sorted(MANAGED_CREATE_FIELDS & set(create_fields or {}))
         if clash:
             raise ValueError(f"create_fields cannot override create fields managed by flotilla: {clash}")
-        extension_sets = (extensions or {}, privileged_extensions or {}, management_extensions or {})
+        extension_sets = (extensions or {}, privileged_extensions or {})
         if group_extension is not None and any(group_extension in values for values in extension_sets):
             raise ValueError(
                 f"extensions cannot set the placement group key {group_extension!r}: flotilla writes it per trial"
@@ -144,7 +143,6 @@ class OpenSandboxPlatform:
         self._create_fields = dict(create_fields or {})
         self._extensions = dict(extensions or {})
         self._privileged_extensions = dict(privileged_extensions or {})
-        self._management_extensions = dict(management_extensions or {})
         self._group_extension = group_extension
         self._volume_ownership = volume_ownership
         self._create_timeout_s = create_timeout_s
@@ -208,10 +206,7 @@ class OpenSandboxPlatform:
         return InstanceHandle(iid=iid, mount_ownership_declared=self._declares_ownership(spec))
 
     def _declares_ownership(self, spec: InstanceSpec) -> bool:
-        """Whether create declares mount point ownership for this instance: by instance class, never for the
-        management profile (its instances mount nothing a task writes)."""
-        if spec.profile == "management":
-            return False
+        """Whether create declares mount point ownership for this instance: by instance class."""
         return ("privileged" if spec.privileged else "ordinary") in self._volume_ownership
 
     def forget_creates(self, labels: Mapping[str, str]) -> None:
@@ -371,16 +366,7 @@ class OpenSandboxPlatform:
     def _create_body(self, spec: InstanceSpec, token: str) -> dict[str, Any]:
         """Create request: `env` holds only the execd token (workload env per exec); always has `networkPolicy`."""
         extensions = dict(self._extensions)
-        if spec.profile == "management":
-            if not self._management_extensions:
-                raise FlotillaError(
-                    "management profile requires opensandbox.management_extensions",
-                    stage="create",
-                    category=ErrorCategory.INVALID,
-                    retryable=False,
-                )
-            extensions.update(self._management_extensions)
-        elif spec.privileged:
+        if spec.privileged:
             extensions.update(self._privileged_extensions)
         if spec.group is not None and self._group_extension is not None:
             extensions[self._group_extension] = spec.group
@@ -476,7 +462,6 @@ def build(
     execd: ExecdSettings | None = None,
     extensions: Mapping[str, Any] | None = None,
     privileged_extensions: Mapping[str, Any] | None = None,
-    management_extensions: Mapping[str, Any] | None = None,
     create_fields: Mapping[str, Any] | None = None,
     group_extension: str | None = None,
     volume_ownership: tuple[Literal["ordinary", "privileged"], ...] = (),
@@ -536,7 +521,6 @@ def build(
         execd=execd,
         extensions=extensions,
         privileged_extensions=privileged_extensions,
-        management_extensions=management_extensions,
         create_fields=create_fields,
         group_extension=group_extension,
         volume_ownership=volume_ownership,

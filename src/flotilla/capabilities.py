@@ -75,7 +75,6 @@ class ProbeSettings:
     dns_name: str = ""
     create_timeout_s: float = 300.0
     ttl_s: int = 1800
-    anchor_ttl_s: int = 600
     list_visibility_s: float = 30.0
     total_timeout_s: float = 3600.0
     cleanup_timeout_s: float = 180.0
