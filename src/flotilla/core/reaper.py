@@ -274,9 +274,8 @@ class Reaper:
             except Exception as exc:
                 ended = self._uncertain(trial)
                 if isinstance(exc, FlotillaError) and exc.category is not ErrorCategory.TRANSIENT:
-                    raise at_stage(
-                        exc, "create"
-                    ) from exc  # the platform reported a definite failure: do not recover it as success
+                    # The platform reported a definite failure: do not recover it as success.
+                    raise at_stage(exc, "create") from exc
                 failure = (
                     at_stage(exc, "create")
                     if isinstance(exc, FlotillaError)

@@ -1,6 +1,6 @@
 # OpenSandbox backend
 
-Set `opensandbox.endpoint` to the server root; the backend appends `/v1`. Credentials are read from `opensandbox.credential_env`. Each runtime owns its HTTP clients and closes them explicitly. Error messages retain operation stage, HTTP status, and constrained error codes/request IDs, excluding raw response bodies.
+Set `opensandbox.endpoint` to the server root; the backend appends `/v1`. Credentials are read from `opensandbox.credential_env`. Each runtime owns its HTTP clients and closes them explicitly. Error messages retain the HTTP status and constrained error codes/request IDs, excluding raw response bodies.
 
 Authentication and other non-retryable failures stop readiness/reconciliation polling. A rejected cleanup request stays unconfirmed and never counts as a successful deletion. A definitively rejected create needs no reconciliation; a lost create response or a deadline during creation still does.
 
@@ -22,7 +22,7 @@ The platform reports `Running` before the sandbox takes requests: the proxy answ
 
 Requests to execd go through `/v1/sandboxes/{id}/proxy/{port}`. A deleted sandbox gets the proxy's plain-text `404 sandbox route not found`, which is `not_found` like every other 404; execd's own 404s are JSON (a lost command record) or `404 page not found`. Stop confirmation then reports a lost record and a command fails as `not_found`, not as an unknown outcome.
 
-To investigate command conflicts, enable DEBUG on the Python logger `flotilla.platform.opensandbox.http`. Each stream logs send, response headers, `init` when observed, and request end with a shared local `trace_id`, plus the sandbox proxy path, stage, background flag, monotonic timestamps, HTTP status, constrained platform IDs, and total duration. Compare send/end intervals for the same sandbox within one client process to find overlapping requests; timestamps from different processes are not a shared timeline. Payloads, environment values, output, credentials, and raw error bodies are excluded.
+To investigate command conflicts, enable DEBUG on the Python logger `flotilla.platform.opensandbox.http`. Each stream logs send, response headers, `init` when observed, and request end with a shared local `trace_id`, plus the background flag, monotonic timestamps, HTTP status, constrained platform IDs, and total duration. Compare send/end intervals for the same sandbox within one client process to find overlapping requests; timestamps from different processes are not a shared timeline. Payloads, environment values, output, credentials, and raw error bodies are excluded.
 
 ## Storage and network
 

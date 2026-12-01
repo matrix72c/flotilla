@@ -121,7 +121,7 @@ async def test_cleanup_failure_preserves_budget_and_reports_instances(
 
             async def refuse(iid: str) -> None:
                 if iid == left:
-                    raise FlotillaError("delete refused", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+                    raise FlotillaError("delete refused", category=ErrorCategory.TRANSIENT, retryable=True)
                 await original_delete(iid)
 
             platform.delete = refuse  # type: ignore[method-assign]
@@ -343,9 +343,7 @@ async def test_command_expired_before_sending_is_capacity_and_keeps_the_environm
     async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
         if proc.argv == ("queued",):
             # What Execd does when a command's whole budget passes before it gets a connection.
-            raise FlotillaError(
-                "command expired before sending", stage="run", category=ErrorCategory.CAPACITY, retryable=True
-            )
+            raise FlotillaError("command expired before sending", category=ErrorCategory.CAPACITY, retryable=True)
         return await original(handle, proc, attempt=attempt)
 
     monkeypatch.setattr(platform, "exec", execute)
@@ -380,10 +378,28 @@ async def test_unconfirmed_deadline_reports_unknown_outcome_and_releases_the_env
     monkeypatch.setattr(platform, "exec", execute)
     async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "unknown-deadline"))
-        with pytest.raises(ExecOutcomeUnknown):
+        with pytest.raises(ExecOutcomeUnknown) as error:
             await env.agent.exec(["hang"], timeout=0.02)
+        assert error.value.stage == "run"  # the runtime names the stage; the class and its attributes survive
         with pytest.raises(FlotillaError):
             await env.check()
+        assert (await fleet.drain(2)).clean
+
+
+@pytest.mark.asyncio
+async def test_run_time_platform_failure_is_attributed_to_run(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+) -> None:
+    # The platform raises without a stage: only the runtime knows the call was a command, so it names the stage.
+    cfg, platform, _ = deployment
+    async with Flotilla(config=cfg) as fleet:
+        env = await open_fixture(fleet, RunRequest(task(), "unstaged"))
+        platform.inject_fault("exec", FlotillaError("503", category=ErrorCategory.TRANSIENT, retryable=True))
+        with pytest.raises(FlotillaError) as error:
+            await env.agent.exec(["true"])
+        assert error.value.stage == "run"
+        with pytest.raises(FlotillaError):
+            await env.check()  # a failed platform call ends the environment, as before
         assert (await fleet.drain(2)).clean
 
 

@@ -719,7 +719,7 @@ async def test_link_failure_takes_the_other_policy_puts_down_with_it(clock: Manu
     began = clock.monotonic()
     with pytest.raises(FlotillaError) as exc:
         await clock.run(platform.link(members, Topology(networks={"default": frozenset(members)})))
-    assert exc.value.stage == "wire" and exc.value.category is ErrorCategory.NOT_FOUND
+    assert exc.value.stage is None and exc.value.category is ErrorCategory.NOT_FOUND
     # The rejected member fails the link at once; its peer's request is cancelled and has ended before link returns.
     assert clock.monotonic() - began == pytest.approx(0.0)
     assert abandoned == ["sb-a"]
@@ -741,11 +741,11 @@ async def test_foreign_instance_is_not_retryable(clock: ManualClock, caps: Capab
     proc_spec = ProcessSpec(argv=("true",), uid=0, gid=0, cwd="/", env={}, timeout_s=5.0)
     with pytest.raises(FlotillaError) as exc:
         await clock.run(platform.exec(InstanceHandle(iid="sb-a"), proc_spec))
-    assert exc.value.category is ErrorCategory.INVALID and exc.value.stage == "run"
+    assert exc.value.category is ErrorCategory.INVALID and exc.value.stage is None
     assert exc.value.retryable is False
     with pytest.raises(FlotillaError) as exc:
         await clock.run(platform.internal_address(InstanceHandle(iid="sb-a")))
-    assert exc.value.stage == "address"
+    assert exc.value.stage is None
     assert exc.value.category is ErrorCategory.INVALID and exc.value.retryable is False
     assert all(not s.endswith("/command") for s in sent)  # not a single exec request went out without a token
 

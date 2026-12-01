@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from flotilla.platform.base import Clock, ErrorCategory, FlotillaError, InstanceState, InstanceStatus, Stage
+from flotilla.platform.base import Clock, ErrorCategory, FlotillaError, InstanceState, InstanceStatus
 from flotilla.platform.opensandbox.filesystem import parse_effective
 from flotilla.platform.opensandbox.http import Http
 
@@ -111,14 +111,11 @@ class Lifecycle:
 
     async def create(self, body: Mapping[str, Any], *, timeout: float | None) -> str:
         """`POST /sandboxes`, returning the instance ID. Not retried (create is not idempotent)."""
-        result = await self._http.request(
-            "POST", "/sandboxes", stage="create", idempotent=False, json=body, timeout=timeout
-        )
+        result = await self._http.request("POST", "/sandboxes", idempotent=False, json=body, timeout=timeout)
         if not isinstance(result, dict) or not result.get("id"):
             raise FlotillaError(
                 # Field name only: the create response echoes `env` (incl. the execd token); keep it out of logs.
                 "create response is missing an instance ID",
-                stage="create",
                 category=ErrorCategory.TRANSIENT,
                 retryable=True,
             )
@@ -131,13 +128,13 @@ class Lifecycle:
         return str(result["id"])
 
     async def get(self, iid: str) -> InstanceState:
-        result = await self._http.request("GET", sandbox_path(iid), stage="run", idempotent=True)
+        result = await self._http.request("GET", sandbox_path(iid), idempotent=True)
         return parse_state(result)
 
     async def delete(self, iid: str) -> None:
         """Delete; a missing instance counts as success."""
         try:
-            await self._http.request("DELETE", sandbox_path(iid), stage="run", idempotent=True)
+            await self._http.request("DELETE", sandbox_path(iid), idempotent=True)
         except FlotillaError as exc:
             if exc.category is not ErrorCategory.NOT_FOUND:
                 raise
@@ -152,13 +149,12 @@ class Lifecycle:
             out: list[InstanceState] = []
             for page in range(1, MAX_PAGES + 1):
                 params["page"] = page
-                result = await self._http.request("GET", "/sandboxes", stage="run", idempotent=True, params=params)
+                result = await self._http.request("GET", "/sandboxes", idempotent=True, params=params)
                 out.extend(parse_state(item) for item in result.get("items") or [])
                 if not (result.get("pagination") or {}).get("hasNextPage"):
                     return _dedupe(out)
             raise FlotillaError(
                 "instance listing exceeded the page limit",
-                stage="run",
                 category=ErrorCategory.TRANSIENT,
                 retryable=True,
             )
@@ -167,16 +163,14 @@ class Lifecycle:
 
     async def renew(self, iid: str, expires_at: datetime) -> None:
         body = {"expiresAt": expires_at.isoformat().replace("+00:00", "Z")}
-        await self._http.request(
-            "POST", f"{sandbox_path(iid)}/renew-expiration", stage="run", idempotent=True, json=body
-        )
+        await self._http.request("POST", f"{sandbox_path(iid)}/renew-expiration", idempotent=True, json=body)
 
     async def put_policy(
-        self, iid: str, policy: Mapping[str, Any], *, stage: Stage, headers: Mapping[str, str] | None = None
+        self, iid: str, policy: Mapping[str, Any], *, headers: Mapping[str, str] | None = None
     ) -> None:
         """`PUT /sandboxes/{id}/networkpolicy` replaces the whole policy; idempotent."""
         await self._http.request(
-            "PUT", f"{sandbox_path(iid)}/networkpolicy", stage=stage, idempotent=True, json=policy, headers=headers
+            "PUT", f"{sandbox_path(iid)}/networkpolicy", idempotent=True, json=policy, headers=headers
         )
 
 

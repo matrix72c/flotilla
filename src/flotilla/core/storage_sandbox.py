@@ -22,6 +22,7 @@ from flotilla.platform.base import (
     Platform,
     Resources,
     SharedVolume,
+    at_stage,
 )
 from flotilla.platform.sandbox_root import SandboxRoot
 
@@ -94,17 +95,20 @@ async def work_root(
     The sandbox belongs to no launch: it carries the storage role label and no launch label, so no listing of a
     launch's units includes it. It is deleted on leaving; one that cannot be deleted expires by TTL.
     """
-    handle = await platform.create(
-        InstanceSpec(
-            image=settings.image,
-            entrypoint=settings.entrypoint,
-            labels={ROLE: ROLE_STORAGE, **(labels or {})},
-            timeout_seconds=settings.ttl_s,
-            resources=settings.resources,
-            volumes=(SharedVolume(key="", mount_path=settings.mount_path, read_only=False),),
-            external=ExternalPolicy(mode="none"),
+    try:
+        handle = await platform.create(
+            InstanceSpec(
+                image=settings.image,
+                entrypoint=settings.entrypoint,
+                labels={ROLE: ROLE_STORAGE, **(labels or {})},
+                timeout_seconds=settings.ttl_s,
+                resources=settings.resources,
+                volumes=(SharedVolume(key="", mount_path=settings.mount_path, read_only=False),),
+                external=ExternalPolicy(mode="none"),
+            )
         )
-    )
+    except FlotillaError as exc:
+        raise at_stage(exc, "prepare") from exc
     try:
         try:
             await within(clock, settings.start_timeout_s, wait_running(platform, clock, handle.iid, stage="prepare"))

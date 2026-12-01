@@ -105,9 +105,7 @@ async def test_gc_without_a_storage_sandbox_deletes_sandboxes_and_leaves_directo
     )
     orphan = (await platform.create(spec)).iid
     # The storage sandbox image cannot be pulled: its create is rejected.
-    platform.inject_fault(
-        "create", FlotillaError("image pull failed", stage="create", category=ErrorCategory.IMAGE, retryable=False)
-    )
+    platform.inject_fault("create", FlotillaError("image pull failed", category=ErrorCategory.IMAGE, retryable=False))
     monkeypatch.setattr(cli, "SystemClock", lambda: clock)
     monkeypatch.setattr(PlatformConfig, "build_platform", lambda *_, **__: platform)
     monkeypatch.setattr(platform, "aclose", AsyncMock(), raising=False)

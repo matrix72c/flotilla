@@ -51,7 +51,7 @@ def _storage_spec(trial: str, launch: str = "L1") -> InstanceSpec:
 
 
 def _err(category: ErrorCategory) -> FlotillaError:
-    return FlotillaError(category.value, stage="run", category=category, retryable=True)
+    return FlotillaError(category.value, category=category, retryable=True)
 
 
 def _fail_deletes(monkeypatch: pytest.MonkeyPatch, platform: FakePlatform) -> None:

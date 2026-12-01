@@ -47,7 +47,7 @@ def _proc(argv: tuple[str, ...] = ("true",), *, timeout_s: float | None = 5.0) -
 
 
 def _fault() -> FlotillaError:
-    return FlotillaError("injected", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+    return FlotillaError("injected", category=ErrorCategory.TRANSIENT, retryable=True)
 
 
 # ───────────────────────────── Lifecycle and visibility ─────────────────────────────

@@ -22,7 +22,7 @@ STORAGE = StorageSandboxSettings(image="storage@sha256:abc")
 
 
 def denied() -> FlotillaError:
-    return FlotillaError("HTTP 401", stage="create", category=ErrorCategory.INVALID, retryable=False)
+    return FlotillaError("HTTP 401", category=ErrorCategory.INVALID, retryable=False)
 
 
 async def _enter(cm: AbstractAsyncContextManager[SandboxRoot]) -> None:
@@ -64,9 +64,7 @@ async def test_storage_sandbox_with_rejected_readiness_is_released(platform: Fak
 async def test_storage_sandbox_with_a_lost_create_response_is_left_to_the_ttl(
     platform: FakePlatform, clock: ManualClock
 ) -> None:
-    platform.inject_create_then_fail(
-        FlotillaError("response lost", stage="create", category=ErrorCategory.TRANSIENT, retryable=True)
-    )
+    platform.inject_create_then_fail(FlotillaError("response lost", category=ErrorCategory.TRANSIENT, retryable=True))
     with pytest.raises(FlotillaError, match="response lost"):
         await clock.run(_enter(work_root(platform, clock, STORAGE)))
     assert len(platform.instances()) == 1  # no handle to delete it by

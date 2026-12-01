@@ -63,15 +63,16 @@ class InstanceStatus(StrEnum):
 class FlotillaError(Exception):
     """Base flotilla error, carrying `stage` / `category` / `retryable`.
 
-    Callers use these attributes to record the failure stage and category; `retryable` does not mean commands
-    with side effects may be replayed.
+    `stage` is the trial stage a failure is attributed to. Backends and file roots raise without one (`None`):
+    they do not know which stage a call belongs to, so the core sets it with `at_stage` where it makes the call.
+    `retryable` does not mean commands with side effects may be replayed.
     """
 
     def __init__(
         self,
         message: str,
         *,
-        stage: Stage,
+        stage: Stage | None = None,
         category: ErrorCategory,
         retryable: bool,
         service: str | None = None,
@@ -84,21 +85,23 @@ class FlotillaError(Exception):
 
 
 def at_stage(exc: FlotillaError, stage: Stage) -> FlotillaError:
-    """Move a platform error onto the trial's stage (backends do not know which stage a call belongs to),
-    keeping category, retryability, and service name.
+    """Attribute a failure to the trial's `stage` when nothing has yet.
 
-    Usage: `raise at_stage(exc, "create") from exc`. Returns the error unchanged when the stage already matches.
+    Sets `stage` in place and returns the same error, so the class and the extra attributes of a subclass
+    survive; an error the core already attributed keeps its stage.
+
+    Usage: `raise at_stage(exc, "create") from exc`.
     """
-    if exc.stage == stage:
-        return exc
-    return FlotillaError(str(exc), stage=stage, category=exc.category, retryable=exc.retryable, service=exc.service)
+    if exc.stage is None:
+        exc.stage = stage
+    return exc
 
 
 class CommandBusy(FlotillaError):
     """The exec channel explicitly rejected a command before accepting it. No automatic replay."""
 
-    def __init__(self, message: str, *, stage: Stage):
-        super().__init__(message, stage=stage, category=ErrorCategory.TRANSIENT, retryable=True)
+    def __init__(self, message: str):
+        super().__init__(message, category=ErrorCategory.TRANSIENT, retryable=True)
 
 
 def refused_before_effect(exc: FlotillaError) -> bool:
@@ -117,7 +120,7 @@ class ExecOutcomeUnknown(FlotillaError):
     """Execution may have taken effect. Never turn this into reward or replay it."""
 
     def __init__(self, message: str, *, stdout: bytes = b"", stderr: bytes = b"", command_id: str | None = None):
-        super().__init__(message, stage="run", category=ErrorCategory.TRANSIENT, retryable=False)
+        super().__init__(message, category=ErrorCategory.TRANSIENT, retryable=False)
         self.stdout = stdout
         self.stderr = stderr
         self.command_id = command_id

@@ -27,6 +27,7 @@ from flotilla.platform.base import (
     FlotillaError,
     InstanceHandle,
     Platform,
+    at_stage,
 )
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.execution import confirm_stopped
@@ -298,6 +299,7 @@ class Manager:
                 self.get(eid)
                 return await action(run)
             except FlotillaError as exc:
+                at_stage(exc, "run")
                 if exc.category is ErrorCategory.NOT_FOUND and run.monitor:
                     lost = await run.monitor.confirm(service)
                     if lost:
@@ -354,6 +356,8 @@ class Manager:
                             raise TimeoutError("service deletion could not be confirmed")
                     self.emit("service_terminated", eid, service=service)
                 except BaseException as exc:
+                    if isinstance(exc, FlotillaError):
+                        at_stage(exc, "run")
                     run.monitor.mark_lost(f"termination of service {service} was not confirmed", cause=exc)
                     if isinstance(exc, TimeoutError):
                         raise TimeoutError(

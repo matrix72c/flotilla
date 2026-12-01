@@ -37,7 +37,7 @@ async def test_an_unmeasured_restriction_is_never_evidence_that_it_holds(
     async def nothing(run: _Run) -> IsolationEvidence:
         # The run's own directory, made through a storage sandbox; nothing confirms it was removed again.
         async with run.work_root() as root:
-            await root.mkdir(f"launches/{run.launch_id}/{run.run_id}", stage="prepare")
+            await root.mkdir(f"launches/{run.launch_id}/{run.run_id}")
         return IsolationEvidence()
 
     monkeypatch.setattr(checks, "measure", nothing)

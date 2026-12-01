@@ -244,9 +244,9 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
             directory = f"launches/{cleanup.launch_id}"
 
             async def collect(root: SandboxRoot) -> None:
-                if await root.exists(directory, stage="run"):
-                    await root.remove(directory, stage="run")
-                result["independent_directory_absent"] = not await root.exists(directory, stage="run")
+                if await root.exists(directory):
+                    await root.remove(directory)
+                result["independent_directory_absent"] = not await root.exists(directory)
 
             async with work_root(observer, SystemClock(), cfg.storage_sandbox_settings()) as root:
                 await collect(root)

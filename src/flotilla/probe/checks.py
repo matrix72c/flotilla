@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from flotilla.capabilities import PRIVILEGED_PROPERTIES, Evidence, IsolationEvidence
-from flotilla.platform.base import FlotillaError, InstanceHandle, SharedVolume
+from flotilla.platform.base import FlotillaError, InstanceHandle, SharedVolume, at_stage
 from flotilla.platform.opensandbox.platform import OpenSandboxPlatform
 from flotilla.probe import _mounted_subdir, _Run, _sh
 from flotilla.probe.opensandbox import authentication
@@ -34,7 +34,9 @@ async def attempt[T](operation: Callable[[], Awaitable[T]]) -> T | Evidence:
             ]
         }
         if isinstance(exc, FlotillaError):
-            detail.update(stage=exc.stage, category=exc.category.value)
+            if exc.stage is not None:
+                detail["stage"] = exc.stage
+            detail["category"] = exc.category.value
             if match := re.search(r"\bHTTP ([1-5][0-9]{2})\b", str(exc)):
                 detail["http_status"] = int(match.group(1))
         return Evidence(False, f"check incomplete ({type(exc).__name__}): {detail}")
@@ -50,9 +52,12 @@ async def storage(run: _Run, *, privileged: bool = False) -> dict[str, Evidence]
     scope = "privileged" if privileged else "ordinary"
     base = f"launches/{run.launch_id}/{run.run_id}/shared-{scope}"
     async with run.work_root() as root:
-        await root.mkdir(base + "/visible", stage="prepare")
-        if privileged:  # the runtime path does the same for writable mounts of privileged-runtime units
-            await root.open_permissions(base + "/visible", stage="prepare")
+        try:
+            await root.mkdir(base + "/visible")
+            if privileged:  # the runtime path does the same for writable mounts of privileged-runtime units
+                await root.open_permissions(base + "/visible")
+        except FlotillaError as exc:
+            raise at_stage(exc, "prepare") from exc
     spec = replace(
         run._spec("shared-" + scope, (SharedVolume(base + "/visible", "/probe", False),)),
         privileged=privileged,

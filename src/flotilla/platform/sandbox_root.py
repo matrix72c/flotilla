@@ -23,8 +23,6 @@ from flotilla.platform.base import (
     InstanceHandle,
     Platform,
     ProcessSpec,
-    Stage,
-    at_stage,
 )
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.fileroot import FileStat, TreeEntry, key_parts, scan_tree, unpack_dir
@@ -74,6 +72,9 @@ class SandboxRoot:
     root commands with `timeout_s` each; `tool_env` is added to the environment of `execute`; `label` names the
     sandbox in error messages. `busybox=True` runs those commands through the instance's BusyBox, the one tool a
     unit is sure to have; otherwise they are the image's own tools.
+
+    Failures raise `FlotillaError` without a stage, the platform's own errors as it raised them (see
+    `FileRoot`).
     """
 
     def __init__(
@@ -103,44 +104,36 @@ class SandboxRoot:
         """Absolute path of `key` inside the sandbox."""
         return posixpath.join(self.prefix, *key_parts(key))
 
-    async def mkdir(self, key: str, *, stage: Stage) -> None:
-        await self._run(("mkdir", "-p", "--", self.path(key)), stage)
+    async def mkdir(self, key: str) -> None:
+        await self._run(("mkdir", "-p", "--", self.path(key)))
 
-    async def remove(self, key: str, *, stage: Stage) -> None:
+    async def remove(self, key: str) -> None:
         if not key:
             raise ValueError("refusing to remove the shared root itself")
-        await self._run(("rm", "-rf", "--", self.path(key)), stage)
+        await self._run(("rm", "-rf", "--", self.path(key)))
 
-    async def chown(self, key: str, uid: int, gid: int, *, stage: Stage) -> None:
+    async def chown(self, key: str, uid: int, gid: int) -> None:
         """Change the owner of `key` itself to `uid:gid`, not recursively."""
-        await self._run(("chown", f"{uid}:{gid}", "--", self.path(key)), stage)
+        await self._run(("chown", f"{uid}:{gid}", "--", self.path(key)))
 
-    async def execute(self, argv: tuple[str, ...], *, timeout_s: float, stage: Stage) -> ExecResult:
+    async def execute(self, argv: tuple[str, ...], *, timeout_s: float) -> ExecResult:
         """Run a configured management tool with an explicit, bounded lifetime."""
-        return await self._run(argv, stage, timeout_s=timeout_s, env={**_ENV, **self._tool_env})
+        return await self._run(argv, timeout_s=timeout_s, env={**_ENV, **self._tool_env})
 
-    async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int, stage: Stage) -> None:
+    async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
         """Write as root, then set the target owner and mode. The parent must exist.
 
         chown may clear setuid/setgid, so chmod comes last.
         """
-        path = self.path(key)
-        try:
-            await self._platform.write_file(self.handle, path, data, mode=mode, uid=0, gid=0)
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
+        await self._platform.write_file(self.handle, self.path(key), data, mode=mode, uid=0, gid=0)
         if (uid, gid) != (0, 0):
-            await self.chown(key, uid, gid, stage=stage)
-            await self.chmod(key, mode, stage=stage)
+            await self.chown(key, uid, gid)
+            await self.chmod(key, mode)
 
-    async def read(self, key: str, *, stage: Stage) -> bytes:
-        path = self.path(key)
-        try:
-            return await self._platform.read_file(self.handle, path)
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
+    async def read(self, key: str) -> bytes:
+        return await self._platform.read_file(self.handle, self.path(key))
 
-    async def exists(self, key: str, *, stage: Stage) -> bool:
+    async def exists(self, key: str) -> bool:
         """Whether `key` exists.
 
         Uses `ls -d` (an applet in the storage image) rather than `test`: the latter is not in the image, and 127
@@ -148,7 +141,7 @@ class SandboxRoot:
         non-zero exit raises as a fault instead of being taken as an answer.
         """
         path = self.path(key)
-        result = await self._run(("ls", "-d", "--", path), stage, check=False)
+        result = await self._run(("ls", "-d", "--", path), check=False)
         if result.exit_code == 0:
             return True
         stderr = result.stderr.decode(errors="replace")
@@ -156,24 +149,23 @@ class SandboxRoot:
             return False
         raise FlotillaError(
             f"{self._label} ls -d {path} exited {result.exit_code}: {stderr.strip()[-300:]}",
-            stage=stage,
             category=ErrorCategory.TRANSIENT,
             retryable=True,
         )
 
-    async def open_permissions(self, key: str, *, stage: Stage) -> None:
+    async def open_permissions(self, key: str) -> None:
         """Make `key` and its contents readable and writable by every identity (`chmod -R a+rwX`).
 
         Root of a privileged-runtime instance (sysbox user namespace) is not the storage owner of root-created
         content, so default 755/644 content is read-only to it; the platform has no inheritable default ACL.
         """
-        await self._run(("chmod", "-R", "a+rwX", "--", self.path(key)), stage)
+        await self._run(("chmod", "-R", "a+rwX", "--", self.path(key)))
 
-    async def chmod(self, key: str, mode: int, *, stage: Stage) -> None:
+    async def chmod(self, key: str, mode: int) -> None:
         """Set the permission bits of `key` (restores mode after a non-root write)."""
-        await self._run(("chmod", f"{mode:04o}", "--", self.path(key)), stage)
+        await self._run(("chmod", f"{mode:04o}", "--", self.path(key)))
 
-    async def stat(self, key: str, *, stage: Stage) -> FileStat:
+    async def stat(self, key: str) -> FileStat:
         """Read numeric metadata without losing special permission bits.
 
         Retries the transport when the outcome is unknown or transiently failed: `stat` is side-effect-free, so
@@ -187,11 +179,9 @@ class SandboxRoot:
         result: ExecResult | None = None
         for attempt in range(5):
             try:
-                result = await self._run((BUSYBOX, "stat", "-c", "%a %u %g %s", "--", path), stage, check=False)
+                result = await self._run((BUSYBOX, "stat", "-c", "%a %u %g %s", "--", path), check=False)
             except FlotillaError as exc:
-                # `_run` restages the error (a copy when the stage differs) with the original as `__cause__`; an
-                # unknown command outcome is recognizable in either form.
-                unknown = isinstance(exc, ExecOutcomeUnknown) or isinstance(exc.__cause__, ExecOutcomeUnknown)
+                unknown = isinstance(exc, ExecOutcomeUnknown)
                 recoverable = unknown or (
                     exc.retryable and exc.category in (ErrorCategory.TRANSIENT, ErrorCategory.RATE_LIMITED)
                 )
@@ -212,14 +202,11 @@ class SandboxRoot:
                 break
         assert result is not None
         if result.timed_out:
-            raise FlotillaError(
-                f"{self._label} stat timed out", stage=stage, category=ErrorCategory.TRANSIENT, retryable=True
-            )
+            raise FlotillaError(f"{self._label} stat timed out", category=ErrorCategory.TRANSIENT, retryable=True)
         if result.exit_code != 0:
             stderr = result.stderr.decode(errors="replace").strip()[-300:]
             raise FlotillaError(
                 f"{self._label} stat {path} exited {result.exit_code}: {stderr}",
-                stage=stage,
                 category=ErrorCategory.TRANSIENT,
                 retryable=True,
             )
@@ -232,16 +219,15 @@ class SandboxRoot:
         except (UnicodeError, ValueError) as exc:
             raise FlotillaError(
                 f"{self._label} returned invalid stat metadata",
-                stage=stage,
                 category=ErrorCategory.TRANSIENT,
                 retryable=True,
             ) from exc
 
-    async def list(self, key: str, *, stage: Stage) -> list[str]:
-        result = await self._run(("ls", "-1A", "--", self.path(key)), stage)
+    async def list(self, key: str) -> list[str]:
+        result = await self._run(("ls", "-1A", "--", self.path(key)))
         return result.stdout.decode().splitlines()
 
-    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int, stage: Stage) -> None:
+    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int) -> None:
         """Copy one file or directory into the sandbox through the file interface, written as `uid:gid`.
 
         `source=None` only creates the empty directory `key`. A directory source is copied into `key`, a file
@@ -250,12 +236,12 @@ class SandboxRoot:
         """
         target = self.path(key)
         if source is None:
-            await self._make_dir(target, 0o755, uid, gid, stage)
+            await self._make_dir(target, 0o755, uid, gid)
             return
         entries = await owned_io(scan_tree, source)
         if not entries[0].is_dir:
-            await self._make_dir(posixpath.dirname(target), 0o755, uid, gid, stage)
-            await self._write_file(target, await owned_io(source.read_bytes), entries[0].mode, uid, gid, stage)
+            await self._make_dir(posixpath.dirname(target), 0o755, uid, gid)
+            await self._write_file(target, await owned_io(source.read_bytes), entries[0].mode, uid, gid)
             return
 
         def at(entry: TreeEntry) -> str:
@@ -264,49 +250,39 @@ class SandboxRoot:
         dirs = [entry for entry in entries if entry.is_dir]
         for depth in range(max(len(e.parts) for e in dirs) + 1):
             level = [entry for entry in dirs if len(entry.parts) == depth]
-            await _together(self._make_dir(at(e), e.mode, uid, gid, stage) for e in level)
+            await _together(self._make_dir(at(e), e.mode, uid, gid) for e in level)
         files = iter(entry for entry in entries if not entry.is_dir)
 
         async def writer() -> None:
             for entry in files:
                 data = await owned_io(source.joinpath(*entry.parts).read_bytes)
-                await self._write_file(at(entry), data, entry.mode, uid, gid, stage)
+                await self._write_file(at(entry), data, entry.mode, uid, gid)
 
         await _together(writer() for _ in range(min(PARALLEL_WRITES, len(entries) - len(dirs))))
 
-    async def _make_dir(self, path: str, mode: int, uid: int, gid: int, stage: Stage) -> None:
-        try:
-            await self._platform.make_dir(self.handle, path, mode=mode, uid=uid, gid=gid)
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
+    async def _make_dir(self, path: str, mode: int, uid: int, gid: int) -> None:
+        await self._platform.make_dir(self.handle, path, mode=mode, uid=uid, gid=gid)
 
-    async def _write_file(self, path: str, data: bytes, mode: int, uid: int, gid: int, stage: Stage) -> None:
-        try:
-            await self._platform.write_file(self.handle, path, data, mode=mode, uid=uid, gid=gid)
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
+    async def _write_file(self, path: str, data: bytes, mode: int, uid: int, gid: int) -> None:
+        await self._platform.write_file(self.handle, path, data, mode=mode, uid=uid, gid=gid)
 
-    async def get_tree(self, key: str, target: Path, *, stage: Stage, scratch_dir: str = "/tmp") -> None:
+    async def get_tree(self, key: str, target: Path, *, scratch_dir: str = "/tmp") -> None:
         """Pack directory `key` in the sandbox, read the archive back and unpack it into local `target`."""
         scratch = f"{scratch_dir}/flotilla-{uuid.uuid4().hex}.tar"
         try:
-            packed = await self._run((BUSYBOX, "tar", "-cf", scratch, "-C", self.path(key), "."), stage, check=False)
-            self._success(packed, stage)
-            try:
-                data = await self._platform.read_file(self.handle, scratch)
-            except FlotillaError as exc:
-                raise at_stage(exc, stage) from exc
+            packed = await self._run((BUSYBOX, "tar", "-cf", scratch, "-C", self.path(key), "."), check=False)
+            self._success(packed)
+            data = await self._platform.read_file(self.handle, scratch)
             await owned_io(unpack_dir, data, target)
         finally:
             with suppress(Exception):
-                await self._run((BUSYBOX, "rm", "-f", scratch), stage, check=False)
+                await self._run((BUSYBOX, "rm", "-f", scratch), check=False)
 
     @staticmethod
-    def _success(result: ExecResult, stage: Stage) -> None:
+    def _success(result: ExecResult) -> None:
         if result.exit_code != 0 or result.timed_out:
             raise FlotillaError(
                 f"file transfer command failed: {result.stderr[-1024:]!r}",
-                stage=stage,
                 category=ErrorCategory.INVALID,
                 retryable=False,
             )
@@ -314,14 +290,14 @@ class SandboxRoot:
     async def _run(
         self,
         argv: tuple[str, ...],
-        stage: Stage,
         *,
         timeout_s: float | None = None,
         env: dict[str, str] | None = None,
         check: bool = True,
     ) -> ExecResult:
         """Run one root command once. `check=False` returns a non-zero exit to the caller, which interprets the
-        exit code itself (`stat`, `exists`). Transport errors are staged and raised; only `stat` retries them."""
+        exit code itself (`stat`, `exists`). The platform's errors are raised as it raised them; only `stat`
+        retries them."""
         if self._busybox and argv[0] != BUSYBOX:
             argv = (BUSYBOX, *argv)
         proc = ProcessSpec(
@@ -333,15 +309,11 @@ class SandboxRoot:
             timeout_s=self._timeout_s if timeout_s is None else timeout_s,
         )
 
-        try:
-            result = await self._platform.exec(self.handle, proc)
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
+        result = await self._platform.exec(self.handle, proc)
         if check and result.exit_code != 0:
             stderr = result.stderr.decode(errors="replace").strip()[-500:]
             raise FlotillaError(
                 f"{self._label} command {' '.join(argv)} exited {result.exit_code}: {stderr}",
-                stage=stage,
                 category=ErrorCategory.TRANSIENT,
                 retryable=True,
             )

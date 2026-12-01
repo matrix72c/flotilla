@@ -282,9 +282,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     remaining=[s.iid for s in states],
                 )
                 # The launch directory stays on shared storage for `flotilla gc`; the fallback below plays gc.
-                out["launch_directory_left_for_gc"] = await on_storage(
-                    lambda root: root.exists(f"launches/{launch}", stage="prepare")
-                )
+                out["launch_directory_left_for_gc"] = await on_storage(lambda root: root.exists(f"launches/{launch}"))
         except Exception as exc:
             out["cleanup_error"] = {"type": type(exc).__name__, "message": str(exc)}
         finally:
@@ -297,8 +295,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                             out["fallback_instances_clean"] = await scope.sweep(
                                 {labels.LAUNCH: launch}, until=clock.monotonic() + observer.caps.list_visibility_s
                             )
-                        if await on_storage(lambda root: root.exists(f"launches/{launch}", stage="prepare")):
-                            await on_storage(lambda root: root.remove(f"launches/{launch}", stage="prepare"))
+                        if await on_storage(lambda root: root.exists(f"launches/{launch}")):
+                            await on_storage(lambda root: root.remove(f"launches/{launch}"))
                     finally:
                         scope.cancel()
             except Exception as exc:

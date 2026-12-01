@@ -23,7 +23,6 @@ from flotilla.platform.base import (
     FlotillaError,
     ProcessSpec,
     ProcessStatus,
-    Stage,
     refused_before_effect,
 )
 from flotilla.platform.execution import confirm_stopped
@@ -176,7 +175,7 @@ def _cursor_of(headers: Mapping[str, str]) -> int:
         return int(str(headers.get(LOGS_CURSOR_HEADER)))
     except (TypeError, ValueError):
         raise FlotillaError(
-            "invalid command logs response (no cursor)", stage="run", category=ErrorCategory.TRANSIENT, retryable=True
+            "invalid command logs response (no cursor)", category=ErrorCategory.TRANSIENT, retryable=True
         ) from None
 
 
@@ -188,7 +187,6 @@ def check_env_keys(env: Mapping[str, str]) -> None:
         raise FlotillaError(
             f"invalid environment variable names (empty, containing '=' or NUL, or starting with '-' or {_ENV_ALIAS}): "
             f"{bad!r}",
-            stage="run",
             category=ErrorCategory.INVALID,
             retryable=False,
         )
@@ -313,7 +311,6 @@ class Execd:
         work = asyncio.create_task(
             self._stream_command(
                 body,
-                stage="run",
                 deadline_s=proc.timeout_s + 2 * self.HTTP_SLACK_S,
                 attempt=attempt,
                 on_send=sent.set,
@@ -333,9 +330,7 @@ class Execd:
             work.cancel()
             await asyncio.gather(work, return_exceptions=True)
             if not attempt.sent:
-                raise FlotillaError(
-                    "command expired before sending", stage="run", category=ErrorCategory.CAPACITY, retryable=True
-                )
+                raise FlotillaError("command expired before sending", category=ErrorCategory.CAPACITY, retryable=True)
             stopped = await confirm_stopped(
                 self._http.clock,
                 attempt.command_id,
@@ -373,7 +368,7 @@ class Execd:
         attempt = attempt if attempt is not None else ExecAttempt()
         body = command_body(proc, background=True)
         try:
-            text = await self._stream_command(body, stage="start", deadline_s=self.HTTP_SLACK_S, attempt=attempt)
+            text = await self._stream_command(body, deadline_s=self.HTTP_SLACK_S, attempt=attempt)
             for event in parse_events(text):
                 if event.get("type") == "init" and event.get("text"):
                     attempt.command_id = str(event["text"])
@@ -390,41 +385,33 @@ class Execd:
         guest's execd are still coming up, and commands are never retried, so the first request to an instance
         waits behind this query. It is not part of the `Platform` contract.
         """
-        await self._http.request("GET", "/ready", stage="run", idempotent=True)
+        await self._http.request("GET", "/ready", idempotent=True)
 
     async def ping(self) -> None:
         """`GET /ping`; one liveness request. Raises `FlotillaError` when the daemon does not answer."""
-        await self._http.request("GET", "/ping", stage="run", idempotent=True)
+        await self._http.request("GET", "/ping", idempotent=True)
 
     async def interrupt(self, pid: str) -> None:
-        await self._http.request("DELETE", "/command", params={"id": pid}, stage="run", idempotent=False)
+        await self._http.request("DELETE", "/command", params={"id": pid}, idempotent=False)
 
     async def process_status(self, pid: str) -> ProcessStatus:
         """`GET /command/status/{id}`. A 404 from execd (record lost), or for a sandbox the platform no longer lists,
         gives `found=False`, which the core treats as `lost`. An exited process's `error` is execd's reason (start
         failure, signal, or exit status), which the core writes to the log when it observes the exit."""
         try:
-            result = await self._http.request(
-                "GET", f"/command/status/{quote(pid, safe='')}", stage="run", idempotent=True
-            )
+            result = await self._http.request("GET", f"/command/status/{quote(pid, safe='')}", idempotent=True)
         except FlotillaError as exc:
             if exc.category is ErrorCategory.NOT_FOUND:
                 return ProcessStatus(found=False, running=False, exit_code=None)
             raise
         if not isinstance(result, dict) or not isinstance(result.get("running"), bool):
-            raise FlotillaError(
-                "invalid command status response", stage="run", category=ErrorCategory.TRANSIENT, retryable=True
-            )
+            raise FlotillaError("invalid command status response", category=ErrorCategory.TRANSIENT, retryable=True)
         exit_code = result.get("exit_code")
         if exit_code is not None and type(exit_code) is not int:
-            raise FlotillaError(
-                "invalid command exit status", stage="run", category=ErrorCategory.TRANSIENT, retryable=True
-            )
+            raise FlotillaError("invalid command exit status", category=ErrorCategory.TRANSIENT, retryable=True)
         error = result.get("error")
         if error is not None and not isinstance(error, str):
-            raise FlotillaError(
-                "invalid command status response", stage="run", category=ErrorCategory.TRANSIENT, retryable=True
-            )
+            raise FlotillaError("invalid command status response", category=ErrorCategory.TRANSIENT, retryable=True)
         return ProcessStatus(
             found=True,
             running=bool(result.get("running")),
@@ -442,11 +429,11 @@ class Execd:
         """
         path = f"/command/{quote(pid, safe='')}/logs"
         _, headers = await self._http.download_with_headers(
-            path, stage="run", params={"cursor": _LOGS_END_CURSOR}, max_bytes=LOGS_PAGE_BYTES
+            path, params={"cursor": _LOGS_END_CURSOR}, max_bytes=LOGS_PAGE_BYTES
         )
         total = _cursor_of(headers)
         body, _ = await self._http.download_with_headers(
-            path, stage="run", params={"cursor": max(0, total - nbytes)}, max_bytes=LOGS_PAGE_BYTES
+            path, params={"cursor": max(0, total - nbytes)}, max_bytes=LOGS_PAGE_BYTES
         )
         return body
 
@@ -455,7 +442,6 @@ class Execd:
         await self._http.request(
             "POST",
             f"{identity_prefix(uid, gid)}/directories",
-            stage="run",
             idempotent=True,
             json={path: {"mode": _octal_mode(mode)}},
         )
@@ -469,7 +455,6 @@ class Execd:
         await self._http.request(
             "POST",
             f"{identity_prefix(uid, gid)}/files/upload",
-            stage="run",
             idempotent=False,
             content=body,
             headers={"Content-Type": content_type},
@@ -486,7 +471,7 @@ class Execd:
         """
         if path in _SYSTEM_FILES:
             return await self._read_system_file(path)
-        return await self._http.download("/files/download", stage="run", params={"path": path})
+        return await self._http.download("/files/download", params={"path": path})
 
     async def _read_system_file(self, path: str) -> bytes:
         proc = ProcessSpec(
@@ -502,32 +487,26 @@ class Execd:
             raise FlotillaError(
                 f"cannot read system file {path} via encoded exec "
                 f"(exit={result.exit_code}, timeout={result.timed_out})",
-                stage="run",
                 category=ErrorCategory.INVALID,
                 retryable=False,
             )
         encoded = b"".join(result.stdout.split())
         if len(encoded) > 4 * ((_SYSTEM_FILE_LIMIT + 2) // 3):
-            raise FlotillaError(
-                "system file exceeds read limit", stage="run", category=ErrorCategory.INVALID, retryable=False
-            )
+            raise FlotillaError("system file exceeds read limit", category=ErrorCategory.INVALID, retryable=False)
         try:
             content = base64.b64decode(encoded, validate=True)
         except binascii.Error as exc:
             raise FlotillaError(
-                "invalid encoded system file response", stage="run", category=ErrorCategory.INVALID, retryable=False
+                "invalid encoded system file response", category=ErrorCategory.INVALID, retryable=False
             ) from exc
         if len(content) > _SYSTEM_FILE_LIMIT:
-            raise FlotillaError(
-                "system file exceeds read limit", stage="run", category=ErrorCategory.INVALID, retryable=False
-            )
+            raise FlotillaError("system file exceeds read limit", category=ErrorCategory.INVALID, retryable=False)
         return content
 
     async def _stream_command(
         self,
         body: Mapping[str, Any],
         *,
-        stage: Stage,
         deadline_s: float,
         attempt: ExecAttempt | None = None,
         on_send: Callable[[], None] | None = None,
@@ -538,7 +517,6 @@ class Execd:
         return await self._http.stream_post(
             "/command",
             json=body,
-            stage=stage,
             deadline_s=deadline_s,
             attempt=attempt,
             max_bytes=self.settings.output_limit_bytes,

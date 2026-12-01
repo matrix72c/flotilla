@@ -40,6 +40,7 @@ from flotilla.platform.base import (
     ProcessSpec,
     Resources,
     SharedVolume,
+    at_stage,
 )
 from flotilla.platform.sandbox_root import SandboxRoot, install_busybox
 
@@ -72,13 +73,16 @@ async def probe_deployment(config: PlatformConfig, *, image: str | None = None) 
     directory = f"launches/{launch_id}"
     try:
         async with work_root(platform, clock, storage, labels={PROBE_LABEL: run_id}) as root:
-            await root.mkdir(directory, stage="prepare")
+            try:
+                await root.mkdir(directory)
+            except FlotillaError as exc:
+                raise at_stage(exc, "prepare") from exc
         evidence = await probe(platform, clock, settings, launch_id=launch_id, storage=storage, run_id=run_id)
     finally:
 
         async def remove_launch() -> None:
             async with work_root(platform, clock, storage, labels={PROBE_LABEL: run_id}) as root:
-                await root.remove(directory, stage="run")
+                await root.remove(directory)
 
         for operation in (remove_launch, platform.aclose):
             try:

@@ -29,6 +29,7 @@ from flotilla.models.plan import (
 from flotilla.platform.base import (
     ErrorCategory,
     ExecAttempt,
+    ExecOutcomeUnknown,
     ExecResult,
     ExternalPolicy,
     FlotillaError,
@@ -197,9 +198,7 @@ async def test_filesystem_readiness_rejection_does_not_retry_or_leak_adopted_ins
     async def reject(iid: str) -> InstanceState:
         state = await original(iid)
         if platform.spec_of(iid).readonly_rootfs:
-            raise FlotillaError(
-                "effective filesystem mismatch", stage="create", category=ErrorCategory.INVALID, retryable=False
-            )
+            raise FlotillaError("effective filesystem mismatch", category=ErrorCategory.INVALID, retryable=False)
         return state
 
     monkeypatch.setattr(platform, "get", reject)
@@ -670,7 +669,7 @@ async def test_storage_sandbox_failure_is_a_prepare_infrastructure_error(
 
     async def refusing_dir(handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
         if path.startswith("/flotilla-root/"):  # the storage sandbox's mount point
-            raise FlotillaError("503", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+            raise FlotillaError("503", category=ErrorCategory.TRANSIENT, retryable=True)
         await make_dir(handle, path, mode=mode, uid=uid, gid=gid)
 
     monkeypatch.setattr(platform, "make_dir", refusing_dir)
@@ -926,9 +925,7 @@ async def test_every_replacement_pending_gives_up_after_the_last_wait(
 async def test_non_retryable_create_error_is_not_recreated(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
-    platform.inject_fault(
-        "create", FlotillaError("no image", stage="run", category=ErrorCategory.IMAGE, retryable=False)
-    )
+    platform.inject_fault("create", FlotillaError("no image", category=ErrorCategory.IMAGE, retryable=False))
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     assert (exc.value.stage, exc.value.category) == ("create", ErrorCategory.IMAGE)
@@ -956,10 +953,26 @@ async def test_link_rejection_is_wire_invalid(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
     _seed_hosts(platform)
-    platform.inject_fault("link", FlotillaError("413", stage="run", category=ErrorCategory.INVALID, retryable=False))
+    platform.inject_fault("link", FlotillaError("413", category=ErrorCategory.INVALID, retryable=False))
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     assert (exc.value.stage, exc.value.category) == ("wire", ErrorCategory.INVALID)
+    assert platform.calls["start_process"] == 0
+
+
+@pytest.mark.asyncio
+async def test_link_outcome_unknown_is_wire_and_keeps_its_class(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
+) -> None:
+    # The platform raises without a stage; the trial sets it on the error itself, so the class and the attributes
+    # a caller distinguishes survive.
+    _seed_hosts(platform)
+    lost = ExecOutcomeUnknown("link outcome unknown", stdout=b"partial", command_id="c-9")
+    platform.inject_fault("link", lost)
+    with pytest.raises(ExecOutcomeUnknown) as exc:
+        await clock.run(_new_trial(platform, clock, reaper, _three()).start())
+    assert exc.value is lost
+    assert (lost.stage, lost.stdout, lost.command_id) == ("wire", b"partial", "c-9")
     assert platform.calls["start_process"] == 0
 
 

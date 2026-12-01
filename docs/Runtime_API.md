@@ -72,7 +72,7 @@ except CleanupError as exc:
     print(exc.report)  # what is still left on the platform
 ```
 
-`FlotillaError` carries `stage`, `category`, and `retryable`. These describe an operation's failure, not permission to replay a command. HTTP exceptions exclude raw remote response bodies. Do not add command output, credentials, or complete configuration objects to diagnostics.
+`FlotillaError` carries `stage`, `category`, and `retryable`; a platform raises it without a stage and the core names the stage of the trial the failure belongs to. These describe an operation's failure, not permission to replay a command. HTTP exceptions exclude raw remote response bodies. Do not add command output, credentials, or complete configuration objects to diagnostics.
 
 `CleanupReport.clean` requires no remaining instances and no uncertain creates. Each unclean `CleanupRecord` in `report.remaining` has a `reason` (`create_in_flight`, `create_outcome_unknown`, `delete_unconfirmed`, or `in_progress`) and, when one was seen, the last related `error`. `CleanupError` exposes that report. Context managers preserve a primary application error and attach cleanup failure information. A timed-out waiter does not cancel an owned deletion. A cleanup is about instances: once they are confirmed deleted the record is clean and the admission reservation goes back, whatever is still under the launch directory on shared storage. A cleanup that could not confirm the deletions stays in the report, and the client retries it in the background (1 s delay, doubling up to 60 s).
 

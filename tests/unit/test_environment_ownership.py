@@ -70,7 +70,7 @@ async def test_failed_deletion_is_reported_and_retried(
 
         async def delete(target: str) -> None:
             if target == iid and fail:
-                raise FlotillaError("denied", stage="run", category=ErrorCategory.INVALID, retryable=False)
+                raise FlotillaError("denied", category=ErrorCategory.INVALID, retryable=False)
             await original(target)
 
         monkeypatch.setattr(platform, "delete", delete)

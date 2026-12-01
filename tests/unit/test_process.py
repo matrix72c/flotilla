@@ -161,7 +161,7 @@ async def test_tail_error_is_empty(platform: FakePlatform, clock: ManualClock) -
     await process.launch(platform, handles["web"], "web", plan.units["web"])
     [pid] = platform.pids(handles["web"].iid)
     platform.inject_fault(
-        "process_logs", FlotillaError("logs unavailable", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+        "process_logs", FlotillaError("logs unavailable", category=ErrorCategory.TRANSIENT, retryable=True)
     )
     assert await process.tail(platform, handles["web"], pid) == ""
 
@@ -204,7 +204,7 @@ async def test_log_read_failure_does_not_mask_the_error(platform: FakePlatform, 
     task = asyncio.create_task(process.start_all(platform, clock, plan, handles))
     await clock.advance(1.0)
     platform.inject_fault(
-        "process_logs", FlotillaError("logs unavailable", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+        "process_logs", FlotillaError("logs unavailable", category=ErrorCategory.TRANSIENT, retryable=True)
     )
     with pytest.raises(FlotillaError) as exc:
         await clock.run(task)
@@ -243,7 +243,7 @@ async def test_transient_exec_error_is_skipped_not_counted(platform: FakePlatfor
     script = Script(platform)
     handles = await _handles(platform, script, plan)
     await process.launch(platform, handles["db"], "db", plan.units["db"])  # start the main process; launch does no exec
-    platform.inject_fault("exec", FlotillaError("503", stage="run", category=ErrorCategory.TRANSIENT, retryable=True))
+    platform.inject_fault("exec", FlotillaError("503", category=ErrorCategory.TRANSIENT, retryable=True))
     [pid] = platform.pids(handles["db"].iid)
     await clock.run(
         process.wait_healthy(platform, clock, handles["db"], "db", plan.units["db"], pid, started_at=clock.monotonic())
@@ -509,7 +509,7 @@ async def test_instance_gone_at_launch_is_retryable(platform: FakePlatform, cloc
     plan = _plan({"web": _unit()})
     script = Script(platform)
     handles = await _handles(platform, script, plan)
-    gone = FlotillaError("404", stage="run", category=ErrorCategory.NOT_FOUND, retryable=False)
+    gone = FlotillaError("404", category=ErrorCategory.NOT_FOUND, retryable=False)
     platform.inject_fault("start_process", gone)
     with pytest.raises(FlotillaError) as exc:
         await clock.run(process.start_all(platform, clock, plan, handles))

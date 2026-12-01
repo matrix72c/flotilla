@@ -71,7 +71,7 @@ def _default_exec_handler(iid: str, proc: ProcessSpec) -> ExecResult:
 
 
 def _read_only() -> FlotillaError:
-    return FlotillaError("read-only file system", stage="run", category=ErrorCategory.INVALID, retryable=False)
+    return FlotillaError("read-only file system", category=ErrorCategory.INVALID, retryable=False)
 
 
 def _has_short_flag(argv: tuple[str, ...], flag: str) -> bool:
@@ -407,7 +407,6 @@ class FakePlatform:
         if inst is None:
             raise FlotillaError(
                 f"instance {iid} not found",
-                stage="run",
                 category=ErrorCategory.NOT_FOUND,
                 retryable=False,
             )
@@ -487,7 +486,6 @@ class FakePlatform:
         if spec.timeout_seconds <= 0 or (max_ttl is not None and spec.timeout_seconds > max_ttl):
             raise FlotillaError(
                 f"timeout {spec.timeout_seconds} out of range (max {max_ttl})",
-                stage="run",
                 category=ErrorCategory.INVALID,
                 retryable=False,
             )
@@ -495,7 +493,6 @@ class FakePlatform:
             if len(value) > self.caps.max_label_value_len or not _LABEL_VALUE.fullmatch(value):
                 raise FlotillaError(
                     f"label {key}={value!r} is invalid",
-                    stage="run",
                     category=ErrorCategory.INVALID,
                     retryable=False,
                 )
@@ -547,7 +544,6 @@ class FakePlatform:
         if max_ttl is not None and expires_at > self.clock.now() + timedelta(seconds=max_ttl):
             raise FlotillaError(
                 f"expiresAt beyond max ttl {max_ttl}s",
-                stage="run",
                 category=ErrorCategory.INVALID,
                 retryable=False,
             )
@@ -615,7 +611,6 @@ class FakePlatform:
         if proc is None:
             raise FlotillaError(
                 f"process {pid} not found",
-                stage="run",
                 category=ErrorCategory.NOT_FOUND,
                 retryable=False,
             )
@@ -678,9 +673,7 @@ class FakePlatform:
         if tmpfs is not None and tmpfs.size_bytes is not None:
             used = sum(len(b) for p, b in inst.files.items() if p != path and p.startswith(tmpfs.mount_path + "/"))
             if used + len(data) > tmpfs.size_bytes:
-                raise FlotillaError(
-                    "no space left on device", stage="run", category=ErrorCategory.INVALID, retryable=False
-                )
+                raise FlotillaError("no space left on device", category=ErrorCategory.INVALID, retryable=False)
         inst.files[path] = data
 
     async def read_file(self, handle: InstanceHandle, path: str) -> bytes:
@@ -692,7 +685,6 @@ class FakePlatform:
         if data is None:
             raise FlotillaError(
                 f"no such file: {path}",
-                stage="run",
                 category=ErrorCategory.INVALID,
                 retryable=False,
             )

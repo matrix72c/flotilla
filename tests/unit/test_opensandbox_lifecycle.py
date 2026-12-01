@@ -60,7 +60,7 @@ async def test_create_missing_id_is_transient(clock: ManualClock) -> None:
 
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_lifecycle(handler, clock).create({}, timeout=None))
-    assert exc.value.category is ErrorCategory.TRANSIENT and exc.value.stage == "create"
+    assert exc.value.category is ErrorCategory.TRANSIENT and exc.value.stage is None
 
 
 @pytest.mark.asyncio
@@ -318,7 +318,7 @@ async def test_put_policy_replaces_whole_policy(clock: ManualClock) -> None:
         return httpx.Response(200)
 
     policy = {"defaultAction": "deny", "egress": [{"action": "allow", "target": "10.0.0.5/32"}]}
-    await clock.run(_lifecycle(handler, clock).put_policy("sb-7", policy, stage="wire"))
+    await clock.run(_lifecycle(handler, clock).put_policy("sb-7", policy))
     assert captured["method"] == "PUT"
     assert captured["path"] == "/v1/sandboxes/sb-7/networkpolicy"
     assert captured["body"] == policy

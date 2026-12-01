@@ -19,11 +19,11 @@ STORAGE = StorageSandboxSettings(image="storage@sha256:abc")
 @pytest.mark.asyncio
 async def test_a_failed_check_keeps_its_diagnosis_without_the_remote_message() -> None:
     async def broken() -> Evidence:
-        raise FlotillaError("HTTP 503 secret output", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+        raise FlotillaError("HTTP 503 secret output", category=ErrorCategory.TRANSIENT, retryable=True)
 
     result = await attempt(broken)
     assert not result.held
-    assert "stage" in result.observed and "run" in result.observed
+    assert "stage" not in result.observed  # nothing had attributed the failure to a stage yet
     assert "transient" in result.observed
     assert "503" in result.observed
     assert "test_probe_storage.py" in result.observed
@@ -62,7 +62,7 @@ async def test_each_storage_restriction_stands_or_falls_on_its_own(
     async def no_mount(*args: object, **kwargs: object) -> Evidence:
         seen.append("no_auto_mount")
         if broken == "no_auto_mount":
-            raise FlotillaError("secret output", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+            raise FlotillaError("secret output", category=ErrorCategory.TRANSIENT, retryable=True)
         return Evidence(True, "independent test observation")
 
     platform.set_exec_handler(execute)
@@ -104,9 +104,7 @@ async def test_storage_checks_without_a_storage_sandbox_are_not_evidence(
     from flotilla.probe.checks import storage
 
     SharedTree(platform)
-    platform.inject_fault(
-        "create", FlotillaError("HTTP 500", stage="create", category=ErrorCategory.TRANSIENT, retryable=True)
-    )
+    platform.inject_fault("create", FlotillaError("HTTP 500", category=ErrorCategory.TRANSIENT, retryable=True))
     run = _Run(platform, clock, SETTINGS, "test", STORAGE, "p1")
     results = await attempt(lambda: storage(run))
     assert isinstance(results, Evidence) and not results.held

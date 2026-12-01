@@ -59,7 +59,7 @@ async def test_busy_is_not_replayed_or_wrapped(
     assert calls == 1
     assert attempt.sent and attempt.command_id is None
     assert error.value.category is ErrorCategory.TRANSIENT and error.value.retryable
-    assert error.value.stage == ("start" if background else "run")
+    assert error.value.stage is None  # a backend carries no stage
     assert "request_id=req-1" in str(error.value)
     assert "secret-error-body" not in str(error.value)
     assert "status=409 request_id=req-1 command_id= outcome=CommandBusy" in caplog.text
@@ -89,7 +89,7 @@ async def test_rate_limited_command_is_retried_and_not_wrapped(clock: ManualCloc
     assert error.value.category is ErrorCategory.RATE_LIMITED and error.value.retryable
     assert not isinstance(error.value, ExecOutcomeUnknown)
     assert attempt.sent and attempt.command_id is None
-    assert error.value.stage == ("start" if background else "run")
+    assert error.value.stage is None  # a backend carries no stage
 
 
 @pytest.mark.asyncio
@@ -198,9 +198,9 @@ async def test_other_conflicts_stay_invalid(
         http = Http(client, clock, prefix=PREFIX)
         with pytest.raises(FlotillaError) as error:
             await clock.run(
-                http.stream_post(path, json={}, stage="run", deadline_s=10)
+                http.stream_post(path, json={}, deadline_s=10)
                 if stream
-                else http.request(method, path, stage="run", idempotent=True)
+                else http.request(method, path, idempotent=True)
             )
     assert error.value.category is ErrorCategory.INVALID and not error.value.retryable
 

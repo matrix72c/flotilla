@@ -140,7 +140,7 @@ class MyCloudBackend:
 
 The core calls only these methods. Each docstring in `base.py` is the authoritative contract; the points below are the ones implementations most often get wrong.
 
-**Error classification.** Raise `FlotillaError(message, stage=..., category=..., retryable=...)` for every platform failure. The category drives core decisions:
+**Error classification.** Raise `FlotillaError(message, category=..., retryable=...)` for every platform failure, without a stage: a backend does not know which stage of a trial the call belongs to, and the core attributes the failure where it makes the call. Raise the error as it is; do not wrap it in another class, since the core sets the stage on the error itself and callers rely on subclasses such as `ExecOutcomeUnknown`. The category drives core decisions:
 
 | Category | Meaning |
 |---|---|

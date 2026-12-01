@@ -48,7 +48,7 @@ async def test_end_log_says_a_sent_request_was_waiting_for_the_status_line(
 
     caplog.set_level(logging.DEBUG, logger="flotilla.platform.opensandbox.http")
     with pytest.raises(FlotillaError):
-        await _http(httpx.MockTransport(handler), clock).stream_post("/command", json={}, stage="run", deadline_s=10)
+        await _http(httpx.MockTransport(handler), clock).stream_post("/command", json={}, deadline_s=10)
     record = _end_log(caplog)
     assert record.levelno == logging.WARNING
     message = record.getMessage()
@@ -66,7 +66,7 @@ async def test_end_log_says_when_no_connection_was_assigned(
 
     caplog.set_level(logging.DEBUG, logger="flotilla.platform.opensandbox.http")
     with pytest.raises(FlotillaError):
-        await _http(httpx.MockTransport(handler), clock).stream_post("/command", json={}, stage="run", deadline_s=10)
+        await _http(httpx.MockTransport(handler), clock).stream_post("/command", json={}, deadline_s=10)
     message = _end_log(caplog).getMessage()
     assert "status=None" in message
     assert "phases=none" in message
@@ -84,7 +84,7 @@ async def test_end_log_marks_a_request_that_got_its_status_line(
         return httpx.Response(200, content=b'{"type":"execution_complete"}\n')
 
     caplog.set_level(logging.DEBUG, logger="flotilla.platform.opensandbox.http")
-    text = await _http(httpx.MockTransport(handler), clock).stream_post("/command", json={}, stage="run", deadline_s=10)
+    text = await _http(httpx.MockTransport(handler), clock).stream_post("/command", json={}, deadline_s=10)
     assert text == '{"type":"execution_complete"}\n'
     record = _end_log(caplog)
     assert record.levelno == logging.DEBUG
@@ -97,7 +97,7 @@ async def test_end_log_marks_a_request_that_got_its_status_line(
 def test_a_plain_text_404_is_not_found_at_once(text: str) -> None:
     # The proxy's answer for a deleted sandbox gets no reading of its own: like execd's unknown route it is
     # `not_found`, neither retried nor looked up.
-    error = Http.error(httpx.Response(404, text=text), stage="run", method="GET", path=PREFIX + "/ready")
+    error = Http.error(httpx.Response(404, text=text), method="GET", path=PREFIX + "/ready")
     assert type(error) is FlotillaError
-    assert error.category is ErrorCategory.NOT_FOUND and not error.retryable and error.stage == "run"
+    assert error.category is ErrorCategory.NOT_FOUND and not error.retryable and error.stage is None
     assert str(error) == f"GET {PREFIX}/ready: HTTP 404"
