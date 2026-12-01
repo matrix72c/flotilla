@@ -78,13 +78,15 @@ def parse_events(text: str) -> list[dict[str, Any]]:
 def fold_exec(events: Sequence[Mapping[str, Any]]) -> ExecResult:
     """Accumulate stdout/stderr and normalize the exit code and timeout.
 
-    Output is rebuilt by line: execd sends one event per line with the line ending stripped and `"\n"` for blank
-    lines, so `\n` is appended to other events. This is lossy -- `\r` becomes `\n` and an unterminated last line
-    gains `\n`; line-based callers (directory listing, log tails, address parsing) are unaffected, but byte-exact
-    output must be written to a file and fetched with `read_file`.
+    Output is the event texts joined verbatim: each carries its own line terminator, and `\r` survives. What is
+    lost is only what the transport already lost -- non-UTF-8 bytes become U+FFFD -- plus the order of the two
+    output streams, which execd delivers as separate channels. Byte-exact needs beyond that must be written to
+    a file and fetched with `read_file`.
 
-    `error.evalue` (or flat `evalue`) must be an integer; success requires `execution_complete`.
-    A missing or invalid terminal event raises ExecOutcomeUnknown with partial output. A negative exit code only
+    `error.evalue` (or flat `evalue`) must be an integer; success requires `execution_complete`. An error event
+    reporting a foreground process that never started (`CommandExecError` without `exit_code`, with a fork/exec
+    or lookup failure as the reason) is a definite failure: nonzero exit code, the reason in stderr. Any other
+    missing or invalid terminal event raises ExecOutcomeUnknown with partial output. A negative exit code only
     means signal termination and cannot alone confirm a timeout; the runtime sets timed_out from the local
     deadline plus confirmed remote termination.
     """
@@ -99,14 +101,20 @@ def fold_exec(events: Sequence[Mapping[str, Any]]) -> ExecResult:
         if kind == "init":
             command_id = ev.get("text")
         elif kind == "stdout":
-            stdout.append(_line(ev))
+            stdout.append(str(ev.get("text") or ""))
         elif kind == "stderr":
-            stderr.append(_line(ev))
+            stderr.append(str(ev.get("text") or ""))
         elif kind == "execution_complete":
             completed = True
         elif kind == "error":
             exit_code = _error_exit_code(ev)
-            invalid_error = exit_code is None
+            if exit_code is None:
+                not_started = _not_started_reason(ev)
+                if not_started is None:
+                    invalid_error = True
+                else:
+                    stderr.append(not_started)
+                    exit_code = NOT_STARTED_EXIT_CODE
     if invalid_error or (exit_code is None and not completed):
         raise ExecOutcomeUnknown(
             "execd stream has no valid terminal result",
@@ -124,12 +132,6 @@ def fold_exec(events: Sequence[Mapping[str, Any]]) -> ExecResult:
     )
 
 
-def _line(event: Mapping[str, Any]) -> str:
-    # execd before 1.1.1 strips line terminators (a blank line arrives as "\n"); 1.1.1 and later keep them.
-    text = str(event.get("text") or "")
-    return text if text.endswith(("\n", "\r")) else text + "\n"
-
-
 def _error_exit_code(event: Mapping[str, Any]) -> int | None:
     """Exit code from an `error` event: nested `error.evalue`, else flat `evalue`; non-integer means unknown outcome."""
     err = event.get("error")
@@ -138,6 +140,27 @@ def _error_exit_code(event: Mapping[str, Any]) -> int | None:
         return int(str(value))
     except (TypeError, ValueError):
         return None
+
+
+#: Reasons a foreground process never started (Go's os/exec failures); the outcome is a definite failure.
+_NOT_STARTED_REASONS = ("no such file or directory", "permission denied", "executable file not found in $PATH")
+#: Exit code for a process that never started: the shell's not-found convention.
+NOT_STARTED_EXIT_CODE = 127
+
+
+def _not_started_reason(event: Mapping[str, Any]) -> str | None:
+    """Why a foreground command never started, or None when the outcome stays unknown.
+
+    Only `CommandExecError` without `exit_code` counts, and only these reasons: a fork that failed for lack of
+    resources is transient and is reported the same way, so it keeps the unknown outcome.
+    """
+    err = event.get("error")
+    if not isinstance(err, Mapping) or err.get("ename") != "CommandExecError" or err.get("exit_code") is not None:
+        return None
+    reason = err.get("evalue")
+    if isinstance(reason, str) and any(why in reason for why in _NOT_STARTED_REASONS):
+        return reason
+    return None
 
 
 def check_env_keys(env: Mapping[str, str]) -> None:
@@ -344,19 +367,22 @@ class Execd:
         raise ExecOutcomeUnknown("background start outcome is unknown", command_id=attempt.command_id)
 
     async def ping(self) -> None:
-        """`GET /ping`; raises `FlotillaError` until execd answers.
+        """`GET /ready`; raises `FlotillaError` until execd answers.
 
-        The platform reports Running while the proxy route and the guest's execd are still coming up; commands
-        are never retried, so the backend holds back the first request to each instance behind this ping.
+        `/ready` is execd's own readiness semantics, and it does not validate the command channel (the core's
+        no-op probe does). The platform reports Running while the proxy route and the guest's execd are still
+        coming up; commands are never retried, so the backend holds back the first request to each instance
+        behind this readiness query.
         """
-        await self._http.request("GET", "/ping", stage="run", idempotent=True)
+        await self._http.request("GET", "/ready", stage="run", idempotent=True)
 
     async def interrupt(self, pid: str) -> None:
         await self._http.request("DELETE", "/command", params={"id": pid}, stage="run", idempotent=False)
 
     async def process_status(self, pid: str) -> ProcessStatus:
         """`GET /command/status/{id}`. A 404 from execd (record lost), or for a sandbox the platform no longer lists,
-        gives `found=False`, which the core treats as `lost`."""
+        gives `found=False`, which the core treats as `lost`. An exited process's `error` is execd's reason (start
+        failure, signal, or exit status), which the core writes to the log when it observes the exit."""
         try:
             result = await self._http.request(
                 "GET", f"/command/status/{quote(pid, safe='')}", stage="run", idempotent=True
@@ -374,10 +400,16 @@ class Execd:
             raise FlotillaError(
                 "invalid command exit status", stage="run", category=ErrorCategory.TRANSIENT, retryable=True
             )
+        error = result.get("error")
+        if error is not None and not isinstance(error, str):
+            raise FlotillaError(
+                "invalid command status response", stage="run", category=ErrorCategory.TRANSIENT, retryable=True
+            )
         return ProcessStatus(
             found=True,
             running=bool(result.get("running")),
             exit_code=int(exit_code) if exit_code is not None else None,
+            error=error,
         )
 
     async def write_file(self, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
@@ -401,7 +433,8 @@ class Execd:
         These mounted system files can fail the download transport despite being readable in
         the sandbox. Route them explicitly, never retry an authorization/download failure via
         exec. Both paths use this instance's authenticated client and the existing root file
-        service identity. Base64 avoids fold_exec's lossy reconstruction of line endings.
+        service identity. Base64 also stays exact where fold_exec does not: non-UTF-8 bytes
+        would arrive as U+FFFD through the command stream.
         """
         if path in _SYSTEM_FILES:
             return await self._read_system_file(path)

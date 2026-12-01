@@ -78,9 +78,9 @@ def test_fold_exec_accumulates_and_completes() -> None:
     events = parse_events(
         _sse(
             '{"type":"init","text":"c"}',
-            '{"type":"stdout","text":"out1"}',
-            '{"type":"stderr","text":"err"}',
-            '{"type":"stdout","text":"out2"}',
+            '{"type":"stdout","text":"out1\\n"}',
+            '{"type":"stderr","text":"err\\n"}',
+            '{"type":"stdout","text":"out2\\n"}',
             '{"type":"execution_complete","execution_time":5}',
         )
     )
@@ -89,22 +89,13 @@ def test_fold_exec_accumulates_and_completes() -> None:
     assert result.stdout == b"out1\nout2\n" and result.stderr == b"err\n"
 
 
-def test_fold_exec_restores_lines() -> None:
-    # NDJSON output shape: `printf 'a\n\nb\rc\nd'` yields events a, "\n", b, c, d (one per line with line
-    # endings stripped; blank lines send "\n").
-    texts = ["a", "\n", "b", "c", "d"]
-    events = [{"type": "stdout", "text": t} for t in texts] + [{"type": "execution_complete"}]
-    # Lossy reconstruction: \r becomes \n and the last line gets \n; splitting into lines matches the original.
-    assert fold_exec(events).stdout == b"a\n\nb\nc\nd\n"
-    assert fold_exec(events).stdout.decode().splitlines() == ["a", "", "b", "c", "d"]
-
-
-def test_fold_exec_keeps_terminated_lines() -> None:
-    # execd 1.1.1+ keeps each line's terminator; it must not be doubled.
+def test_fold_exec_joins_event_text_verbatim() -> None:
+    # Each event carries its own terminator and `\r` survives (CRLF arrives as `x\r` then `\n`); an
+    # unterminated last line stays unterminated instead of gaining `\n`.
     texts = ["a\n", "\n", "b\r", "c\r\n", "d"]
     events = [{"type": "stdout", "text": t} for t in texts] + [{"type": "stderr", "text": "e\n"}]
     result = fold_exec([*events, {"type": "execution_complete"}])
-    assert result.stdout == b"a\n\nb\rc\r\nd\n"
+    assert result.stdout == b"a\n\nb\rc\r\nd"
     assert result.stdout.decode().splitlines() == ["a", "", "b", "c", "d"]
     assert result.stderr == b"e\n"
 
@@ -113,6 +104,42 @@ def test_fold_exec_error_exit_code() -> None:
     events = parse_events(_sse('{"type":"error","error":{"ename":"CommandExecError","evalue":"7"}}'))
     result = fold_exec(events)
     assert result.exit_code == 7 and not result.timed_out
+
+
+def test_fold_exec_runtime_failure_carries_exit_code() -> None:
+    # The deployed shape for a process that ran and failed: a numeric `exit_code` field alongside `evalue`.
+    event = json.dumps({"type": "error", "error": {"ename": "CommandExecError", "evalue": "7", "exit_code": 7}})
+    assert fold_exec(parse_events(_sse(event))).exit_code == 7
+
+
+@pytest.mark.parametrize(
+    "evalue",
+    [
+        "fork/exec /nonexistent/probe-bin: no such file or directory",
+        "fork/exec /tmp/noexec: permission denied",
+        'exec: "probe-tool": executable file not found in $PATH',
+    ],
+)
+def test_fold_exec_process_never_started_is_a_definite_failure(evalue: str) -> None:
+    # The foreground process never started, so nothing ran: a nonzero exit with the reason in stderr,
+    # not an unknown outcome.
+    event = json.dumps({"type": "error", "error": {"ename": "CommandExecError", "evalue": evalue}})
+    result = fold_exec(parse_events(_sse(event)))
+    assert result.exit_code != 0 and not result.timed_out
+    assert result.stderr.decode() == evalue
+
+
+@pytest.mark.parametrize(
+    "evalue",
+    [
+        "fork: resource temporarily unavailable",  # a fork that failed for lack of resources is transient
+        "some unclassified failure text",
+    ],
+)
+def test_fold_exec_text_error_value_without_start_reason_stays_unknown(evalue: str) -> None:
+    event = json.dumps({"type": "error", "error": {"ename": "CommandExecError", "evalue": evalue}})
+    with pytest.raises(ExecOutcomeUnknown):
+        fold_exec(parse_events(_sse(event)))
 
 
 def test_fold_exec_flat_error_value() -> None:
@@ -130,7 +157,7 @@ def test_fold_exec_truncated_stream_is_failure() -> None:
     # Neither error nor execution_complete: stream truncated, treated as failure exit code 1.
     with pytest.raises(ExecOutcomeUnknown) as error:
         fold_exec(parse_events(_sse('{"type":"stdout","text":"partial"}')))
-    assert error.value.stdout == b"partial\n"
+    assert error.value.stdout == b"partial"
     assert not error.value.retryable
 
 
@@ -223,14 +250,14 @@ async def test_exec_streams_and_folds(clock: ManualClock) -> None:
             headers={"Content-Type": "text/event-stream"},
             content=_sse(
                 '{"type":"init","text":"cmd-9"}',
-                '{"type":"stdout","text":"ok"}',
+                '{"type":"stdout","text":"ok\\n"}',
                 '{"type":"execution_complete"}',
             ),
         )
 
     secret = "s3cr'et value"
     result = await clock.run(_execd(handler, clock).exec(_proc(("echo", "ok"), env={"K": secret}, timeout_s=5.0)))
-    assert result.exit_code == 0 and result.stdout == b"ok\n"
+    assert result.exit_code == 0 and result.stdout == b"ok\n"  # each event carries its own terminator
     # One request; values only in envs, only names in argv; timeout in milliseconds; carries uid/gid.
     assert len(posts) == 1
     assert posts[0]["envs"] == {"K": secret}
@@ -308,6 +335,30 @@ async def test_exec_command_not_retried(clock: ManualClock) -> None:
     assert calls == 1 and exc.value.category is ErrorCategory.TRANSIENT  # command execution is not idempotent
 
 
+@pytest.mark.asyncio
+async def test_exec_rejected_request_is_a_definite_failure(clock: ManualClock) -> None:
+    # execd validates the request before anything runs: a 400 (a cwd that does not exist, an undefined $VAR)
+    # is a definite INVALID failure, not an unknown outcome, and is not retried.
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            400,
+            json={
+                "code": "INVALID_REQUEST_BODY",
+                "message": "invalid request, validation error working directory does not exist: /no/such/dir",
+            },
+        )
+
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(_execd(handler, clock).exec(_proc(("pwd",), timeout_s=5.0)))
+    assert calls == 1
+    assert not isinstance(exc.value, ExecOutcomeUnknown)
+    assert exc.value.category is ErrorCategory.INVALID and not exc.value.retryable
+
+
 # ───────────────────────────── start_process / process_status ─────────────────────────────
 
 
@@ -328,7 +379,7 @@ async def test_process_status_running(clock: ManualClock) -> None:
         return httpx.Response(200, json={"id": "bg-42", "running": True, "exit_code": None})
 
     status = await clock.run(_execd(handler, clock).process_status("bg-42"))
-    assert status.found and status.running and status.exit_code is None
+    assert status.found and status.running and status.exit_code is None and status.error is None
 
 
 @pytest.mark.asyncio
@@ -338,6 +389,44 @@ async def test_process_status_finished(clock: ManualClock) -> None:
 
     status = await clock.run(_execd(handler, clock).process_status("bg-42"))
     assert status.found and not status.running and status.exit_code == 0
+
+
+@pytest.mark.asyncio
+async def test_process_status_carries_the_exit_reason(clock: ManualClock) -> None:
+    # A background start that failed gives `exit_code` 255 with execd's reason for it.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "bg-42",
+                "running": False,
+                "exit_code": 255,
+                "error": "fork/exec /x: no such file or directory",
+            },
+        )
+
+    status = await clock.run(_execd(handler, clock).process_status("bg-42"))
+    assert status.found and not status.running and status.exit_code == 255
+    assert status.error == "fork/exec /x: no such file or directory"
+
+
+@pytest.mark.asyncio
+async def test_process_status_rejects_a_non_string_error(clock: ManualClock) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"running": False, "exit_code": 1, "error": 3})
+
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(_execd(handler, clock).process_status("bg-x"))
+    assert exc.value.category is ErrorCategory.TRANSIENT and exc.value.retryable
+
+
+@pytest.mark.asyncio
+async def test_ping_targets_ready(clock: ManualClock) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/ready"
+        return httpx.Response(200)
+
+    await clock.run(_execd(handler, clock).ping())
 
 
 @pytest.mark.asyncio

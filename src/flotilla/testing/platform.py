@@ -213,6 +213,7 @@ class _Process:
     spec: ProcessSpec
     running: bool = True
     exit_code: int | None = None
+    error: str | None = None
 
 
 @dataclass
@@ -317,11 +318,12 @@ class FakePlatform:
         """Snapshot of all live instances (not subject to the `list` visibility delay), for assertions."""
         return [self._snapshot(inst) for inst in self._instances.values()]
 
-    def finish_process(self, iid: str, pid: str, exit_code: int) -> None:
-        """Move a background process to exited."""
+    def finish_process(self, iid: str, pid: str, exit_code: int, error: str | None = None) -> None:
+        """Move a background process to exited, optionally with the exec daemon's reason for the exit."""
         proc = self._instances[iid].processes[pid]
         proc.running = False
         proc.exit_code = exit_code
+        proc.error = error
 
     def iids(self) -> list[str]:
         """IDs of currently existing (not deleted) instances, in creation order."""
@@ -534,7 +536,7 @@ class FakePlatform:
         proc = inst.processes.get(pid)
         if proc is None:
             return ProcessStatus(found=False, running=False, exit_code=None)
-        return ProcessStatus(found=True, running=proc.running, exit_code=proc.exit_code)
+        return ProcessStatus(found=True, running=proc.running, exit_code=proc.exit_code, error=proc.error)
 
     async def ping(self, handle: InstanceHandle) -> None:
         # The daemon answers as long as the instance exists, whatever the command channel does: a stalled `exec`

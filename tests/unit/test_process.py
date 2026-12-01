@@ -4,6 +4,7 @@ readiness."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
@@ -99,10 +100,12 @@ def _started(platform: FakePlatform, handles: dict[str, InstanceHandle], service
     return bool(platform.pids(handles[service].iid))
 
 
-def _finish(platform: FakePlatform, handles: dict[str, InstanceHandle], service: str, exit_code: int) -> None:
+def _finish(
+    platform: FakePlatform, handles: dict[str, InstanceHandle], service: str, exit_code: int, error: str | None = None
+) -> None:
     """Make the service's main process exit with `exit_code` (each fake unit has at most one background process)."""
     [pid] = platform.pids(handles[service].iid)
-    platform.finish_process(handles[service].iid, pid, exit_code)
+    platform.finish_process(handles[service].iid, pid, exit_code, error=error)
 
 
 # ───────────────────────────── Single service ─────────────────────────────
@@ -204,6 +207,24 @@ async def test_process_exit_during_healthcheck_fails_fast(platform: FakePlatform
         await clock.run(task)
     assert "exited during healthcheck (exit code 137)" in str(exc.value) and exc.value.category is ErrorCategory.SERVICE
     assert script.checks("db") == 1  # does not wait for all 100
+
+
+@pytest.mark.asyncio
+async def test_the_exec_daemon_exit_reason_reaches_the_log(
+    platform: FakePlatform, clock: ManualClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A process that never started leaves nothing in the log tail, so execd's `error` is the only record of why.
+    plan = _plan({"db": _unit(healthcheck=_hc(retries=100))})
+    script = Script(platform)
+    script.health["db"] = [FAIL]
+    handles = await _handles(platform, script, plan)
+    task = asyncio.create_task(process.start_all(platform, clock, plan, handles))
+    await clock.advance(1.0)
+    with caplog.at_level(logging.WARNING, logger="flotilla.core.process"):
+        _finish(platform, handles, "db", 255, error="fork/exec /gone: no such file or directory")
+        with pytest.raises(FlotillaError):
+            await clock.run(task)
+    assert any("fork/exec /gone: no such file or directory" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.asyncio

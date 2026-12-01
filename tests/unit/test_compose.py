@@ -143,6 +143,14 @@ def test_rejections_report_field_path(svc: dict[str, Any], path: str) -> None:
     assert path in _paths(p, "reject"), p.findings
 
 
+@pytest.mark.parametrize("field", ["tty", "stdin_open"])
+def test_tty_and_stdin_open_are_a_platform_gap(field: str) -> None:
+    # Both only mean "give the process a pty", and the sandbox API exposes no terminal allocation.
+    p = _norm({"app": {"image": "a", field: True}})
+    assert f"services.app.{field}" in _paths(p, "reject")
+    assert any(f.reason.endswith("no terminal allocation") for f in p.findings if f.path == f"services.app.{field}")
+
+
 def test_read_only_is_preserved_for_every_service() -> None:
     proxy = {"image": "kali", "entrypoint": ["python3", "/opt/model-api-proxy/proxy.py"], "read_only": True}
     p = _norm({"model-api-proxy": proxy})

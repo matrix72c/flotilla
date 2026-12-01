@@ -79,7 +79,7 @@ A field marked `mixed` spans categories: some of its values belong in one, some 
 | `command`, `entrypoint` | Supported (string form is split like a shell word list, without a shell). Docker semantics: `entrypoint` drops the image `CMD` |
 | `environment` | Supported, including names Docker accepts that are not shell identifiers (`discovery.type`). A key without a value (inherit from host) is rejected: there is no host environment |
 | `env_file` | A path or list of paths inside `environment/`, in short or long (`path`, `required`) form. Paths must be literal and stay inside the task. `environment` entries win |
-| `working_dir` | Supported |
+| `working_dir` | Supported as an absolute literal path. Relative paths, a leading `~`, and `$` are rejected: the exec channel would expand or resolve them for its own daemon, not the sandbox |
 | `user` | Supported; resolved to numeric uid/gid from the image |
 | `depends_on` | List or map. Conditions `service_started`, `service_healthy`, `service_completed_successfully`, and `required` are supported; `restart` is equivalent (services are never restarted) |
 | `healthcheck` | `test`, `interval`, `timeout`, `retries`, `start_period`, `start_interval`, `disable`. `test` must be given (inheriting the image's test is rejected); `["NONE"]` or `disable: true` turns the image's healthcheck off |
@@ -104,7 +104,7 @@ A field marked `mixed` spans categories: some of its values belong in one, some 
 | `dns`, `dns_search`, `dns_opt` | Rejected (docker-internal): cluster DNS is fixed and always reachable; a task-supplied resolver would fight the egress policy |
 | `platform`, `memswap_limit`, `domainname` | Rejected (docker-internal): planning pins every image to a digest, which fixes `platform`; swap is not separately accountable; an NIS domain has no counterpart |
 | `pid`, `ipc`, `userns_mode`, `runtime`, `cgroup` | Rejected (no-model): one sandbox runs exactly one container, so `pid`/`ipc` sharing has no peer and the sandbox is already the isolation domain. The runtime and cgroup placement are deployment properties |
-| `tty`, `stdin_open` | Rejected (unimplemented): both require a pty |
+| `tty`, `stdin_open` | Rejected (platform-gap): both require a pty, and the sandbox API exposes no terminal allocation |
 | `devices` | Only `/dev/fuse`, `/dev/kvm` and `/dev/net/tun`, at the same path with `rwm` (the default). The service runs on the privileged runtime with the matching platform extension, written per instance so one service can hold a device without every sandbox carrying it; a runtime that cannot host the device refuses the create request carrying its extension. Read-only rootfs, tmpfs and `shm_size` are not available on that runtime. Trial volumes such a service mounts writable are opened to every identity (`chmod -R a+rwX`), because its root does not own anchor-created storage. Other devices are rejected (unsafe) |
 | `cap_add` | Only `[NET_ADMIN]` together with `/dev/net/tun` (equivalent: root in the privileged runtime holds it in the sandbox network namespace). Other capabilities are rejected (unsafe) |
 | `extends`, `profiles`, `secrets`, `configs`, `scale` | Rejected (unimplemented): each would expand into something the model already has — merged documents, mounts, or several sandboxes. The parser never expands `extends`, so it is reported by name rather than acted on |

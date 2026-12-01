@@ -587,7 +587,7 @@ async def test_exec_routes_through_proxy_prefix(clock: ManualClock, caps: Capabi
 
     def handler(request: httpx.Request) -> httpx.Response:
         paths.append(request.url.path)
-        if request.url.path.endswith("/ping"):
+        if request.url.path.endswith("/ready"):
             return httpx.Response(200)
         return httpx.Response(200, content=b'{"type":"init","text":"c"}\n\n{"type":"execution_complete"}\n\n')
 
@@ -598,7 +598,7 @@ async def test_exec_routes_through_proxy_prefix(clock: ManualClock, caps: Capabi
     assert result.exit_code == 0
     # The readiness ping (once per instance), then one command request (env travels in the request envs, no env
     # file written first); both go to that instance's execd proxy prefix.
-    assert paths == ["/v1/sandboxes/sb-1/proxy/44772/ping", "/v1/sandboxes/sb-1/proxy/44772/command"]
+    assert paths == ["/v1/sandboxes/sb-1/proxy/44772/ready", "/v1/sandboxes/sb-1/proxy/44772/command"]
 
 
 @pytest.mark.asyncio
@@ -876,7 +876,7 @@ async def test_internal_address_is_read_inside_the_sandbox_without_a_pod_ip(
             text = "default via 10.0.1.1 dev eth0" if "route" in argv else "2: eth0 inet 10.0.1.9/24 scope global eth0"
             event = json.dumps({"type": "stdout", "text": text})
             return httpx.Response(200, content=f'{event}\n\n{{"type":"execution_complete"}}\n\n'.encode())
-        if request.method == "GET" and not path.endswith("/ping"):
+        if request.method == "GET" and not path.endswith("/ready"):
             return httpx.Response(200, json={"id": "sb-1", "status": {"state": "Running"}})
         return httpx.Response(200)
 
@@ -916,7 +916,7 @@ async def test_execd_settings_reach_command_and_upload(clock: ManualClock, caps:
     await clock.run(platform.write_file(handle, "/etc/hosts", b"x", mode=0o644, uid=0, gid=0))
     prefix = "/v1/sandboxes/sb-1/proxy/44772"
     assert [path for path, _ in seen] == [
-        f"{prefix}/ping",
+        f"{prefix}/ready",
         f"{prefix}/command",
         f"{prefix}/v1/filesystem/0/0/files/upload",
     ]
@@ -952,20 +952,20 @@ def _execd_ready(path: str) -> httpx.Response:
 @pytest.mark.asyncio
 async def test_first_request_to_an_instance_waits_for_execd(clock: ManualClock, caps: Capabilities) -> None:
     # The platform reports Running before the proxy route is active and before the guest's execd answers, and a
-    # command is never retried: the first request to an instance waits for `/ping`, once per instance.
+    # command is never retried: the first request to an instance waits for `/ready`, once per instance.
     sent: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         sent.append(f"{request.method} {path}")
-        if path.endswith("/ping"):
+        if path.endswith("/ready"):
             return ROUTE_NOT_ACTIVE if len(sent) <= 2 else httpx.Response(200)
         return _execd_ready(path)
 
     platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
     handle = await clock.run(platform.create(_spec("db")))
     await clock.run(platform.exec(handle, ProcessSpec(("true",), 0, 0, "/", {}, 5)))
-    assert sent == [f"GET {PROXY}/ping"] * 3 + [f"POST {PROXY}/command"]
+    assert sent == [f"GET {PROXY}/ready"] * 3 + [f"POST {PROXY}/command"]
     assert clock.monotonic() == pytest.approx(2.0)  # two refused pings, one second apart
     await clock.run(platform.write_file(handle, "/tmp/f", b"x", mode=0o644, uid=0, gid=0))
     await clock.run(platform.read_file(handle, "/tmp/f"))
@@ -987,7 +987,7 @@ async def test_readiness_wait_is_bounded(clock: ManualClock, caps: Capabilities)
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal pings
-        if request.url.path.endswith("/ping"):
+        if request.url.path.endswith("/ready"):
             pings += 1
             return ROUTE_NOT_ACTIVE
         return _execd_ready(request.url.path)
@@ -1036,7 +1036,7 @@ async def test_deleted_sandbox_is_not_found_through_the_proxy(clock: ManualClock
     assert error.value.category is ErrorCategory.NOT_FOUND and not error.value.retryable
     # The message carries the request's path, which starts at the proxy prefix.
     assert str(error.value) == f"POST {PROXY.removeprefix('/v1')}/command: HTTP 404"
-    assert sent == [f"GET {PROXY}/command/status/cmd", f"GET {PROXY}/ping", f"POST {PROXY}/command"]
+    assert sent == [f"GET {PROXY}/command/status/cmd", f"GET {PROXY}/ready", f"POST {PROXY}/command"]
     assert clock.monotonic() == 0.0
 
 

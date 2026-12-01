@@ -29,6 +29,28 @@ def test_share_mount_conflict(caps: Capabilities) -> None:
     assert _rejects(scan(_project(svc), caps))
 
 
+@pytest.mark.parametrize(
+    ("cwd", "mentions"),
+    [
+        ("relative/path", "absolute"),
+        ("~/work", "~"),
+        ("/work/$HOME", "$"),
+        ("/literal", None),
+    ],
+)
+def test_working_dir_the_exec_channel_would_reinterpret_is_rejected(
+    caps: Capabilities, cwd: str, mentions: str | None
+) -> None:
+    # execd expands `$NAME` in a working directory (an undefined name is refused), expands a leading `~` for
+    # its own user, and resolves a relative path against itself; the same rejection now happens at inspection.
+    findings = scan(_project({"a": {"image": "a", "working_dir": cwd}}), caps)
+    rejected = [f for f in findings if f.path == "services.a.working_dir" and f.kind == "reject"]
+    if mentions is None:
+        assert not rejected
+    else:
+        assert len(rejected) == 1 and mentions in rejected[0].reason
+
+
 @pytest.mark.parametrize("kind", ["volume", "bind"])
 def test_read_only_tmp_is_rejected(caps: Capabilities, kind: str) -> None:
     source = "data" if kind == "volume" else "./data"
