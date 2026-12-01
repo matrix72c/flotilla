@@ -275,6 +275,26 @@ def test_map_status(status: int, code: str | None, category: ErrorCategory, retr
     assert map_status(status, code) == (category, retryable)
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "error chmoding file /tmp/f: permission denied",
+        "error moving file: file already exists",
+        "error removing file /tmp/d: is a directory",
+        "failed to lookup user 4242: user: unknown user 4242",
+        "failed to lookup group 4242: group: unknown group 4242",
+    ],
+)
+def test_map_status_a_500_naming_a_definite_refusal_is_invalid(message: str) -> None:
+    # The file routes answer 500 with the reason only in the message; these are refusals, not transient faults.
+    assert map_status(500, "RUNTIME_ERROR", message) == (ErrorCategory.INVALID, False)
+
+
+@pytest.mark.parametrize("message", [None, "internal error", "something broke"])
+def test_map_status_a_500_without_a_refusal_stays_transient(message: str | None) -> None:
+    assert map_status(500, None, message) == (ErrorCategory.TRANSIENT, True)
+
+
 def _http(handler: Callable[[httpx.Request], httpx.Response], clock: ManualClock) -> Http:
     client = httpx.AsyncClient(base_url="http://os.test/v1", transport=httpx.MockTransport(handler))
     return Http(client, clock, RetryPolicy(attempts=4, initial_s=1.0, cap_s=4.0))
@@ -351,6 +371,23 @@ async def test_definite_error_is_not_retried(clock: ManualClock) -> None:
         await clock.run(_http(handler, clock).request("GET", "/sandboxes/x", stage="run", idempotent=True))
     assert calls == 1 and exc.value.category is ErrorCategory.NOT_FOUND
     assert "no such sandbox" not in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_a_500_naming_a_refusal_is_not_retried_even_when_idempotent(clock: ManualClock) -> None:
+    # A file route's 500 "permission denied" would otherwise be retried to the same refusal; the message
+    # classifies it, but the raw body still never enters the raised message.
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(500, json={"code": "RUNTIME_ERROR", "message": "error accessing file: permission denied"})
+
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(_http(handler, clock).request("GET", "/files/download", stage="run", idempotent=True))
+    assert calls == 1 and exc.value.category is ErrorCategory.INVALID and not exc.value.retryable
+    assert "permission denied" not in str(exc.value)
 
 
 @pytest.mark.asyncio

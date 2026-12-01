@@ -61,8 +61,13 @@ def _safe_id(value: str | None) -> str:
     return value if value and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", value) else ""
 
 
-def map_status(status: int, code: str | None) -> tuple[ErrorCategory, bool]:
-    """HTTP status and platform error code -> (category, retryable reported to callers)."""
+#: A 500 whose message names a definite refusal. The file routes report these as `RUNTIME_ERROR` with no code of
+#: their own, so the message text is the only signal; classifying them INVALID means the request is not retried.
+_DEFINITE_REFUSALS = ("permission denied", "already exists", "is a directory", "unknown user", "unknown group")
+
+
+def map_status(status: int, code: str | None, message: str | None = None) -> tuple[ErrorCategory, bool]:
+    """HTTP status, platform error code, and error message -> (category, retryable reported to callers)."""
     if status == 429:
         # The manual's quota refusal is a capacity limit: backing off and retrying in place cannot free it.
         if code == "QUOTA_EXCEEDED":
@@ -73,6 +78,8 @@ def map_status(status: int, code: str | None) -> tuple[ErrorCategory, bool]:
     if status == 501:
         return ErrorCategory.INVALID, False
     if status >= 500:
+        if message and any(refusal in message.lower() for refusal in _DEFINITE_REFUSALS):
+            return ErrorCategory.INVALID, False
         return ErrorCategory.TRANSIENT, True
     return ErrorCategory.INVALID, False
 
@@ -437,10 +444,11 @@ class Http:
         response: httpx.Response, *, stage: Stage, method: str, path: str, command: bool = False
     ) -> FlotillaError:
         try:
-            code, _detail = error_fields(response.json())
+            code, detail = error_fields(response.json())
         except ValueError:
-            code, _detail = None, None
-        category, retryable = map_status(response.status_code, code)
+            code, detail = None, None
+        # `detail` only feeds the classification; the raised message stays free of raw response bodies.
+        category, retryable = map_status(response.status_code, code, detail)
         safe_code = code if code and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code) else None
         safe_id = _safe_id(response.headers.get("x-request-id"))
         message = f"{method} {path}: HTTP {response.status_code}"

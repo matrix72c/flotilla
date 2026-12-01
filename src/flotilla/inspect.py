@@ -136,6 +136,7 @@ def scan(
     if env_dir is not None:
         findings.extend(_input_paths(project, Path(env_dir)))
         findings.extend(_bind_sources(project, env_dir))
+    findings.extend(_working_dirs(project))
     findings.extend(_share_conflicts(project))
     return tuple(findings)
 
@@ -183,6 +184,30 @@ def _share_conflicts(project: Project) -> list[Finding]:
             out.append(
                 Finding(f"services.{name}.working_dir", "reject", "working directory conflicts with a reserved mount")
             )
+    return out
+
+
+def _working_dirs(project: Project) -> list[Finding]:
+    """Reject working directories the exec channel would not take literally.
+
+    execd expands `$NAME` (an undefined name is refused outright), expands a leading `~` for its own user, and
+    resolves a relative path against itself; the rejection is the same one the first exec would raise, moved
+    here where it costs nothing.
+    """
+    out: list[Finding] = []
+    for name, svc in project.services.items():
+        cwd = svc.working_dir
+        if cwd is None:
+            continue
+        if cwd.startswith("~"):
+            why = "starts with ~, which the exec channel expands for its own user"
+        elif "$" in cwd:
+            why = "contains $, which the exec channel expands as a variable"
+        elif not cwd.startswith("/"):
+            why = "must be an absolute path; the exec channel resolves a relative one against itself"
+        else:
+            continue
+        out.append(Finding(f"services.{name}.working_dir", "reject", why))
     return out
 
 
