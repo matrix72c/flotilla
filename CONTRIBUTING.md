@@ -40,7 +40,7 @@ Shared test clocks, fixtures, fake builders, and the fake platform are in `src/f
 - Add behavior tests for fixes, especially around cancellation, uncertain outcomes, publication, and cleanup ownership.
 - Comments, docstrings, messages, and documentation are written in English. Comments explain reasons and invariants rather than restating the code.
 - Error messages start lowercase, have no trailing period, and never include credentials, command output, or full configuration objects.
-- Update the docs and [CHANGELOG.md](CHANGELOG.md) when behavior, public API, or configuration changes.
+- Update the docs when behavior, public API, or configuration changes.
 - Changes to the support matrix (Python, Harbor, or OpenSandbox protocol versions) need acceptance evidence on a real deployment; mention this in the pull request so a maintainer can run it.
 
 ## Pull requests
