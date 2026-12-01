@@ -83,7 +83,7 @@ Planning reads image configs through one reader, held for as long as the deploym
 
 ## One client per process
 
-Create one `Flotilla` per process and keep it for the process lifetime. It owns an anchor sandbox, a background event loop thread for renewal and cleanup, and the config's concurrency limits. Do not share one across processes, and do not create one per episode.
+Create one `Flotilla` per process and keep it for the process lifetime. It owns a background event loop thread for renewal and cleanup, and the config's concurrency limits; it keeps no sandbox of its own. Do not share one across processes, and do not create one per episode.
 
 ```python
 from flotilla import RuntimeEvent
@@ -131,7 +131,7 @@ Before opening many environments, compute what they will reserve. This is local 
 
 ```python
 per_episode = fleet.reservation(plan).instances  # services x 2: one active generation plus one for retries
-overhead = fleet.client_reservation().instances  # the anchor
+overhead = fleet.client_reservation().instances  # 0: a client keeps no sandbox of its own
 ```
 
 Use these numbers when sizing a worker pool against `limits.instance_budget` and `limits.trial_concurrency`, especially when one episode opens a main and a verifier environment. They are upper bounds computed locally, not a remote quota check. Flotilla also enforces the limits itself: excess opens wait in its admission queue for up to `admission_timeout` and then raise `AdmissionTimeout`. Time spent queued does not count against `startup_timeout`.
@@ -199,7 +199,7 @@ An adapter that opens an environment owns it and must release it. An adapter tha
 
 ## After a crash
 
-A process that dies without closing its client leaves its sandboxes and directories behind until their TTL expires. Run `flotilla gc --config /srv/platform.toml` from any machine that can read the platform TOML to collect them. GC finds launches both from `launches/` on shared storage and from sandbox labels, so a client that died before creating its directory is still found. It waits for two observations `gc_window` seconds apart before collecting a launch, so it never collects a live client. Use `--launch ID` only after confirming that client has exited. If GC cannot start its own anchor (for example, the anchor image cannot be pulled), it still deletes sandboxes by label, leaves directories in place, and exits 1.
+A process that dies without closing its client leaves its sandboxes behind until their TTL expires. `flotilla gc --config /srv/platform.toml`, from any machine that can read the platform TOML, deletes them and removes the launch directory; a client that closed normally leaves that directory behind too, and the same command collects it. GC finds launches both from `launches/` on shared storage and from sandbox labels, so a client that died before creating its directory is still found. A launch is collected when two observations at least `gc_window` seconds apart list no unit of it, so a live client is never collected. Use `--launch ID` only after confirming that client has exited: it skips the wait and refuses while a unit of the launch is still listed. If GC cannot start its own storage sandbox (for example, the storage image cannot be pulled), it still deletes sandboxes by label, leaves directories in place, and exits 1.
 
 ## Testing your integration
 

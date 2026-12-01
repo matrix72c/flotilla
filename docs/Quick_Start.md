@@ -28,8 +28,8 @@ sandbox_cidrs = ["10.42.0.0/16"]
 [storage]
 host_path = "/shared"
 
-[reaper]
-anchor_image = "registry.example.com/team/anchor@sha256:..."
+[storage_sandbox]
+image = "registry.example.com/team/flotilla-storage@sha256:..."
 ```
 
 ## 2. Measure the deployment's isolation

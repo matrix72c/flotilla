@@ -2,7 +2,7 @@
 
 This is a local infrastructure reference for OpenSandbox's Docker runtime, not evidence that your deployment passes isolation or filesystem contracts. Do not interpret example security waivers as measurements or a no-network guarantee.
 
-Tasks are published as static directories and resolved where they run. The Anchor is a scratch BusyBox image; no Compose executable, builder or Docker socket is needed anywhere, and a client needs registry read access only. Container `localhost` is not the host registry. Until the capability probe and cleanup pass on your actual deployment, stop before running tasks. See [Deployment](Deployment.md) for installed-package provisioning.
+Tasks are published as static directories and resolved where they run. The storage image is a scratch BusyBox image; no Compose executable, builder or Docker socket is needed anywhere, and a client needs registry read access only. Container `localhost` is not the host registry. Until the capability probe and cleanup pass on your actual deployment, stop before running tasks. See [Deployment](Deployment.md) for installed-package provisioning.
 
 ## Prerequisites
 
@@ -24,7 +24,7 @@ cd "$LOCAL"
 
 ## 1. Start a registry
 
-The anchor and probe images you build below need a registry the platform can pull from. Flotilla itself never builds or pushes task images; it only reads them. Docker treats `localhost` registries as trusted, so a plain local registry works:
+The storage and probe images you build below need a registry the platform can pull from. Flotilla itself never builds or pushes task images; it only reads them. Docker treats `localhost` registries as trusted, so a plain local registry works:
 
 ```sh
 docker run -d --name flotilla-registry -p 127.0.0.1:5000:5000 registry:2
@@ -88,18 +88,18 @@ Flotilla reads the same key from an environment variable. Export it in every she
 export FLOTILLA_OPENSANDBOX_CREDENTIAL="$(cat "$LOCAL/api_key")"
 ```
 
-## 3. Build the anchor and probe images
+## 3. Build the storage and probe images
 
-Build the native Anchor: a scratch image with the verified BusyBox. For this local HTTP registry, build locally and push through the locally configured Docker daemon:
+Build the storage image: a scratch image with the verified BusyBox. For this local HTTP registry, build locally and push through the locally configured Docker daemon:
 
 ```sh
-python -c 'from flotilla.anchor_build import AnchorBuildOptions, build_anchor
-build_anchor(AnchorBuildOptions(image="localhost:5000/flotilla/anchor:local"))'
-docker push localhost:5000/flotilla/anchor:local
+python -c 'from flotilla.storage_build import StorageBuildOptions, build_storage_image
+build_storage_image(StorageBuildOptions(image="localhost:5000/flotilla/storage:local"))'
+docker push localhost:5000/flotilla/storage:local
 "$FLOTILLA_REPO/images/probe/build.sh" localhost:5000/flotilla/probe:local --push
 ```
 
-The separate probe-image script is an optional operator example; a pre-provisioned compatible probe image also works. It needs Python socket/DNS tooling. Record each pushed remote manifest digest, not a local image ID. The native Anchor build and self-test need no framework checkout.
+The separate probe-image script is an optional operator example; a pre-provisioned compatible probe image also works. It needs Python socket/DNS tooling. Record each pushed remote manifest digest, not a local image ID. The storage image build and self-test need no framework checkout.
 
 ## 4. Write the platform file
 
@@ -135,8 +135,8 @@ external = []                          # sandboxes get no internet access
 # A single Docker host cannot provide these; see "What this setup does not provide".
 accept_insecure = ["inbound_isolation", "exec_auth", "no_auto_mount"]
 
-[reaper]
-anchor_image = "localhost:5000/flotilla/anchor@sha256:REPLACE_WITH_ANCHOR_DIGEST"
+[storage_sandbox]
+image = "localhost:5000/flotilla/storage@sha256:REPLACE_WITH_STORAGE_DIGEST"
 
 [limits]
 trial_concurrency = 4
@@ -254,4 +254,4 @@ For a deployment that does provide these, follow the [deployment guide](Deployme
 
 ## Using sudo
 
-If host Docker needs `sudo`, prefix the infrastructure commands above, or pass `DOCKER="sudo docker"` to `images/probe/build.sh` and `docker=("sudo", "docker")` to `AnchorBuildOptions`. Do not pass host credentials or a privileged Docker socket into task sandboxes.
+If host Docker needs `sudo`, prefix the infrastructure commands above, or pass `DOCKER="sudo docker"` to `images/probe/build.sh` and `docker=("sudo", "docker")` to `StorageBuildOptions`. Do not pass host credentials or a privileged Docker socket into task sandboxes.
