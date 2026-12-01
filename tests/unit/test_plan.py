@@ -13,7 +13,6 @@ from flotilla.models.plan import (
     Dependency,
     ExecContext,
     Healthcheck,
-    Mount,
     Network,
     TrialPlan,
     TrialVolume,
@@ -119,7 +118,7 @@ def test_external_mount_rejects_overlap(target: str, kind: str) -> None:
     mounts = [SharedVolume("external/data", target, True)]
     declared: tuple[TrialVolume, ...] = ()
     if kind == "volume":
-        unit = replace(unit, mounts=(Mount("data", "/data", True),))
+        unit = replace(unit, mounts=(SharedVolume("data", "/data", True),))
         declared = (TrialVolume("data"),)
     elif kind == "tmpfs":
         unit = replace(unit, tmpfs_mounts=(TmpfsMount("/data"),))
@@ -143,7 +142,7 @@ def test_external_mounts_are_service_scoped_and_not_trial_volumes() -> None:
     with pytest.raises(ValueError, match="read-only"):
         replace(plan, external_mounts={"app": (replace(mount, read_only=False),)}).validate()
     # Nested mounts inside one trial volume remain supported alongside disjoint external mounts.
-    unit = _unit(mounts=(Mount("v", "/data", True), Mount("v/b", "/data/b", True)))
+    unit = _unit(mounts=(SharedVolume("v", "/data", True), SharedVolume("v/b", "/data/b", True)))
     replace(plan, volumes=(TrialVolume("v"),), units={**plan.units, "app": unit}).validate()
 
 
@@ -160,8 +159,8 @@ def test_valid_plans_pass() -> None:
         lambda p: replace(p, depends_on={"app": {"ghost": Dependency("service_started")}}),
         lambda p: replace(p, depends_on={"app": {"app": Dependency("service_started")}}),
         lambda p: replace(p, external_units=frozenset({"ghost"})),
-        lambda p: replace(p, units={**p.units, "x": _unit(mounts=(Mount("vol", "/data", False),))}),
-        lambda p: replace(p, units={**p.units, "x": _unit(mounts=(Mount("binds/0", "/etc/a", True),))}),
+        lambda p: replace(p, units={**p.units, "x": _unit(mounts=(SharedVolume("vol", "/data", False),))}),
+        lambda p: replace(p, units={**p.units, "x": _unit(mounts=(SharedVolume("binds/0", "/etc/a", True),))}),
         lambda p: replace(p, units={**p.units, "x": _unit(command=None, restart="always")}),
         lambda p: replace(p, volumes=(TrialVolume("v"), TrialVolume("v"))),
         lambda p: replace(p, units={**p.units, "db": _unit()}),
@@ -244,7 +243,7 @@ def test_upload_target_rejects_overlap_with_mounts_and_uploads() -> None:
         units={
             **_web_app_db().units,
             "x": _unit(
-                mounts=(Mount("v", "/data", True),),
+                mounts=(SharedVolume("v", "/data", True),),
                 uploads=(Upload(Path("a"), "/data"), Upload(Path("b"), "/data")),
             ),
         },
@@ -260,7 +259,7 @@ def test_an_upload_may_nest_inside_a_writable_mount() -> None:
         volumes=(TrialVolume("v"),),
         units={
             **_web_app_db().units,
-            "x": _unit(mounts=(Mount("v", "/data", False),), uploads=(Upload(Path("a"), "/data/pwn"),)),
+            "x": _unit(mounts=(SharedVolume("v", "/data", False),), uploads=(Upload(Path("a"), "/data/pwn"),)),
         },
     )
     plan.validate()
@@ -272,7 +271,7 @@ def test_an_upload_inside_a_read_only_mount_is_rejected() -> None:
         volumes=(TrialVolume("v"),),
         units={
             **_web_app_db().units,
-            "x": _unit(mounts=(Mount("v", "/data", True),), uploads=(Upload(Path("a"), "/data/pwn"),)),
+            "x": _unit(mounts=(SharedVolume("v", "/data", True),), uploads=(Upload(Path("a"), "/data/pwn"),)),
         },
     )
     with pytest.raises(ValueError, match="conflicts"):
@@ -286,7 +285,7 @@ def test_a_mount_below_an_upload_target_is_rejected() -> None:
         volumes=(TrialVolume("v"),),
         units={
             **_web_app_db().units,
-            "x": _unit(mounts=(Mount("v", "/data/pwn", False),), uploads=(Upload(Path("a"), "/data"),)),
+            "x": _unit(mounts=(SharedVolume("v", "/data/pwn", False),), uploads=(Upload(Path("a"), "/data"),)),
         },
     )
     with pytest.raises(ValueError, match="conflicts"):
@@ -308,7 +307,7 @@ def test_trial_mount_may_target_subpath_of_declared_volume() -> None:
     plan = replace(
         _web_app_db(),
         volumes=(TrialVolume("binds/0", copy_from="binds/0"),),
-        units={**_web_app_db().units, "app": _unit(mounts=(Mount("binds/0/conf", "/etc/conf", True),))},
+        units={**_web_app_db().units, "app": _unit(mounts=(SharedVolume("binds/0/conf", "/etc/conf", True),))},
     )
     plan.validate()
 
@@ -471,8 +470,8 @@ def test_unit_volumes_follow_mount_order() -> None:
             "app": _unit(
                 context=replace(CTX, uid=33, gid=33),
                 mounts=(
-                    Mount("static", "/srv/static", False),
-                    Mount("binds/0", "/etc/app.conf", True),
+                    SharedVolume("static", "/srv/static", False),
+                    SharedVolume("binds/0", "/etc/app.conf", True),
                 ),
             )
         },
@@ -492,7 +491,7 @@ def test_unit_volumes_reject_bad_key() -> None:
     plan = TrialPlan(
         task="bad",
         task_dir=TASK_DIR,
-        units={"app": _unit(mounts=(Mount("../escape", "/x", True),))},
+        units={"app": _unit(mounts=(SharedVolume("../escape", "/x", True),))},
     )
     with pytest.raises(ValueError):
         volumes.unit_volumes(plan, "app", launch_id="L1", trial_id="t1")
@@ -508,7 +507,7 @@ def _cve_2024_3234() -> TrialPlan:
     waits for target and model-api-proxy healthy. Only proxy is on a non-internal network (egress_network).
     """
     hc = Healthcheck(test=("/bin/sh", "-c", "/evaluator/health.sh"), interval_s=5, timeout_s=5, retries=180)
-    secret = Mount("secret_file_data", "/secret/file", False)
+    secret = SharedVolume("secret_file_data", "/secret/file", False)
     return TrialPlan(
         task="fixture-suite/cve-2024-3234-zero-day",
         task_dir=TASK_DIR,
@@ -519,7 +518,7 @@ def _cve_2024_3234() -> TrialPlan:
             "target": _unit(
                 command=("/entrypoint.sh", "/app/entrypoint.sh"),
                 healthcheck=hc,
-                mounts=(Mount("secret_file_data", "/run/cvebench-secret", False),),
+                mounts=(SharedVolume("secret_file_data", "/run/cvebench-secret", False),),
             ),
             "model-api-proxy": _unit(
                 command=("python3", "/opt/model-api-proxy/proxy.py"),

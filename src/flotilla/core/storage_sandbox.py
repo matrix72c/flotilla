@@ -60,7 +60,7 @@ def spec(launch_id: str, trial_id: str, settings: StorageSandboxSettings) -> Ins
         labels={LAUNCH: launch_id, TRIAL: trial_id, ROLE: ROLE_STORAGE},
         timeout_seconds=settings.ttl_s,
         resources=settings.resources,
-        volumes=(
+        mounts=(
             SharedVolume(key=volumes.trial_key(launch_id, trial_id), mount_path=settings.mount_path, read_only=False),
         ),
         external=ExternalPolicy(mode="none"),
@@ -103,7 +103,7 @@ async def work_root(
                 labels={ROLE: ROLE_STORAGE, **(labels or {})},
                 timeout_seconds=settings.ttl_s,
                 resources=settings.resources,
-                volumes=(SharedVolume(key="", mount_path=settings.mount_path, read_only=False),),
+                mounts=(SharedVolume(key="", mount_path=settings.mount_path, read_only=False),),
                 external=ExternalPolicy(mode="none"),
             )
         )

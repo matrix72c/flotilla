@@ -631,7 +631,7 @@ async def test_configured_create_timeout_reaches_http(
                 labels={},
                 timeout_seconds=60,
                 resources=PlatformResources(cpu="1", memory="512Mi"),
-                volumes=(),
+                mounts=(),
                 external=ExternalPolicy(mode="none"),
             )
         )

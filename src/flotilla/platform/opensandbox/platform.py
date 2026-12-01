@@ -169,7 +169,7 @@ class OpenSandboxPlatform:
             raise ValueError("filesystem probe not applicable to this protocol/runtime combination")
         validate_mounts(
             spec.tmpfs_mounts,
-            tuple(v.mount_path for v in spec.volumes),
+            tuple(v.mount_path for v in spec.mounts),
             limits=INTERNAL_LIMITS,
             memory=spec.resources.memory,
             shm_size_bytes=spec.shm_size_bytes,
@@ -378,7 +378,7 @@ class OpenSandboxPlatform:
             "timeout": spec.timeout_seconds,
             "resourceLimits": resources,
             "resourceRequests": dict(resources),
-            "volumes": compile_volumes(spec.volumes, self._storage, self._inputs, ownership=ownership),
+            "volumes": compile_volumes(spec.mounts, self._storage, self._inputs, ownership=ownership),
             "networkPolicy": compile_policy(spec.external, [], self._settings),
             "env": {EXECD_TOKEN_ENV: token},
             **self._filesystem.compile(spec),

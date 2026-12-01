@@ -25,8 +25,8 @@ from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter
 from flotilla.core.storage_sandbox import work_root
-from flotilla.models.plan import Healthcheck, Mount, TrialPlan, TrialVolume
-from flotilla.platform.base import ErrorCategory, FlotillaError
+from flotilla.models.plan import Healthcheck, TrialPlan, TrialVolume
+from flotilla.platform.base import ErrorCategory, FlotillaError, SharedVolume
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.opensandbox import build
 from flotilla.platform.sandbox_root import SandboxRoot
@@ -53,7 +53,7 @@ def fixture(image: str, *, single: bool = False, waiting: bool = False) -> Trial
         )
     if single:
         # One service, its own trial volume, and nothing to connect to.
-        web = replace(web, mounts=(Mount(key="data", target="/data", read_only=False),))
+        web = replace(web, mounts=(SharedVolume(key="data", mount_path="/data", read_only=False),))
         return replace(
             plan,
             units={"web": web},

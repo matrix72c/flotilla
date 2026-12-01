@@ -40,8 +40,8 @@ from flotilla.core import labels
 from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper
 from flotilla.core.trial import Ready, Trial
-from flotilla.models.plan import Dependency, ExecContext, Healthcheck, Mount, Network, TrialPlan, TrialVolume, Unit
-from flotilla.platform.base import FlotillaError, Platform, ProcessSpec, Resources
+from flotilla.models.plan import Dependency, ExecContext, Healthcheck, Network, TrialPlan, TrialVolume, Unit
+from flotilla.platform.base import FlotillaError, Platform, ProcessSpec, Resources, SharedVolume
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.opensandbox import build
 
@@ -70,7 +70,7 @@ def web_app_db(image: str) -> TrialPlan:
         argv = ("/bin/sh", "-c", command) if command is not None else ("/bin/sh", "-c", "exec sleep 2147483647")
         return Unit(image=image, resources=RESOURCES, context=CTX, command=argv, **kw)  # type: ignore[arg-type]
 
-    data = Mount(key="data", target="/data", read_only=False)
+    data = SharedVolume(key="data", mount_path="/data", read_only=False)
     return TrialPlan(
         task="e2e-web-app-db",
         task_dir=Path("/task"),

@@ -173,7 +173,9 @@ def check_root_name(name: str) -> None:
 class SharedVolume:
     """A subdirectory mount on shared storage."""
 
-    key: str  # path relative to the shared root, no ".."; a storage sandbox's key is "" (the shared root itself)
+    #: Path relative to the shared root, no "..". In a `Unit` it is relative to the trial's directory
+    #: (`launches/<launch>/<trial>`), which the core resolves; a storage sandbox's key is "" (the shared root itself).
+    key: str
     mount_path: str
     read_only: bool
     root: StorageRoot = WORK_ROOT
@@ -212,26 +214,16 @@ TASK_DEVICE_PATHS: Mapping[str, TaskDevice] = {
 }
 
 
-@dataclass(frozen=True)
-class InstanceSpec:
-    """Parameters for creating one instance. Contains only flotilla concepts.
+@dataclass(frozen=True, kw_only=True)
+class Sandbox:
+    """What a sandbox is made of: the image, its share of the machine, and what is mounted into it or attached
+    to it. A planned `Unit` and the `InstanceSpec` the core asks the platform for share these fields."""
 
-    There is no env field: workload env vars may contain secrets and platform query APIs may echo creation
-    parameters verbatim, so env is only passed per execution.
-    """
-
-    image: str  # repo@sha256:...
-    entrypoint: tuple[str, ...]  # placeholder entrypoint, not the workload command
-    labels: Mapping[str, str]
-    timeout_seconds: int  # must be finite
+    image: str  # repo@sha256:... once planned
     resources: Resources
-    volumes: tuple[SharedVolume, ...]
-    external: ExternalPolicy
+    mounts: tuple[SharedVolume, ...] = ()
+    #: Runs on the privileged runtime: the unit's own privilege, or devices, which are only offered there.
     privileged: bool = False
-    #: Placement group: the deployment places instances with equal values where they can link to each other.
-    #: flotilla only expresses "same group", not where; deployments that don't need it ignore it. A trial gives
-    #: units that must link the same value, one per trial.
-    group: str | None = None
     readonly_rootfs: bool = False
     tmpfs_mounts: tuple[TmpfsMount, ...] = ()
     shm_size_bytes: int | None = None  # None keeps the platform's default `/dev/shm`
@@ -242,6 +234,24 @@ class InstanceSpec:
             raise ValueError(f"unknown devices: {sorted(self.devices - set(TASK_DEVICE_PATHS.values()))}")
         if self.devices and not self.privileged:
             raise ValueError("devices require the privileged runtime")
+
+
+@dataclass(frozen=True, kw_only=True)
+class InstanceSpec(Sandbox):
+    """Parameters for creating one instance. Contains only flotilla concepts.
+
+    There is no env field: workload env vars may contain secrets and platform query APIs may echo creation
+    parameters verbatim, so env is only passed per execution. `mounts` carry keys relative to the shared root.
+    """
+
+    entrypoint: tuple[str, ...]  # placeholder entrypoint, not the workload command
+    labels: Mapping[str, str]
+    timeout_seconds: int  # must be finite
+    external: ExternalPolicy
+    #: Placement group: the deployment places instances with equal values where they can link to each other.
+    #: flotilla only expresses "same group", not where; deployments that don't need it ignore it. A trial gives
+    #: units that must link the same value, one per trial.
+    group: str | None = None
 
 
 @dataclass(frozen=True)

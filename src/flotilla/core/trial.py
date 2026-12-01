@@ -193,7 +193,7 @@ class Trial:
             writers = [u for u, spec in units.items() if any(m.key == vol.key and not m.read_only for m in spec.mounts)]
             first = units[writers[0]].context if writers else None
             identities = {(units[u].context.uid, units[u].context.gid) for u in writers}
-            privileged = any(units[u].privileged_runtime for u in writers)
+            privileged = any(units[u].privileged for u in writers)
             declared = all(self._handles[u].mount_ownership_declared for u in writers)
             owner: tuple[int, int] | None = None
             if writers and not (declared and len(identities) == 1 and not privileged):
@@ -204,7 +204,7 @@ class Trial:
                 work.append(
                     _VolumeWork(
                         volume=vol,
-                        writers=tuple(sorted(writers, key=lambda u: units[u].privileged_runtime)),
+                        writers=tuple(sorted(writers, key=lambda u: units[u].privileged)),
                         owner=owner,
                         open=opened,
                         content=content,
@@ -253,7 +253,7 @@ class Trial:
         root = SandboxRoot(
             self._platform, self._handles[unit], "/", clock=self._clock, label=f"unit {unit}", busybox=True
         )
-        return root, mount.target.lstrip("/")
+        return root, mount.mount_path.lstrip("/")
 
     async def _populate(self, root: SandboxRoot, key: str, work: _VolumeWork) -> None:
         """Copy the volume's content through `root`, then make the volume writable by every identity where that
@@ -335,9 +335,9 @@ class Trial:
             labels=self._labels(unit),
             timeout_seconds=self._ttl,
             resources=u.resources,
-            volumes=volumes.unit_volumes(self._plan, unit, launch_id=self._launch_id, trial_id=self._trial_id),
+            mounts=volumes.unit_volumes(self._plan, unit, launch_id=self._launch_id, trial_id=self._trial_id),
             external=network.external_policy(self._plan, unit, self._settings.external),
-            privileged=u.privileged_runtime,
+            privileged=u.privileged,
             devices=u.devices,
             readonly_rootfs=u.readonly_rootfs,
             tmpfs_mounts=(*u.tmpfs_mounts, *volumes.framework_tmpfs(u)),

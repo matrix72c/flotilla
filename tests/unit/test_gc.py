@@ -37,7 +37,7 @@ def _instance(launch: str, role: str) -> InstanceSpec:
         labels={labels.LAUNCH: launch, labels.TRIAL: "t1", labels.ROLE: role, **extra},
         timeout_seconds=3600,
         resources=Resources(cpu="1", memory="2Gi"),
-        volumes=(),
+        mounts=(),
         external=ExternalPolicy(mode="none"),
     )
 

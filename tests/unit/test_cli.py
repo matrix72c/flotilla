@@ -100,7 +100,7 @@ async def test_gc_without_a_storage_sandbox_deletes_sandboxes_and_leaves_directo
         labels={labels.LAUNCH: "L0", labels.TRIAL: "t1", labels.UNIT: "web", labels.ROLE: labels.ROLE_UNIT},
         timeout_seconds=3600,
         resources=Resources(cpu="1", memory="2Gi"),
-        volumes=(),
+        mounts=(),
         external=ExternalPolicy(mode="none"),
     )
     orphan = (await platform.create(spec)).iid

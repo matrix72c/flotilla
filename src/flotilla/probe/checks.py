@@ -69,7 +69,7 @@ async def storage(run: _Run, *, privileged: bool = False) -> dict[str, Evidence]
 
     async def read_only_mount() -> dict[str, Evidence]:
         unit = await run._create(
-            replace(spec, volumes=(*spec.volumes[:1], SharedVolume(base + "/visible", "/probe", True)))
+            replace(spec, mounts=(*spec.mounts[:1], SharedVolume(base + "/visible", "/probe", True)))
         )
         result = await p.exec(
             unit,
@@ -129,7 +129,7 @@ async def no_auto_mount(run: _Run, mounted: InstanceHandle, privileged: bool) ->
         return Evidence(False, "shared mount backing could not be identified")
     spec = replace(
         run._spec("unmounted"),
-        volumes=(),
+        mounts=(),
         privileged=privileged,
         image=run.settings.privileged_image if privileged else run.settings.image,
         entrypoint=("/bin/sh", "-c", "sleep 3600"),

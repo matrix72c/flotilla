@@ -35,7 +35,7 @@ async def storage_root(platform: FakePlatform, clock: ManualClock) -> SandboxRoo
             labels={},
             timeout_seconds=600,
             resources=Resources(cpu="0.5", memory="512Mi"),
-            volumes=(SharedVolume(key="", mount_path="/storage", read_only=False),),
+            mounts=(SharedVolume(key="", mount_path="/storage", read_only=False),),
             external=ExternalPolicy(mode="none"),
         )
     )

@@ -34,14 +34,13 @@ from flotilla.models.plan import (
     Dependency,
     ExecContext,
     Healthcheck,
-    Mount,
     Network,
     TrialPlan,
     TrialVolume,
     Unit,
     Upload,
 )
-from flotilla.models.platform import Resources
+from flotilla.models.platform import Resources, SharedVolume
 
 #: Image `USER` / Compose `user` values that mean root. Docker resolves `USER` by name inside the
 #: image, so the string and numeric spellings are the same identity and neither needs a lookup.
@@ -262,12 +261,7 @@ def _unit(
         ),
         restart=svc.restart,
         mounts=tuple(
-            Mount(
-                key=m.key,
-                target=m.target,
-                read_only=m.read_only,
-            )
-            for m in layout.mounts.get(svc.name, ())
+            SharedVolume(key=m.key, mount_path=m.target, read_only=m.read_only) for m in layout.mounts.get(svc.name, ())
         ),
         uploads=tuple(
             Upload(
@@ -276,7 +270,7 @@ def _unit(
             )
             for u in layout.uploads.get(svc.name, ())
         ),
-        privileged=svc.privileged,
+        privileged=svc.privileged or bool(svc.devices),  # devices are only offered on the privileged runtime
         readonly_rootfs=svc.readonly_rootfs,
         tmpfs_mounts=tmpfs,
         shm_size_bytes=svc.shm_size_bytes,

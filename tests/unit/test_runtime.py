@@ -53,7 +53,7 @@ async def _ready(
                 labels={labels.UNIT: name},
                 timeout_seconds=min(settings.ttl_s, platform.caps.max_ttl_seconds or settings.ttl_s),
                 resources=Resources(cpu="1", memory="1Gi"),
-                volumes=(),
+                mounts=(),
                 external=ExternalPolicy(mode="none"),
             )
         )

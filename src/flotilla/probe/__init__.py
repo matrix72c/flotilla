@@ -179,7 +179,7 @@ class _Run:
     def _spec(
         self,
         name: str,
-        volumes: tuple[SharedVolume, ...] = (),
+        mounts: tuple[SharedVolume, ...] = (),
         *,
         external: ExternalPolicy = _NONE,
         group: str | None = None,
@@ -191,7 +191,7 @@ class _Run:
             labels={labels.LAUNCH: self.launch_id, PROBE_LABEL: self.run_id, labels.UNIT: name},
             timeout_seconds=self.settings.ttl_s,
             resources=Resources(cpu="1", memory=_MEMORY),
-            volumes=volumes,
+            mounts=mounts,
             external=external,
             group=group,
         )

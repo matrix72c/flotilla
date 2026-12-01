@@ -427,7 +427,7 @@ class FakePlatform:
         if not (inst.spec.readonly_rootfs or inst.spec.tmpfs_mounts):
             return None
         tmpfs = next((m for m in inst.spec.tmpfs_mounts if under(m.mount_path)), None)
-        mounts = sorted((m for m in inst.spec.volumes if under(m.mount_path)), key=lambda m: -len(m.mount_path))
+        mounts = sorted((m for m in inst.spec.mounts if under(m.mount_path)), key=lambda m: -len(m.mount_path))
         writable = not mounts[0].read_only if mounts else not inst.spec.readonly_rootfs
         if not writable and tmpfs is None and path != "/etc/hosts":
             raise _read_only()
@@ -472,7 +472,7 @@ class FakePlatform:
         klass = "privileged" if spec.privileged else "ordinary"
         declared = klass in self.declared_ownership
         if self.shared_tree is not None:
-            self.shared_tree.mount_dirs(spec.volumes, declared)
+            self.shared_tree.mount_dirs(spec.mounts, declared)
         if self.on_create is not None:
             self.on_create(iid, spec)
         return InstanceHandle(iid=iid, mount_ownership_declared=declared)
@@ -774,7 +774,7 @@ class SharedTree:
         """
         path = posixpath.normpath(path)
         best: SharedVolume | None = None
-        for volume in self._platform.spec_of(iid).volumes:
+        for volume in self._platform.spec_of(iid).mounts:
             mount = volume.mount_path.rstrip("/") or "/"
             if (path == mount or path.startswith(mount.rstrip("/") + "/")) and (
                 best is None or len(mount) > len(best.mount_path.rstrip("/"))

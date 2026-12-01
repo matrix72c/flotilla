@@ -55,7 +55,7 @@ def _spec(unit: str, external: ExternalPolicy = NONE) -> InstanceSpec:
         labels={"flotilla/unit": unit},
         timeout_seconds=10800,
         resources=Resources(cpu="1", memory="2Gi"),
-        volumes=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False),),
+        mounts=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False),),
         external=external,
     )
 
@@ -209,7 +209,7 @@ async def test_create_declares_volume_ownership_by_instance_class(
     spec = dataclasses.replace(
         _spec("db"),
         privileged=privileged,
-        volumes=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, owner=(33, 33)),),
+        mounts=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, owner=(33, 33)),),
     )
     entry, handle = await _create_handle(clock, caps, spec, volume_ownership=classes)
     assert entry == _OWNED_MOUNT | (_DECLARED if declared else _PLAIN)
@@ -223,7 +223,7 @@ async def test_a_mount_without_an_owner_declares_nothing_even_where_ownership_is
 ) -> None:
     # The storage sandbox mounts the work root itself: nothing may name an owner or a mode for it.
     spec = dataclasses.replace(
-        _spec("gc"), volumes=(SharedVolume(key="", mount_path="/flotilla-root", read_only=False),)
+        _spec("gc"), mounts=(SharedVolume(key="", mount_path="/flotilla-root", read_only=False),)
     )
     entry, _ = await _create_handle(clock, caps, spec, volume_ownership=classes)
     assert entry == {"name": "v0", "host": {"path": "/mnt/shared"}, "mountPath": "/flotilla-root", "readOnly": False}

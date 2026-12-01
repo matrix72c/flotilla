@@ -77,7 +77,7 @@ async def _handles(platform: FakePlatform, script: Script, plan: TrialPlan) -> d
                 labels={"flotilla/unit": name},
                 timeout_seconds=3600,
                 resources=Resources(cpu="1", memory="1Gi"),
-                volumes=(),
+                mounts=(),
                 external=ExternalPolicy(mode="none"),
             )
         )
