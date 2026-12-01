@@ -62,7 +62,8 @@ Load the platform's TOML file once per process into a `Deployment` and ask it fo
 ```python
 from pathlib import Path
 
-from flotilla import Deployment
+from flotilla import Deployment, OpenOptions
+from flotilla.models.platform import SharedVolume
 
 deployment = Deployment.from_toml("/srv/platform.toml", credentials="private.env")
 fleet = deployment.client(on_event=on_event)
@@ -72,14 +73,18 @@ plan = deployment.plan(sources[0])          # resolve one task locally; creates 
 budget = deployment.setup_budget()          # worst case from create to started services, seconds:
                                             # the per-phase timeouts' sum, capped by runtime.startup_timeout_s
 peak = deployment.dataset_peak(sources)     # local reservation maxima; creates nothing
-layers = deployment.runtime_layers()        # [agent_runtime] as storage keys; names are your vocabulary
-options = deployment.runtime_options(plan, layers, {"node": "/opt/runtime/node"}, request_id="episode-1")
+options = OpenOptions(                      # a runtime layer is a read-only mount from an [inputs.<name>] root:
+    external_mounts={
+        plan.agent: (SharedVolume(key="node/node22", mount_path="/opt/runtime/node", read_only=True, root="runtimes"),)
+    },
+    request_id="episode-1",
+)
 report = await deployment.validate(sources, sandboxes=True, options=lambda role, plan: ...)
 ```
 
 `credentials` binds only the credential environment variables, nothing else in the file.
 Planning reads image configs through one reader, held for as long as the deployment lives: `deployment.close()` releases it, and `async with Deployment(...) as deployment:` does so on exit.
-`runtime_options` mounts each layer read-only into the plan's agent service and rejects a layer set whose storage root has moved. `validate` records each task's failure instead of raising, never opens a separate verifier role and closes its client cleanly.
+For a runtime layer the consumer names the layer, the `[inputs.<name>]` root it lives on and where it is mounted; Flotilla mounts it read-only and nothing more, and does not check that the layer exists. `validate` records each task's failure instead of raising, never opens a separate verifier role and closes its client cleanly.
 
 ## One client per process
 

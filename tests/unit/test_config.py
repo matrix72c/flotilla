@@ -509,61 +509,8 @@ def test_named_inputs_bind_their_roots() -> None:
     [
         ({"inputs": {"work": {"host_path": "@user"}}}, "work"),
         ({"inputs": {"Bad": {"host_path": "@user"}}}, "name"),
-        (
-            {
-                "agent_runtime": {
-                    "input": "missing",
-                    "layers": {"lagent": {"local_root": "/r", "platform_root": "runtimes/lagent"}},
-                }
-            },
-            "missing",
-        ),
-        ({"agent_runtime": {"layers": {"Bad": {"local_root": "/r", "platform_root": "x"}}}}, "name"),
     ],
 )
 def test_input_names_are_checked(update: dict[str, Any], match: str) -> None:
     with pytest.raises(ValidationError, match=match):
         config(**update)
-
-
-def test_voyager_section_is_rejected_with_a_migration_error() -> None:
-    with pytest.raises(ValidationError, match=r"\[agent_runtime\.layers"):
-        config(voyager={"agent": "claude_code", "runtime": {}})
-
-
-def test_agent_runtime_is_typed_and_layer_agnostic(tmp_path: Path) -> None:
-    assert config().agent_runtime is None
-    data = config(
-        inputs={"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}},
-        agent_runtime={
-            "input": "runtimes",
-            "layers": {
-                "lagent": {"local_root": str(tmp_path / "layers/lagent"), "platform_root": "runtimes/lagent"},
-                "anything": {"local_root": "/abs/layer", "platform_root": "runtimes/anything"},
-            },
-        },
-    ).model_dump(mode="json")
-    cfg = PlatformConfig.from_mapping(data)
-    assert cfg.agent_runtime is not None
-    # Flotilla validates shape and roots; layer names stay consumer vocabulary.
-    assert set(cfg.agent_runtime.layers) == {"lagent", "anything"}
-    assert cfg.agent_runtime.layers["lagent"].local_root == tmp_path / "layers/lagent"
-    assert PlatformConfig.from_mapping(cfg.model_dump(mode="json")) == cfg
-
-
-def test_a_client_side_path_must_be_absolute() -> None:
-    """A spec outlives the directory it was written in, so a relative path has no anchor left."""
-    with pytest.raises(ValidationError, match=r"agent_runtime\.layers\.node"):
-        config(
-            inputs={"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}},
-            agent_runtime={"input": "runtimes", "layers": {"node": {"platform_root": "n", "local_root": "layers/n"}}},
-        )
-
-
-def test_runtime_layer_local_root_is_optional() -> None:
-    cfg = config(
-        inputs={"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}},
-        agent_runtime={"input": "runtimes", "layers": {"node": {"platform_root": "node/node22"}}},
-    )
-    assert cfg.agent_runtime is not None and cfg.agent_runtime.layers["node"].local_root is None
-    assert PlatformConfig.from_mapping(cfg.model_dump(mode="json")).agent_runtime == cfg.agent_runtime

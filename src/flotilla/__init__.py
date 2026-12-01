@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from flotilla._version import __version__
-from flotilla.deployment import DatasetPeak, Deployment, RuntimeLayers, TaskValidation
+from flotilla.deployment import DatasetPeak, Deployment, TaskValidation
 from flotilla.models.plan import TrialPlan
 from flotilla.models.platform import (
     CommandBusy,
@@ -45,7 +45,6 @@ __all__ = [
     "ProcessStatus",
     "ResourceReservation",
     "RuntimeEvent",
-    "RuntimeLayers",
     "Service",
     "ServiceInfo",
     "TaskValidation",

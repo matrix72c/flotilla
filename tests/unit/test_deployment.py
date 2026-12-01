@@ -15,7 +15,7 @@ import pytest
 from flotilla import Flotilla, OpenOptions
 from flotilla.compose.task import HarborTask
 from flotilla.config import PlatformConfig
-from flotilla.deployment import Deployment, RuntimeLayers, memory_gib
+from flotilla.deployment import Deployment, memory_gib
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import Resources
 from flotilla.testing.config import toml_file
@@ -55,7 +55,7 @@ def build_dataset(base: Path, *, services: int = 1, cpu: str = "1", shared: bool
     return base / "dataset"
 
 
-def write_deployment(base: Path, *, runtime: bool = False) -> Path:
+def write_deployment(base: Path) -> Path:
     """A spec a consumer constructed, written where `Deployment.from_toml` can load it."""
     base.mkdir(parents=True, exist_ok=True)
     spec: dict[str, Any] = {
@@ -67,12 +67,6 @@ def write_deployment(base: Path, *, runtime: bool = False) -> Path:
         "storage": {"host_path": "/srv/shared"},
         "storage_sandbox": {"image": "fixture/storage:1"},
     }
-    if runtime:
-        spec["inputs"] = {"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}}
-        spec["agent_runtime"] = {
-            "input": "runtimes",
-            "layers": {"node": {"platform_root": "node/n1"}, "lagent": {"platform_root": "lagent/l1"}},
-        }
     return toml_file(PlatformConfig.from_mapping(spec), base / "platform.toml")
 
 
@@ -85,7 +79,7 @@ def offline_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def published(tmp_path: Path) -> tuple[Path, Path]:
     dataset = build_dataset(tmp_path / "data")
-    return write_deployment(tmp_path / "data", runtime=True), dataset
+    return write_deployment(tmp_path / "data"), dataset
 
 
 def test_credentials_bind_only_the_platform_variable(
@@ -170,30 +164,6 @@ def test_memory_units(value: str, expected: float) -> None:
     assert memory_gib(value) == expected
 
 
-def test_runtime_layers_and_mounts(published: tuple[Path, Path]) -> None:
-    deployment = Deployment.from_toml(published[0])
-    layers = deployment.runtime_layers()
-    assert layers.root == "runtimes"
-    assert layers.root_identity == deployment.storage_identity("runtimes") != deployment.storage_identity()
-    assert dict(layers.keys) == {"node": "node/n1", "lagent": "lagent/l1"}
-    plan = TrialPlan(task="t", task_dir=Path("/task"), agent_service="work", units={"work": unit(), "db": unit()})
-    options = deployment.runtime_options(
-        plan, layers, {"node": "/opt/a/node", "lagent": "/opt/a/lagent"}, request_id="one"
-    )
-    assert options.request_id == "one"
-    (volumes,) = options.external_mounts.values()
-    assert list(options.external_mounts) == ["work"]
-    assert [(v.key, v.mount_path, v.read_only, v.root) for v in volumes] == [
-        ("node/n1", "/opt/a/node", True, "runtimes"),
-        ("lagent/l1", "/opt/a/lagent", True, "runtimes"),
-    ]
-    with pytest.raises(ValueError, match="exactly the runtime layers"):
-        deployment.runtime_options(plan, layers, {"node": "/opt/a/node"})
-    moved = RuntimeLayers(root=layers.root, root_identity="elsewhere", keys=layers.keys)
-    with pytest.raises(ValueError, match="does not match"):
-        deployment.runtime_options(plan, moved, {"node": "/n", "lagent": "/l"})
-
-
 @pytest.mark.asyncio
 async def test_a_client_start_touches_no_storage_and_closes_with_an_empty_report(
     published: tuple[Path, Path],
@@ -214,12 +184,6 @@ async def test_a_client_start_touches_no_storage_and_closes_with_an_empty_report
         report = await clock.run(fleet.close())
     assert report.clean and report.cleaned == 0 and not report.remaining
     assert not platform.calls["delete"] and not any(key.startswith("launches") for key in tree.dirs | tree.files)
-
-
-def test_runtime_layers_require_a_section(tmp_path: Path) -> None:
-    path = write_deployment(tmp_path / "data")
-    with pytest.raises(ValueError, match="no \\[agent_runtime\\]"):
-        Deployment.from_toml(path).runtime_layers()
 
 
 def _recording_open(opened: list[str]) -> Any:

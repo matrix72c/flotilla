@@ -1,9 +1,9 @@
 """One consumer entry point for a platform.
 
 Consumers load a platform once and ask it for everything platform-side: the platform
-credential, clients, task planning, setup budgets, capacity peaks, task validation and
-read-only runtime layer mounts. They never read the configuration's internal tables
-(backend sections, timeout names, storage settings).
+credential, clients, task planning, setup budgets, capacity peaks and task validation.
+They never read the configuration's internal tables (backend sections, timeout names,
+storage settings).
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -19,10 +19,9 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
 from flotilla._io import owned_io
-from flotilla.config import PlatformConfig, platform_key
+from flotilla.config import PlatformConfig
 from flotilla.models.plan import TrialPlan
 from flotilla.models.platform import memory
-from flotilla.platform.base import SharedVolume
 from flotilla.runtime.client import Flotilla, reservation, with_options
 from flotilla.runtime.types import CleanupError, OpenOptions, RuntimeEvent
 
@@ -41,19 +40,6 @@ def memory_gib(value: str) -> float:
     number = normalized[:-2] if suffix else normalized
     multiplier = 1024 ** ("KMGT".index(suffix[0]) + 1) if suffix else 1
     return float(Decimal(number) * multiplier / 1024**3)
-
-
-@dataclass(frozen=True)
-class RuntimeLayers:
-    """The deployment's [agent_runtime] layers resolved to storage keys on one storage root.
-
-    `root_identity` is the backend identity of that root at resolution time, so a layer set
-    recorded earlier (for example in a run snapshot) is rejected if the storage moved.
-    """
-
-    root: str
-    root_identity: str
-    keys: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -237,35 +223,6 @@ class Deployment:
     def storage_identity(self, root: str = "work") -> str:
         """Backend identity of the work root or a named read-only input root."""
         return self._config.storage_settings_for(root).root
-
-    def runtime_layers(self) -> RuntimeLayers:
-        """The [agent_runtime] layers as storage keys; layer names are not interpreted."""
-        runtime = self._config.agent_runtime
-        if runtime is None:
-            raise ValueError("the deployment declares no [agent_runtime] runtime layers")
-        # The runtime is a read-only input: it may live on a separately shared input root.
-        root = runtime.input or "work"
-        storage = self._config.storage_settings_for(root)
-        keys = {name: platform_key(layer.platform_root, storage) for name, layer in runtime.layers.items()}
-        return RuntimeLayers(root=root, root_identity=storage.root, keys=keys)
-
-    def runtime_options(
-        self,
-        plan: TrialPlan,
-        layers: RuntimeLayers,
-        mount_paths: Mapping[str, str],
-        **options: Any,
-    ) -> OpenOptions:
-        """Open options mounting each layer read-only into the manifest's agent service, in `mount_paths` order."""
-        if layers.root_identity != self.storage_identity(layers.root):
-            raise ValueError("runtime layer storage root does not match the deployment")
-        if set(mount_paths) != set(layers.keys):
-            raise ValueError(f"mount paths must name exactly the runtime layers {sorted(layers.keys)}")
-        volumes = tuple(
-            SharedVolume(key=layers.keys[name], mount_path=mount_paths[name], read_only=True, root=layers.root)
-            for name in mount_paths
-        )
-        return OpenOptions(external_mounts={plan.agent: volumes}, **options)
 
     async def validate(
         self, paths: Iterable[Path], *, sandboxes: bool = False, options: OptionsFactory | None = None
