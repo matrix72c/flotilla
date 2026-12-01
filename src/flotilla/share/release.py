@@ -16,8 +16,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from flotilla._io import owned_io
-from flotilla.core.anchor import Anchor
 from flotilla.platform.base import FlotillaError
+from flotilla.platform.sandbox_root import SandboxRoot
 from flotilla.share.busybox import BUSYBOX_SHA256, BUSYBOX_URL
 
 SHARE = "share"
@@ -110,7 +110,7 @@ def _release_json(
 
 
 async def publish_release(
-    anchor: Anchor,
+    storage: SandboxRoot,
     release: str,
     root: Path,
     *,
@@ -126,32 +126,32 @@ async def publish_release(
     contents = {rel: await owned_io((root / rel).read_bytes) for rel, _ in entries}
     blob, digest = await owned_io(_release_json, release, components, entries, contents)
     target = f"{RELEASES}/{release}"
-    if await anchor.exists(f"{target}/{RELEASE_JSON}", stage="prepare"):
-        if hashlib.sha256(await anchor.download(f"{target}/{RELEASE_JSON}", stage="prepare")).hexdigest() == digest:
+    if await storage.exists(f"{target}/{RELEASE_JSON}", stage="prepare"):
+        if hashlib.sha256(await storage.read(f"{target}/{RELEASE_JSON}", stage="prepare")).hexdigest() == digest:
             return ReleaseResult(release, target, digest, 0, True)
         raise ReleaseError(
             f"{target} is already published with a different {RELEASE_JSON} (releases are immutable); use a new name"
         )
     # Timestamped so `flotilla gc --staging-age` can remove abandoned attempts.
     staging = f"{STAGING}/{release}.{int(time.time())}.{uuid.uuid4().hex[:12]}"
-    await anchor.mkdir(staging, stage="prepare")
+    await storage.mkdir(staging, stage="prepare")
     try:
-        uploaded = await _upload_tree(anchor, staging, entries, contents)
-        await anchor.upload(f"{staging}/{RELEASE_JSON}", blob, mode=0o644, uid=0, gid=0, stage="prepare")
-        await anchor.mkdir(RELEASES, stage="prepare")
-        await anchor.rename(staging, target, stage="prepare")
+        uploaded = await _upload_tree(storage, staging, entries, contents)
+        await storage.write(f"{staging}/{RELEASE_JSON}", blob, mode=0o644, uid=0, gid=0, stage="prepare")
+        await storage.mkdir(RELEASES, stage="prepare")
+        await storage.rename(staging, target, stage="prepare")
     except BaseException:
-        await _discard(anchor, staging)
+        await _discard(storage, staging)
         raise
     # Verify the immutable manifest at its final location.
-    landed = hashlib.sha256(await anchor.download(f"{target}/{RELEASE_JSON}", stage="prepare")).hexdigest()
+    landed = hashlib.sha256(await storage.read(f"{target}/{RELEASE_JSON}", stage="prepare")).hexdigest()
     if landed != digest:
         raise ReleaseError(f"{RELEASE_JSON} in {target} does not match this publish (concurrent publish?)")
     return ReleaseResult(release, target, digest, uploaded, False)
 
 
 async def _upload_tree(
-    anchor: Anchor,
+    storage: SandboxRoot,
     staging: str,
     entries: Sequence[tuple[str, os.stat_result]],
     contents: Mapping[str, bytes],
@@ -163,10 +163,10 @@ async def _upload_tree(
         data = contents[rel]
         parent = posixpath.dirname(rel)
         if parent and parent not in created:
-            await anchor.mkdir(f"{staging}/{parent}", stage="prepare")
+            await storage.mkdir(f"{staging}/{parent}", stage="prepare")
             created.add(parent)
         key = f"{staging}/{rel}"
-        await anchor.upload(
+        await storage.write(
             key,
             data,
             mode=stat.S_IMODE(info.st_mode),
@@ -178,37 +178,37 @@ async def _upload_tree(
     return uploaded
 
 
-async def _discard(anchor: Anchor, staging: str) -> None:
+async def _discard(storage: SandboxRoot, staging: str) -> None:
     """Remove staging without masking the original error; `flotilla gc --staging-age` collects leftovers."""
     with contextlib.suppress(Exception):
-        await anchor.remove(staging, stage="run")
+        await storage.remove(staging, stage="run")
 
 
-async def check_release(anchor: Anchor, release: str, *, expected_sha256: str) -> None:
+async def check_release(storage: SandboxRoot, release: str, *, expected_sha256: str) -> None:
     """Startup check: the pinned RELEASE.json digest matches and `bin/busybox` exists. Raises `ReleaseError`.
 
     One download and one existence check; a caller needing per-file verification loops over `RELEASE.json` itself.
     """
     target = f"{RELEASES}/{release}"
     manifest_key = f"{target}/{RELEASE_JSON}"
-    if not await anchor.exists(manifest_key, stage="prepare"):
+    if not await storage.exists(manifest_key, stage="prepare"):
         raise ReleaseError(f"{manifest_key} does not exist")
-    actual = hashlib.sha256(await anchor.download(manifest_key, stage="prepare")).hexdigest()
+    actual = hashlib.sha256(await storage.read(manifest_key, stage="prepare")).hexdigest()
     if actual != expected_sha256:
         raise ReleaseError(f"{manifest_key} sha256 is {actual}, but the config pins {expected_sha256}")
-    if not await anchor.exists(f"{target}/bin/busybox", stage="prepare"):
+    if not await storage.exists(f"{target}/bin/busybox", stage="prepare"):
         raise ReleaseError(f"share release {release} has no bin/busybox")
 
 
-async def ensure_builtin_release(anchor: Anchor) -> bool:
+async def ensure_builtin_release(storage: SandboxRoot) -> bool:
     """Publish the built-in share from the Anchor image's BusyBox when the work root lacks it.
 
     Needs no network: the binary comes from the running Anchor and must be the pinned build. Returns whether this
     call published it; a concurrent publisher of the same content is fine. Callers still run `check_release`.
     """
-    if await anchor.exists(f"{RELEASES}/{BUILTIN_RELEASE}/{RELEASE_JSON}", stage="prepare"):
+    if await storage.exists(f"{RELEASES}/{BUILTIN_RELEASE}/{RELEASE_JSON}", stage="prepare"):
         return False
-    data = await anchor.read_image_file(ANCHOR_BUSYBOX, stage="prepare")
+    data = await storage.read_image_file(ANCHOR_BUSYBOX, stage="prepare")
     if hashlib.sha256(data).hexdigest() != BUSYBOX_SHA256:
         raise ReleaseError(
             f"Anchor image {ANCHOR_BUSYBOX} is not the pinned BusyBox; publish a share and set [share] explicitly"
@@ -225,12 +225,12 @@ async def ensure_builtin_release(anchor: Anchor) -> bool:
     with TemporaryDirectory(prefix="flotilla-share-") as directory:
         root = await owned_io(stage_bundle, directory)
         try:
-            result = await publish_release(anchor, BUILTIN_RELEASE, root, components={"busybox": BUILTIN_COMPONENT})
+            result = await publish_release(storage, BUILTIN_RELEASE, root, components={"busybox": BUILTIN_COMPONENT})
         except (ReleaseError, FlotillaError):
             # Lost a race to another launch: accept its release only if it is the built-in one.
-            if not await anchor.exists(f"{RELEASES}/{BUILTIN_RELEASE}/{RELEASE_JSON}", stage="prepare"):
+            if not await storage.exists(f"{RELEASES}/{BUILTIN_RELEASE}/{RELEASE_JSON}", stage="prepare"):
                 raise
-            await check_release(anchor, BUILTIN_RELEASE, expected_sha256=BUILTIN_RELEASE_SHA256)
+            await check_release(storage, BUILTIN_RELEASE, expected_sha256=BUILTIN_RELEASE_SHA256)
             return False
     if result.release_sha256 != BUILTIN_RELEASE_SHA256:
         raise ReleaseError(f"built-in share published with unexpected {RELEASE_JSON} sha256 {result.release_sha256}")

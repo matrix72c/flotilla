@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from flotilla._io import owned_io
-from flotilla.core.transfer import MAX_TRANSFER_BYTES, pack_dir, unpack_dir
 from flotilla.platform.base import (
     RUNTIME_MOUNT,
     ErrorCategory,
@@ -24,6 +23,7 @@ from flotilla.platform.base import (
     ProcessStatus,
     refused_before_effect,
 )
+from flotilla.platform.fileroot import MAX_TRANSFER_BYTES, pack_dir, unpack_dir
 from flotilla.runtime.manager import Manager, Run
 from flotilla.runtime.types import CleanupReport, EnvironmentInfo, require_timeout
 

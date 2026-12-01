@@ -240,7 +240,7 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, object], list[Result]
     began = time.monotonic()
     try:
         await anchor.start()
-        await anchor.mkdir(f"launches/{launch_id}", stage="prepare")
+        await anchor.root.mkdir(f"launches/{launch_id}", stage="prepare")
         reaper = Reaper(platform, clock, anchor, Deleter(platform, clock), cfg.reaper_settings())
         reaper.track(trial_id)
         trial = Trial(platform, clock, anchor, reaper, web_app_db(args.image), trial_id, cfg.trial_settings())

@@ -72,13 +72,13 @@ async def probe_deployment(config: PlatformConfig, *, image: str | None = None) 
         await anchor.start()
         if cfg.share.builtin:
             # Every probe sandbox mounts the share tools, so the release must exist first.
-            await ensure_builtin_release(anchor)
-        await anchor.mkdir(directory, stage="prepare")
+            await ensure_builtin_release(anchor.root)
+        await anchor.root.mkdir(directory, stage="prepare")
         evidence = await probe(platform, clock, anchor, settings)
     finally:
 
         async def remove_launch() -> None:
-            await anchor.remove(directory, stage="run")
+            await anchor.root.remove(directory, stage="run")
 
         for operation in (remove_launch, anchor.close, platform.aclose):
             try:
@@ -245,7 +245,7 @@ class _Run:
                         await self._delete(iid, timeout_s=min(30.0, self.settings.cleanup_timeout_s))
                 if not self._created and not unresolved:
                     try:
-                        await self.anchor.remove(f"launches/{self.anchor.launch_id}/{self.run_id}", stage="run")
+                        await self.anchor.root.remove(f"launches/{self.anchor.launch_id}/{self.run_id}", stage="run")
                     except Exception:
                         unresolved.append(f"shared directory not confirmed removed for probe {self.run_id}")
         except TimeoutError:

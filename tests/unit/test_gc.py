@@ -41,7 +41,7 @@ async def anchor(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -
     """Anchor of this process (launch L1), with launches/L1 already created."""
     a = Anchor(platform, clock, "L1", ANCHOR)
     await clock.run(a.start())
-    await a.mkdir("launches/L1", stage="prepare")
+    await a.root.mkdir("launches/L1", stage="prepare")
     yield a
     await a.close()
 
@@ -106,7 +106,7 @@ async def test_alive_launch_never_collected(
     # never touch it (renewed instances are not collected).
     other = Anchor(platform, clock, "L2", ANCHOR)
     await clock.run(other.start())
-    await other.mkdir("launches/L2", stage="prepare")
+    await other.root.mkdir("launches/L2", stage="prepare")
     mine = (await platform.create(_unit("L2"))).iid
     for _ in range(5):
         report = await clock.run(gc.run_once())

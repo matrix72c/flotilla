@@ -75,7 +75,7 @@ async def test_probe_anchor_cleanup_failure_is_persisted_not_admitted(
         launch_id = "probe-test"
 
         def __init__(self, *args: object) -> None:
-            pass
+            self.root = self
 
         async def start(self) -> None:
             pass

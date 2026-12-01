@@ -90,7 +90,7 @@ class Shell:
 async def anchor(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -> AsyncIterator[Anchor]:
     a = Anchor(platform, clock, "L1", AnchorSettings(image="anchor@sha256:abc"))
     await clock.run(a.start())
-    await a.mkdir("launches/L1", stage="prepare")
+    await a.root.mkdir("launches/L1", stage="prepare")
     yield a
     await a.close()
 

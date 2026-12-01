@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from flotilla.core.waiting import finish_past_cancel
+from flotilla._io import finish_past_cancel
 
 
 class Worker:

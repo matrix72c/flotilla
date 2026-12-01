@@ -92,22 +92,6 @@ def brief(exc: BaseException, limit: int = 300) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-async def finish_past_cancel[T](task: asyncio.Future[T]) -> T:
-    """Wait for a shielded `task` to truly finish after its waiter was cancelled.
-
-    Cancellation signals still aimed at the caller are swallowed -- the task keeps running through
-    its finally blocks -- and its own outcome then surfaces from the result.
-    """
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            continue
-        except Exception:
-            break
-    return task.result()
-
-
 async def settle(task: asyncio.Future[Any]) -> None:
     """Wait for `task` to finish without raising its result; nobody cares about its exception, so retrieve it to
     avoid asyncio reporting "never retrieved"."""

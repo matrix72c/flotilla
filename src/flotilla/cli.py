@@ -150,7 +150,7 @@ async def _gc(args: argparse.Namespace) -> int:
         try:
             await temporary.start()
             # `Gc.run_once` first lists `launches/`; if it is missing, `ls` exits non-zero and the round is abandoned.
-            await temporary.mkdir(LAUNCHES, stage="prepare")
+            await temporary.root.mkdir(LAUNCHES, stage="prepare")
         except FlotillaError as exc:
             # Without an anchor nothing on shared storage can be touched, but sandboxes can still be deleted by label.
             print(f"anchor unavailable, collecting sandboxes only (directories are left): {exc}", file=sys.stderr)

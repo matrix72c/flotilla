@@ -130,7 +130,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     async def drained(name: str, eid: str | None = None) -> None:
         report = await fleet.drain(timeout=100)
         states = await remember()
-        directory_absent = eid is None or not await audit.exists(f"launches/{launch}/{eid}", stage="prepare")
+        directory_absent = eid is None or not await audit.root.exists(f"launches/{launch}/{eid}", stage="prepare")
         record(
             name,
             report.clean and all(s.labels.get(labels.ROLE) == labels.ROLE_ANCHOR for s in states) and directory_absent,
@@ -292,7 +292,10 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     not states and await absent(list(out["instances"])),
                     remaining=[s.iid for s in states],
                 )
-                record("independent_no_launch_directory", not await audit.exists(f"launches/{launch}", stage="prepare"))
+                record(
+                    "independent_no_launch_directory",
+                    not await audit.root.exists(f"launches/{launch}", stage="prepare"),
+                )
         except Exception as exc:
             out["cleanup_error"] = {"type": type(exc).__name__, "message": str(exc)}
         finally:
@@ -305,8 +308,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                             out["fallback_instances_clean"] = await scope.sweep(
                                 {labels.LAUNCH: launch}, until=clock.monotonic() + observer.caps.list_visibility_s
                             )
-                        if await audit.exists(f"launches/{launch}", stage="prepare"):
-                            await audit.remove(f"launches/{launch}", stage="prepare")
+                        if await audit.root.exists(f"launches/{launch}", stage="prepare"):
+                            await audit.root.remove(f"launches/{launch}", stage="prepare")
                     finally:
                         scope.cancel()
             except Exception as exc:
