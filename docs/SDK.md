@@ -10,7 +10,7 @@ the layer graph, not module layouts, so deep imports move without notice.
 
 | Symbol | What it is |
 |---|---|
-| `Deployment` | Consumer entry point: planning, clients, validation, capacity, runtime layers |
+| `Deployment` | Consumer entry point: planning, clients, validation, capacity |
 | `Flotilla` | The runtime client: one per process, owns renewal, monitoring, cleanup |
 | `OpenOptions` | What one run decides: timeouts, resources, mounts, exec environment |
 | `Environment` | One running task: a group of sandboxes, one per service |
@@ -19,7 +19,6 @@ the layer graph, not module layouts, so deep imports move without notice.
 | `TrialPlan` | What a task resolves to: everything one trial runs, in memory |
 | `DatasetPeak` | Per-role maxima over a dataset, for sizing concurrency |
 | `TaskValidation` | One task's validation outcome; failures reported, not raised |
-| `RuntimeLayers` | The deployment's runtime layers as storage keys |
 | `EnvironmentInfo` | Resource metadata of an opened environment |
 | `ServiceInfo` | One service's metadata inside `EnvironmentInfo` |
 | `ExecResult` | A foreground exec's outcome: exit code, output, timeout flag |

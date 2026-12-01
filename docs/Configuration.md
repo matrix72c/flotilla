@@ -6,8 +6,7 @@ Commands outside the calling process -- `flotilla probe`, `gc`, `inspect` -- tak
 
 This page names each field as a bracketed path, the shape the TOML file itself takes:
 `[opensandbox.network]` is the network table of `[opensandbox]`, and
-`[agent_runtime.layers.<name>]` one entry of the layers mapping. Durations are in seconds. A
-client-side path must be absolute: a spec outlives the directory it was written in. Validation errors show field paths without echoing input values.
+`[inputs.<name>]` one entry of the inputs mapping. Durations are in seconds. Validation errors show field paths without echoing input values.
 
 ## Fields
 
@@ -59,21 +58,9 @@ Filesystem checks run when the explicitly selected backend protocol can express 
 
 ### `[inputs.<name>]` (optional)
 
-Same keys as `[storage]`. Each section declares a named read-only root for external read-only payloads such as an Agent runtime, for example an owner's storage shared read-only with this deployment. Names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters; `work` is reserved for `[storage]`. A runtime layer binding selects its root with `input`; other consumers name the root on their mounts. Task instances mount files from an input root read-only when a caller passes layer mounts. Nothing is written, cleaned or garbage-collected there.
+Same keys as `[storage]`. Each section declares a named read-only root for external read-only payloads such as an Agent runtime, for example an owner's storage shared read-only with this deployment. Names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters; `work` is reserved for `[storage]`. A caller names the root on each mount it passes (`root` of a `SharedVolume` in `OpenOptions.external_mounts`); task instances mount files from an input root read-only, and only then. Nothing is written, cleaned or garbage-collected there.
 
 Runtime upload is outside Flotilla. Run `flotilla probe` again after changing these sections.
-
-### `[agent_runtime]` (optional)
-
-Typed, layer-agnostic bindings for a consumer's agent runtime. Flotilla validates the shape, layer names and roots, and mounts each layer read-only; **which layers must exist is the consumer's contract** — Flotilla does not count layers, interpret their names, or learn anything about the agent. Layer names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters.
-
-| Key | Meaning |
-|---|---|
-| `input` | Optional `[inputs.<name>]` holding the layers; omitted means the work root `[storage]` |
-| `layers.<name>.local_root` | Optional local directory of the layer, absolute when given; Flotilla only records it |
-| `layers.<name>.platform_root` | Layer location on its root, same forms as a release's `platform_root` |
-
-Agent identity, runtime mount paths and timeouts belong to the consumer's recipe, not to this section. Secrets must not be embedded here or in task definitions.
 
 ### `[network]`
 

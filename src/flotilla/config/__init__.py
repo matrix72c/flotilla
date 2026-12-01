@@ -12,7 +12,7 @@ import os
 import re
 import tomllib
 from collections.abc import Awaitable, Callable, Mapping
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import Field, ValidationError, model_validator
@@ -21,7 +21,6 @@ from flotilla.backends import BUILTIN, Backend, BackendSettings
 from flotilla.capabilities import ExternalTarget, IsolationEvidence, ProbeSettings
 from flotilla.config.sections import (
     AgentOverlay,
-    AgentRuntime,
     ConfigError,
     Limits,
     Network,
@@ -34,7 +33,6 @@ from flotilla.config.sections import (
     Resource,
     ResourceDefaults,
     Runtime,
-    RuntimeLayerBinding,
     Security,
     Storage,
     StorageSandbox,
@@ -47,7 +45,6 @@ from flotilla.core.reaper import ReaperSettings
 from flotilla.core.runtime import MonitorSettings
 from flotilla.core.storage_sandbox import StorageSandboxSettings
 from flotilla.core.trial import TrialSettings
-from flotilla.models.paths import RESERVED, relative_path
 from flotilla.platform.base import (
     DEVICES,
     WORK_ROOT,
@@ -82,11 +79,9 @@ class PlatformConfig(_Model):
     backends: dict[str, dict[str, Any]] = Field(default_factory=dict)
     storage: Storage
     # Named read-only roots for external read-only payloads (e.g. an owner's storage shared
-    # read-only with this deployment, or the agent runtime layers). Launch and trial state always
+    # read-only with this deployment, or a consumer's runtime layers). Launch and trial state always
     # stay on `storage`.
     inputs: dict[str, Storage] = Field(default_factory=dict)
-    # Typed agent runtime layer bindings (see AgentRuntime); never interpreted beyond shape and roots.
-    agent_runtime: AgentRuntime | None = None
     storage_sandbox: StorageSandbox = StorageSandbox()
     platform: PlatformFacts = PlatformFacts()
     probe: Probe = Probe()
@@ -102,25 +97,6 @@ class PlatformConfig(_Model):
     transfer: Transfer = Transfer()
     reaper: Reaper = Reaper()
     resources: ResourceDefaults = ResourceDefaults()
-
-    @model_validator(mode="after")
-    def _local_roots(self) -> PlatformConfig:
-        """A client-side path must be absolute: a spec outlives the directory it was written in.
-
-        A relative one used to resolve against the deployment file's directory. Without that file
-        there is no such anchor, and resolving against the working directory would make one spec
-        mean different things in the client, a Harbor worker and `flotilla gc`.
-        """
-        relative: list[str] = []
-        if self.agent_runtime is not None:
-            relative += [
-                f"agent_runtime.layers.{n}"
-                for n, layer in self.agent_runtime.layers.items()
-                if layer.local_root is not None and not layer.local_root.is_absolute()
-            ]
-        if relative:
-            raise ValueError(f"local_root must be an absolute path: {', '.join(sorted(relative))}")
-        return self
 
     @model_validator(mode="after")
     def _timing_against_platform(self) -> PlatformConfig:
@@ -151,12 +127,6 @@ class PlatformConfig(_Model):
                 "uploaded into each sandbox, so nothing is published or mounted per dataset. Pass the "
                 "task directory (or dataset root) to the run or `flotilla inspect` instead"
             )
-        if isinstance(data, Mapping) and "voyager" in data:
-            raise ValueError(
-                "[voyager] was replaced by the typed [agent_runtime] section: move runtime layer bindings to "
-                "[agent_runtime.layers.<name>] with `input` naming an [inputs.<name>] root; agent identity and "
-                "runtime paths belong to the consumer, not the deployment"
-            )
         return data
 
     @model_validator(mode="after")
@@ -165,12 +135,6 @@ class PlatformConfig(_Model):
             check_root_name(name)
             if name == WORK_ROOT:
                 raise ValueError(f"[inputs.{WORK_ROOT}] is reserved for [storage]")
-        if self.agent_runtime is not None:
-            for name in self.agent_runtime.layers:
-                check_root_name(name)
-            selected = self.agent_runtime.input
-            if selected is not None and selected not in self.inputs:
-                raise ValueError(f"agent_runtime.input names no [inputs.{selected}]")
         backend = backend_of(self.backend)
         if self.backend == BUILTIN:
             if self.backends:
@@ -437,38 +401,6 @@ class PlatformConfig(_Model):
         )
 
 
-def platform_key(value: str, storage: StorageSettings) -> str:
-    """Map an explicit host path or PVC identity to a storage key; never guess a mount prefix."""
-    if storage.volumes == "host":
-        if value.startswith("pvc:"):
-            raise ValueError("host storage requires an explicit host path, not a PVC identity")
-        if not value.startswith("/"):
-            key = value
-        elif not storage.host_path.startswith("/"):
-            raise ValueError(
-                "storage host path is a platform identifier, not a filesystem path; use a relative platform root"
-            )
-        else:
-            root, path = PurePosixPath(storage.host_path, storage.root_subpath), PurePosixPath(value)
-            if str(path) != value or ".." in path.parts:
-                raise ValueError("noncanonical platform root")
-            try:
-                key = str(path.relative_to(root))
-            except ValueError as exc:
-                raise ValueError("platform root is outside configured host storage") from exc
-    elif value.startswith("pvc:"):
-        prefix = f"pvc:{storage.claim_name}/" + (storage.root_subpath + "/" if storage.root_subpath else "")
-        if not value.startswith(prefix):
-            raise ValueError("platform root is outside configured PVC storage")
-        key = value[len(prefix) :]
-    else:
-        raise ValueError("PVC storage requires an explicit pvc:<claim>/<subpath>/... platform root")
-    key = relative_path(key)
-    if key.split("/")[0] in RESERVED:
-        raise ValueError("a platform root cannot overlap the runtime's own storage")
-    return key
-
-
 _BACKEND_NAME = re.compile(r"[a-z][a-z0-9_-]*")
 
 #: The in-tree backend table: registering a backend means adding it here.
@@ -487,7 +419,6 @@ def backend_of(name: str) -> Backend[Any]:
 __all__ = [
     "BACKENDS",
     "AgentOverlay",
-    "AgentRuntime",
     "ConfigError",
     "Limits",
     "Network",
@@ -504,7 +435,6 @@ __all__ = [
     "Resource",
     "ResourceDefaults",
     "Runtime",
-    "RuntimeLayerBinding",
     "Security",
     "Storage",
     "StorageSandbox",
@@ -512,5 +442,4 @@ __all__ = [
     "Timeouts",
     "Transfer",
     "backend_of",
-    "platform_key",
 ]

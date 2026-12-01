@@ -332,28 +332,6 @@ class Probe(_Model):
         return value
 
 
-class RuntimeLayerBinding(_Model):
-    """Location of one agent runtime layer on its storage root; Flotilla mounts it read-only, nothing more.
-
-    `local_root` is an optional host copy for consumers that want one; Flotilla never reads it.
-    """
-
-    platform_root: str = Field(min_length=1)
-    #: Absolute when given: a spec outlives the directory it was written in.
-    local_root: Path | None = None
-
-
-class AgentRuntime(_Model):
-    """Typed agent runtime bindings: which layers must exist stays the consumer's contract.
-
-    Flotilla validates the shape, layer names and that `input` names a declared read-only root;
-    it does not interpret layer names, count layers, or learn anything about the agent.
-    """
-
-    input: str | None = None  # name of the [inputs.<name>] root holding the layers; None means the work root
-    layers: dict[str, RuntimeLayerBinding] = Field(default_factory=dict)
-
-
 def _as_network(target: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
     try:
         return ipaddress.ip_network(target, strict=False)

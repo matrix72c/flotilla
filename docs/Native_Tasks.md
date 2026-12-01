@@ -47,10 +47,7 @@ or archive with your own tools.
 
 Do not place credentials, source checkout paths or image archives in a dataset.
 
-An optional typed `[agent_runtime]` section binds a consumer's runtime layers (arbitrary names, each
-with local/platform roots); Flotilla validates shape and roots but not which layers exist — that
-contract belongs to the consumer. Flotilla does not interpret agent types, GPU resources, reward or
-training configuration.
+Flotilla does not interpret agent types, GPU resources, reward or training configuration.
 
 ## How task files reach a sandbox
 

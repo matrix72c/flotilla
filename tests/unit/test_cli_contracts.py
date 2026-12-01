@@ -23,16 +23,12 @@ def test_probe_cleanup_is_required() -> None:
 
 
 def test_a_spec_touches_no_local_directory(tmp_path: Path) -> None:
-    """Building a spec never reads a task directory: a layer root that does not exist still loads."""
+    """Building a spec never reads a local directory: a config cache directory that does not exist still loads."""
     absent = tmp_path / "not-created"
     data = config().model_dump(mode="json")
-    data["inputs"] = {"runtimes": {"host_path": "@user:owner", "root_subpath": "runtimes"}}
-    data["agent_runtime"] = {
-        "input": "runtimes",
-        "layers": {"lagent": {"local_root": str(absent), "platform_root": "runtimes/l1"}},
-    }
+    data["registry"] = {**data.get("registry", {}), "config_cache": str(absent)}
     cfg = PlatformConfig.from_mapping(data)
-    assert cfg.agent_runtime is not None and cfg.agent_runtime.layers["lagent"].local_root == absent
+    assert cfg.registry.config_cache == absent
 
 
 def test_env_is_literal_and_errors_never_echo_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
