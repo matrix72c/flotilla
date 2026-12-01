@@ -10,7 +10,6 @@ import pytest
 
 from flotilla import Flotilla
 from flotilla.config import PlatformConfig
-from flotilla.core import labels
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import ExecResult, ProcessSpec, Resources
 from flotilla.platform.clock import SystemClock
@@ -46,6 +45,13 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Platfor
     clock = SystemClock()
     platform = FakePlatform(cfg.platform_capabilities(), clock=clock)
     platform.initial_files["/etc/hosts"] = b"127.0.0.1 localhost\n"
+
+    def execute(iid: str, proc: ProcessSpec) -> ExecResult:
+        return ExecResult(0, json.dumps({"argv": proc.argv, "env": dict(proc.env)}).encode(), b"")
+
+    # Commands on shared storage -- the anchor's, and a unit's on a mounted volume -- act on the tree;
+    # anything else a unit runs answers with its own argv and environment.
+    platform.set_exec_handler(execute)
     tree = SharedTree(platform)
     tree.dirs.update({"", "share", "share/releases", "share/releases/test", "share/releases/test/bin"})
     # Each declared read-only input root must exist before the client starts.
@@ -54,14 +60,6 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Platfor
         tree.files.add(path)
         platform.tree_contents[path] = content
     tree.modes["share/releases/test/bin/busybox"] = "0755"
-    tree_exec = platform.exec_handler
-
-    def execute(iid: str, proc: ProcessSpec) -> ExecResult:
-        if platform.spec_of(iid).labels.get(labels.ROLE) == labels.ROLE_ANCHOR:
-            return tree_exec(iid, proc)
-        return ExecResult(0, json.dumps({"argv": proc.argv, "env": dict(proc.env)}).encode(), b"")
-
-    platform.set_exec_handler(execute)
 
     def manager(config: PlatformConfig) -> Manager:
         return Manager(config, platform=platform, clock=clock)
