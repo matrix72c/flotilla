@@ -858,10 +858,10 @@ class SharedTree:
             uid, gid = self.owners.get(path, "0:0").split(":")
             size = len(self._platform.tree_contents.get(path, b""))
             return ExecResult(0, f"{mode} {uid} {gid} {size}\n".encode(), b"")
-        if op == "chmod" and argv[1:3] == ("-R", "a+rwX"):
+        if op == "chmod" and argv[1:3] in (("-R", "a+rwX"), ("a+rwX", "--")):
             if path not in self.dirs and path not in self.files:
                 return missing
-            for entry in {*self.dirs, *self.files}:
+            for entry in {*self.dirs, *self.files} if argv[1] == "-R" else (path,):
                 if entry == path or entry.startswith(path + "/"):
                     old = int(self.modes.get(entry, "0755" if entry in self.dirs else "0644"), 8)
                     executable = entry in self.dirs or old & 0o111
