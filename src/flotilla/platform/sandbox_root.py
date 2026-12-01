@@ -39,6 +39,12 @@ PARALLEL_WRITES = 8
 # Environment for root commands: just enough to find the image's tools (process env is exactly ProcessSpec.env).
 _ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
 
+# execd keeps its command-output directory at /tmp/opensandbox-execd (mode 0700) inside every unit. A volume that
+# some unit mounts at /tmp shows that directory at its top level from every other mount of the same volume, and
+# once it is group- or other-writable execd answers HTTP 500 RUNTIME_ERROR "command output directory
+# /tmp/opensandbox-execd has unsafe permissions" to every command: nothing can then be run to undo it.
+EXECD_OUTPUT_DIR = "opensandbox-execd"
+
 
 async def _together(work: Iterable[Coroutine[Any, Any, None]]) -> None:
     """Run all; on any failure cancel the rest, wait for them, and raise the failure itself, not a group."""
@@ -154,12 +160,18 @@ class SandboxRoot:
         )
 
     async def open_permissions(self, key: str) -> None:
-        """Make `key` and its contents readable and writable by every identity (`chmod -R a+rwX`).
+        """Make `key` and its contents readable and writable by every identity, except execd's own directory.
 
         Root of a privileged-runtime instance (sysbox user namespace) is not the storage owner of root-created
         content, so default 755/644 content is read-only to it; the platform has no inheritable default ACL.
+        The top level is opened without recursion and every entry below it recursively, so `EXECD_OUTPUT_DIR`
+        keeps its mode.
         """
-        await self._run(("chmod", "-R", "a+rwX", "--", self.path(key)))
+        path = self.path(key)
+        await self._run(("chmod", "a+rwX", "--", path))
+        for entry in await self.list(key):
+            if entry != EXECD_OUTPUT_DIR:
+                await self._run(("chmod", "-R", "a+rwX", "--", f"{path}/{entry}"))
 
     async def chmod(self, key: str, mode: int) -> None:
         """Set the permission bits of `key` (restores mode after a non-root write)."""

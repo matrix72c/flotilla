@@ -504,7 +504,36 @@ async def test_prepare_opens_a_volume_to_every_identity_when_its_writers_differ(
     assert tree.modes[f"{BASE}/shared"] == "0777"
     assert _opened(tree) == [f"{BASE}/shared"]
     assert [proc.argv for _, proc in shell.unit_calls if "chmod" in proc.argv] == [
-        (BUSYBOX, "chmod", "-R", "a+rwX", "--", "/shared")
+        (BUSYBOX, "chmod", "a+rwX", "--", "/shared")  # nothing below the top level: nothing more to open
+    ]
+    reaper.release("t1")
+    await clock.run(reaper.close())
+
+
+@pytest.mark.asyncio
+async def test_prepare_leaves_execd_output_directory_alone_when_opening_a_volume(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper, tree: SharedTree, shell: Shell
+) -> None:
+    """A unit that mounts the volume at /tmp has execd's command-output directory at its top level: opened to
+    every identity, it makes execd refuse every command in that unit."""
+    _seed_hosts(platform)
+    tree.make_dir(f"{BASE}/shared/opensandbox-execd", 0o700, 0, 0)
+    tree.make_dir(f"{BASE}/shared/data", 0o755, 0, 0)
+    for key, mode in ((f"{BASE}/shared/data/note", "0600"), (f"{BASE}/shared/config.txt", "0644")):
+        tree.files.add(key)
+        tree.owners[key], tree.modes[key] = "0:0", mode
+    plan = _with_shared_volume(
+        main=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
+        app=_unit(context=_as(2000, 2000), mounts=(SharedVolume("shared", "/shared", False),)),
+    )
+    await clock.run(_new_trial(platform, clock, reaper, plan).start())
+    opened = [f"{BASE}/shared", f"{BASE}/shared/config.txt", f"{BASE}/shared/data", f"{BASE}/shared/data/note"]
+    assert [tree.modes[key] for key in opened] == ["0777", "0666", "0777", "0666"]
+    assert tree.modes[f"{BASE}/shared/opensandbox-execd"] == "0700"
+    assert [proc.argv for _, proc in shell.unit_calls if "chmod" in proc.argv] == [
+        (BUSYBOX, "chmod", "a+rwX", "--", "/shared"),
+        (BUSYBOX, "chmod", "-R", "a+rwX", "--", "/shared/config.txt"),
+        (BUSYBOX, "chmod", "-R", "a+rwX", "--", "/shared/data"),
     ]
     reaper.release("t1")
     await clock.run(reaper.close())
