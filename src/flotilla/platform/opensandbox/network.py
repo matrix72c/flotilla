@@ -1,14 +1,17 @@
-"""Compile explicit peer and external network policies."""
+"""The OpenSandbox network part: explicit peer and external policies compiled, addresses found, links replaced."""
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from flotilla.platform.base import ErrorCategory, ExternalPolicy, FlotillaError
+from flotilla.platform.base import ErrorCategory, ExternalPolicy, FlotillaError, InstanceHandle, Topology
+from flotilla.platform.opensandbox import address
+from flotilla.platform.opensandbox.base import EXECD_TOKEN_HEADER, _State
 
 IPNet = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -134,3 +137,52 @@ def _sort_key(net: IPNet) -> tuple[int, int]:
 
 def _invalid(message: str) -> FlotillaError:
     return FlotillaError(message, category=ErrorCategory.INVALID, retryable=False)
+
+
+class Network(_State):
+    async def internal_address(self, handle: InstanceHandle) -> str:
+        cached = self._addresses.get(handle.iid)
+        if cached is None:
+            # The address usually arrived with the readiness polls (`podIP`); ask once for a unit adopted without one.
+            await self.get(handle.iid)
+            cached = self._addresses.get(handle.iid)
+        if cached is None:
+            execd = await self._execd_of(handle.iid)
+            cached = await address.read_internal_address(execd, handle.iid)
+            self._addresses[handle.iid] = cached
+        return cached
+
+    async def link(self, members: Mapping[str, InstanceHandle], topology: Topology) -> None:
+        """Replace the whole policy with "external policy + peer targets"; dataplane convergence is up to deployment."""
+        if self._settings.link == "sandbox":
+            targets = {name: handle.iid for name, handle in members.items()}
+        else:
+            # Already read and cached in the address stage; usually no request here.
+            targets = {name: await self.internal_address(handle) for name, handle in members.items()}
+        policies: list[tuple[str, dict[str, Any], str]] = []
+        for name, handle in members.items():
+            peers = _peers_of(name, topology, targets)
+            unit = await self._unit_of(handle.iid)
+            # Upstream's Docker runtime serves this route through execd's proxy, which requires the execd token.
+            policies.append((handle.iid, compile_policy(unit.external, peers, self._settings), unit.token))
+        # One idempotent round trip for the whole fleet instead of one per member.
+        puts = [
+            asyncio.ensure_future(self._api.put_policy(iid, policy, headers={EXECD_TOKEN_HEADER: token}))
+            for iid, policy, token in policies
+        ]
+        try:
+            await asyncio.gather(*puts)
+        finally:
+            # A failed or cancelled link takes its remaining requests down with it; none outlives the call.
+            for put in puts:
+                put.cancel()
+            await asyncio.gather(*puts, return_exceptions=True)
+
+
+def _peers_of(name: str, topology: Topology, targets: Mapping[str, str]) -> list[str]:
+    """Targets of other members sharing at least one network with `name` (IPs or IDs, deduped, sorted)."""
+    peers: set[str] = set()
+    for net_members in topology.networks.values():
+        if name in net_members:
+            peers.update(targets[other] for other in net_members if other != name and other in targets)
+    return sorted(peers)

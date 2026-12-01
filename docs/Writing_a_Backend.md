@@ -1,6 +1,6 @@
 # Writing a backend
 
-A backend connects Flotilla to one sandbox platform. Everything above it is platform-independent: Compose parsing, task resolution, storage sandboxes, file publication, network-policy planning, health gates, renewal, cleanup, and GC all go through the `Platform` protocol in [`flotilla/platform/base.py`](../src/flotilla/platform/base.py). The built-in backend is OpenSandbox ([`flotilla/platform/opensandbox/`](../src/flotilla/platform/opensandbox/)), registered in the `BACKENDS` table in the `flotilla/config` package; adding a key to that table is the whole registration mechanism.
+A backend connects Flotilla to one sandbox platform. Everything above it is platform-independent: Compose parsing, task resolution, storage sandboxes, file publication, network-policy planning, health gates, renewal, cleanup, and GC all go through the `Platform` protocol, the union of four boundary protocols under [`flotilla/platform/`](../src/flotilla/platform/): `Lifecycle` ([`lifecycle.py`](../src/flotilla/platform/lifecycle.py)), `Execution` ([`execution.py`](../src/flotilla/platform/execution.py)), `Files` ([`files.py`](../src/flotilla/platform/files.py)) and `Network` ([`network.py`](../src/flotilla/platform/network.py)), composed in [`base.py`](../src/flotilla/platform/base.py). The built-in backend is OpenSandbox ([`flotilla/platform/opensandbox/`](../src/flotilla/platform/opensandbox/)), split along the same four boundaries, registered in the `BACKENDS` table in the `flotilla/config` package; adding a key to that table is the whole registration mechanism.
 
 Read [Architecture](Architecture.md) first for the terminology (launch, trial, storage sandbox).
 
@@ -20,12 +20,37 @@ Before writing code, check that the platform can do the following. Flotilla does
 
 ## Layout
 
+`Platform` is the union of four boundaries, one protocol each under `flotilla/platform/`:
+
+| Protocol | File | Calls |
+|---|---|---|
+| `Lifecycle` | `lifecycle.py` | `create`, `forget_creates`, `get`, `aclose`, `delete`, `list`, `renew` |
+| `Execution` | `execution.py` | `exec`, `start_process`, `interrupt`, `process_status`, `process_logs`, `ping` |
+| `Files` | `files.py` | `make_dir`, `write_file`, `read_file` |
+| `Network` | `network.py` | `internal_address`, `link` |
+
+[`base.py`](../src/flotilla/platform/base.py) composes them into `Platform` (the four plus `caps`), holds `Capabilities`, and re-exports them, the `Clock` protocol (`clock.py`) and the value objects and error categories from `flotilla.models`, so a backend imports everything from that one module. Each boundary is `@runtime_checkable`: `isinstance` checks that an object has the boundary's calls, never their signatures.
+
 A backend is one module under `flotilla/platform/` plus its settings and registration:
 
 ```text
 src/flotilla/platform/mycloud/
   backend.py      # settings model + backend class, added to BACKENDS
   ...             # Platform implementation
+```
+
+The built-in OpenSandbox backend splits its implementation along the same four boundaries:
+
+```text
+src/flotilla/platform/opensandbox/
+  backend.py      # settings model + backend class, added to BACKENDS
+  base.py         # constants and `_State`: the attributes and cross-boundary helpers the parts share
+  lifecycle.py    # `Lifecycle` and `SandboxApi`, the control-plane HTTP client
+  execution.py    # `Execution`
+  files.py        # `Files`
+  network.py      # `Network` and policy compilation
+  platform.py     # `OpenSandboxPlatform`: the four parts over one state, and `build`
+  ...             # execd, HTTP, storage and filesystem plumbing
 ```
 
 Register the class in the in-tree table in the `flotilla/config` package. The key is the value users put in `backend = "..."` and must match `[a-z][a-z0-9_-]*`:
@@ -136,9 +161,9 @@ class MyCloudBackend:
 
 `build` is called once per runtime client and once per CLI command (`probe`, `gc`). The same factory serves all of them, so a setting cannot apply to the runtime and silently not apply to the probe.
 
-## The `Platform` contract
+## The four protocols
 
-The core calls only these methods. Each docstring in `base.py` is the authoritative contract; the points below are the ones implementations most often get wrong.
+The core calls only these methods. Each docstring in the protocol files (`lifecycle.py`, `execution.py`, `files.py`, `network.py`) is the authoritative contract; the points below are the ones implementations most often get wrong.
 
 **Error classification.** Raise `FlotillaError(message, category=..., retryable=...)` for every platform failure, without a stage: a backend does not know which stage of a trial the call belongs to, and the core attributes the failure where it makes the call. Raise the error as it is; do not wrap it in another class, since the core sets the stage on the error itself and callers rely on subclasses such as `ExecOutcomeUnknown`. The category drives core decisions:
 

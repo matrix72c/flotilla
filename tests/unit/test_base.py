@@ -2,23 +2,65 @@
 
 from __future__ import annotations
 
+from typing import get_type_hints
+
+import httpx
 import pytest
 
 from flotilla.models.platform import cpu, memory
 from flotilla.platform.base import (
+    Capabilities,
     Clock,
     ErrorCategory,
     ExecOutcomeUnknown,
+    Execution,
+    Files,
     FlotillaError,
     InstanceStatus,
+    Lifecycle,
+    Network,
     Platform,
     at_stage,
 )
+from flotilla.platform.opensandbox import NetworkSettings, StorageSettings, build
 from flotilla.testing.platform import FakePlatform, ManualClock
 
+BOUNDARIES = (Lifecycle, Execution, Files, Network)
 
-def test_fake_platform_satisfies_protocol(platform: FakePlatform) -> None:
-    assert isinstance(platform, Platform)
+
+@pytest.mark.parametrize("boundary", [*BOUNDARIES, Platform])
+def test_fake_platform_satisfies_each_boundary(platform: FakePlatform, boundary: type) -> None:
+    assert isinstance(platform, boundary)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", [*BOUNDARIES, Platform])
+async def test_built_backend_satisfies_each_boundary(clock: ManualClock, caps: Capabilities, boundary: type) -> None:
+    platform = build(
+        endpoint="http://os.test",
+        credential="ak:secret",
+        clock=clock,
+        settings=NetworkSettings(),
+        storage=StorageSettings(host_path="/mnt/shared"),
+        caps=caps,
+        transport=httpx.MockTransport(lambda request: httpx.Response(500)),
+    )
+    try:
+        assert isinstance(platform, boundary)
+    finally:
+        await platform.aclose()
+
+
+def test_platform_is_the_union_of_the_boundaries() -> None:
+    def names(of: type) -> set[str]:
+        # `caps` is declared by annotation only, so `dir()` does not list it.
+        return {name for name in dir(of) if not name.startswith("_")} | set(get_type_hints(of))
+
+    claimed: set[str] = set()
+    for boundary in BOUNDARIES:
+        assert not claimed & names(boundary)  # no call belongs to two boundaries
+        claimed |= names(boundary)
+    assert names(Platform) == claimed | {"caps"}
 
 
 def test_manual_clock_satisfies_protocol(clock: ManualClock) -> None:

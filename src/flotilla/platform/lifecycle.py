@@ -1,0 +1,48 @@
+"""The lifecycle boundary of a backend: creating, finding, renewing and deleting instances."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime
+from typing import Protocol, runtime_checkable
+
+from flotilla.models.platform import InstanceHandle, InstanceSpec, InstanceState
+
+
+@runtime_checkable
+class Lifecycle(Protocol):
+    """What the core asks of a backend about an instance's existence. See `docs/Writing_a_Backend.md`."""
+
+    async def create(self, spec: InstanceSpec) -> InstanceHandle:
+        """Create an instance. Not idempotent; the core does not retry but reconciles.
+
+        On error the platform may already have accepted the request. Backends must report "unknown whether the
+        platform received it" (5xx, dropped connection, timeout) as `transient` -- only then does the core
+        reconcile by labels to recover the instance; other categories are reported as "no usable instance", but
+        release still sweeps by labels. The call may be cancelled (the core cancels in-flight creates when a
+        launch is stopped).
+        """
+        ...
+
+    def forget_creates(self, labels: Mapping[str, str]) -> None:
+        """Drop local unresolved-create metadata after the owner confirms its scope is empty.
+
+        Memory-only, idempotent, no remote effects. Must not be called during reconciliation.
+        """
+        ...
+
+    async def get(self, iid: str) -> InstanceState: ...
+
+    async def aclose(self) -> None:
+        """Close transport resources owned by this platform."""
+        ...
+
+    async def delete(self, iid: str) -> None:
+        """Delete; a missing instance counts as success."""
+        ...
+
+    async def list(self, labels: Mapping[str, str]) -> list[InstanceState]:
+        """Filter by labels, paging internally to fetch all; only for reconciliation, reclaim, and gc."""
+        ...
+
+    async def renew(self, iid: str, expires_at: datetime) -> None: ...

@@ -1,10 +1,13 @@
-"""Validate declared exceptions to a no-network policy without guessing DNS endpoints."""
+"""The network boundary of a backend (addresses, intra-group linking) and validation of declared egress exceptions."""
 
 from __future__ import annotations
 
 import ipaddress
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from typing import Protocol, runtime_checkable
+
+from flotilla.models.platform import InstanceHandle, Topology
 
 _DNS_EGRESS = re.compile(r"(?P<ip>\[[0-9a-fA-F:]+\]|[0-9.]+):53/(?P<protocols>tcp|udp|tcp,udp|udp,tcp)")
 
@@ -33,3 +36,18 @@ def non_dns_egress(implicit: Iterable[str], cluster_dns: Iterable[str]) -> tuple
                     continue
         rejected.append(entry)
     return tuple(rejected)
+
+
+@runtime_checkable
+class Network(Protocol):
+    """Addresses and intra-group linking. See `docs/Writing_a_Backend.md` for the contract."""
+
+    async def internal_address(self, handle: InstanceHandle) -> str: ...
+
+    async def link(
+        self,
+        members: Mapping[str, InstanceHandle],
+        topology: Topology,
+    ) -> None:
+        """Intra-group linking: the topology is in effect when the call returns. Idempotent."""
+        ...

@@ -22,7 +22,7 @@ from flotilla.platform.opensandbox.lifecycle import (
     LIST_FAILURES,
     LIST_PAUSE_S,
     MESSAGE_LIMIT,
-    Lifecycle,
+    SandboxApi,
     metadata_filter,
     parse_state,
 )
@@ -31,9 +31,9 @@ from flotilla.testing.platform import ManualClock
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
-def _lifecycle(handler: Handler, clock: ManualClock) -> Lifecycle:
+def _lifecycle(handler: Handler, clock: ManualClock) -> SandboxApi:
     client = httpx.AsyncClient(base_url="http://os.test/v1", transport=httpx.MockTransport(handler))
-    return Lifecycle(Http(client, clock, RetryPolicy(attempts=3, initial_s=1.0, cap_s=4.0)))
+    return SandboxApi(Http(client, clock, RetryPolicy(attempts=3, initial_s=1.0, cap_s=4.0)))
 
 
 # ───────────────────────────── create ─────────────────────────────
@@ -277,7 +277,7 @@ async def test_list_runs_few_at_a_time(clock: ManualClock) -> None:
         return httpx.Response(200, json={"items": [], "pagination": {"hasNextPage": False}})
 
     client = httpx.AsyncClient(base_url="http://os.test/v1", transport=httpx.MockTransport(handler))
-    lifecycle = Lifecycle(Http(client, clock, RetryPolicy(attempts=1)))
+    lifecycle = SandboxApi(Http(client, clock, RetryPolicy(attempts=1)))
     tasks = [asyncio.ensure_future(lifecycle.list({})) for _ in range(LIST_AT_ONCE * 3)]
     await asyncio.sleep(0.05)
     assert peak == LIST_AT_ONCE

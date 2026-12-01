@@ -8,10 +8,11 @@ from typing import Any
 
 from flotilla.capabilities import Evidence
 from flotilla.platform.base import ExternalPolicy, InstanceHandle, Platform
+from flotilla.platform.opensandbox.base import EXECD_TOKEN_HEADER
 from flotilla.platform.opensandbox.execd import command_body, multipart_upload
 from flotilla.platform.opensandbox.lifecycle import metadata_filter, sandbox_path
 from flotilla.platform.opensandbox.network import compile_policy
-from flotilla.platform.opensandbox.platform import EXECD_TOKEN_HEADER, OpenSandboxPlatform
+from flotilla.platform.opensandbox.platform import OpenSandboxPlatform
 
 
 async def policy(
@@ -37,7 +38,7 @@ async def policy(
         result["ingress"] = compile_policy(effective, await targets(ingress), settings)["ingress"]
     elif ingress:
         raise NotImplementedError("configured backend cannot independently express ingress")
-    await platform._lifecycle.put_policy(handle.iid, result, headers={EXECD_TOKEN_HEADER: unit.token})
+    await platform._api.put_policy(handle.iid, result, headers={EXECD_TOKEN_HEADER: unit.token})
 
 
 async def unmounted_mountinfo(platform: Platform, handle: InstanceHandle) -> str:
@@ -100,8 +101,8 @@ async def authentication(platform: Platform, handle: InstanceHandle, *, run_id: 
                     f"a {kind} token was not rejected on {path}: HTTP {code}"
                     + (" (the channel served it)" if 200 <= code < 300 else ""),
                 )
-    lifecycle = platform._lifecycle
-    leaked = lifecycle.probe_token_disclosure.get(handle.iid)
+    api = platform._api
+    leaked = api.probe_token_disclosure.get(handle.iid)
     if leaked is None:
         return Evidence(False, "create response disclosure observation unavailable")
     disclosure_routes: tuple[tuple[str, dict[str, str | int] | None], ...] = (
@@ -109,7 +110,7 @@ async def authentication(platform: Platform, handle: InstanceHandle, *, run_id: 
         ("/sandboxes", {"metadata": metadata_filter({"flotilla/probe": run_id}), "pageSize": 200}),
     )
     for path, params in disclosure_routes:
-        response = await lifecycle._http.request("GET", path, params=params, idempotent=True)
+        response = await api._http.request("GET", path, params=params, idempotent=True)
         items = response.get("items", []) if path == "/sandboxes" else [response]
         if not any(item.get("id") == handle.iid for item in items):
             return Evidence(False, "disclosure check did not observe the probed instance")
