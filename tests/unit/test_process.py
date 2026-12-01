@@ -43,12 +43,11 @@ def _hc(**kw: object) -> Healthcheck:
 
 class Script:
     """Script per-service exec results on the fake platform. Healthcheck results come from `health[service]` in call
-    order (the last one repeats once exhausted); `logs[service]` is what `tail` reads. Other commands (preparing log
-    files etc.) succeed."""
+    order (the last one repeats once exhausted). Other commands succeed. A service's process output (what error
+    reports read back) is seeded with `platform.set_process_logs`."""
 
     def __init__(self, platform: FakePlatform) -> None:
         self.health: dict[str, list[ExecResult]] = {}
-        self.logs: dict[str, bytes] = {}
         self.calls: dict[str, list[ProcessSpec]] = defaultdict(list)
         self.service_of: dict[str, str] = {}  # iid → service name
         self._n: dict[str, int] = defaultdict(int)
@@ -57,13 +56,11 @@ class Script:
     def _exec(self, iid: str, proc: ProcessSpec) -> ExecResult:
         service = self.service_of[iid]
         self.calls[service].append(proc)
-        if proc.argv == ("check",) or proc.argv[:1] == ("check",):
+        if proc.argv[:1] == ("check",):
             seq = self.health.get(service, [OK])
             result = seq[min(self._n[service], len(seq) - 1)]
             self._n[service] += 1
             return result
-        if proc.argv[1:3] == ("tail", "-c"):
-            return ExecResult(exit_code=0, stdout=self.logs.get(service, b""), stderr=b"")
         return OK
 
     def checks(self, service: str) -> int:
@@ -108,23 +105,65 @@ def _finish(
     platform.finish_process(handles[service].iid, pid, exit_code, error=error)
 
 
+def _seed_logs(platform: FakePlatform, handles: dict[str, InstanceHandle], service: str, data: bytes) -> None:
+    """Set the service's main process output, the tail error reports read back."""
+    [pid] = platform.pids(handles[service].iid)
+    platform.set_process_logs(handles[service].iid, pid, data)
+
+
 # ───────────────────────────── Single service ─────────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_launch_redirects_output_and_uses_context(platform: FakePlatform, clock: ManualClock) -> None:
+async def test_launch_uses_context_without_wrapper(platform: FakePlatform, clock: ManualClock) -> None:
     plan = _plan({"web": _unit()})
     script = Script(platform)
     handles = await _handles(platform, script, plan)
     await process.launch(platform, handles["web"], "web", plan.units["web"])
-    prep = script.calls["web"][0]
-    assert prep.uid == 0 and prep.env == {} and "chown 1000:1000 /run/flotilla/web.log" in prep.argv[-1]
     [pid] = platform.pids(handles["web"].iid)
     proc = platform.process_spec(handles["web"].iid, pid)
-    assert proc.argv[-1] == "serve" and "/run/flotilla/web.log" in proc.argv
+    assert proc.argv == ("serve",)  # the unit command itself; the backend captures its output
     assert (proc.uid, proc.gid, proc.cwd) == (1000, 1000, "/app")
-    assert proc.env == CTX.env  # env is exactly the context; the log path is not in env
+    assert proc.env == CTX.env
     assert proc.timeout_s is None
+    assert platform.calls["exec"] == 0  # no preparation exec
+
+
+@pytest.mark.asyncio
+async def test_launch_on_readonly_rootfs_is_the_same(platform: FakePlatform, clock: ManualClock) -> None:
+    # A readonly root filesystem no longer reroutes anything: output is captured by the backend, not written to a
+    # file inside the unit.
+    plan = _plan({"web": _unit(readonly_rootfs=True)})
+    script = Script(platform)
+    handles = await _handles(platform, script, plan)
+    await process.launch(platform, handles["web"], "web", plan.units["web"])
+    [pid] = platform.pids(handles["web"].iid)
+    assert platform.process_spec(handles["web"].iid, pid).argv == ("serve",)
+
+
+@pytest.mark.asyncio
+async def test_tail_reads_last_nbytes_and_decodes(platform: FakePlatform, clock: ManualClock) -> None:
+    plan = _plan({"web": _unit()})
+    script = Script(platform)
+    handles = await _handles(platform, script, plan)
+    await process.launch(platform, handles["web"], "web", plan.units["web"])
+    [pid] = platform.pids(handles["web"].iid)
+    platform.set_process_logs(handles["web"].iid, pid, b"abc\xffdef")
+    assert await process.tail(platform, handles["web"], pid, nbytes=4) == "�def"
+    assert await process.tail(platform, handles["web"], pid, nbytes=100) == "abc�def"
+
+
+@pytest.mark.asyncio
+async def test_tail_error_is_empty(platform: FakePlatform, clock: ManualClock) -> None:
+    plan = _plan({"web": _unit()})
+    script = Script(platform)
+    handles = await _handles(platform, script, plan)
+    await process.launch(platform, handles["web"], "web", plan.units["web"])
+    [pid] = platform.pids(handles["web"].iid)
+    platform.inject_fault(
+        "process_logs", FlotillaError("logs unavailable", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+    )
+    assert await process.tail(platform, handles["web"], pid) == ""
 
 
 @pytest.mark.asyncio
@@ -144,14 +183,32 @@ async def test_unhealthy_after_retries_is_service_error_with_logs(platform: Fake
     plan = _plan({"db": _unit(healthcheck=_hc(retries=3))})
     script = Script(platform)
     script.health["db"] = [FAIL]
-    script.logs["db"] = b"FATAL: cannot bind port\n"
     handles = await _handles(platform, script, plan)
+    task = asyncio.create_task(process.start_all(platform, clock, plan, handles))
+    await clock.advance(1.0)
+    _seed_logs(platform, handles, "db", b"FATAL: cannot bind port\n")
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(process.start_all(platform, clock, plan, handles))
+        await clock.run(task)
     err = exc.value
     assert (err.stage, err.category, err.retryable, err.service) == ("start", ErrorCategory.SERVICE, False, "db")
     assert "cannot bind port" in str(err)
     assert script.checks("db") == 3
+
+
+@pytest.mark.asyncio
+async def test_log_read_failure_does_not_mask_the_error(platform: FakePlatform, clock: ManualClock) -> None:
+    plan = _plan({"db": _unit(healthcheck=_hc(retries=1))})
+    script = Script(platform)
+    script.health["db"] = [FAIL]
+    handles = await _handles(platform, script, plan)
+    task = asyncio.create_task(process.start_all(platform, clock, plan, handles))
+    await clock.advance(1.0)
+    platform.inject_fault(
+        "process_logs", FlotillaError("logs unavailable", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+    )
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(task)
+    assert exc.value.category is ErrorCategory.SERVICE and "healthcheck failed" in str(exc.value)
 
 
 @pytest.mark.asyncio
@@ -185,7 +242,7 @@ async def test_transient_exec_error_is_skipped_not_counted(platform: FakePlatfor
     plan = _plan({"db": _unit(healthcheck=_hc(retries=1))})
     script = Script(platform)
     handles = await _handles(platform, script, plan)
-    await process.launch(platform, handles["db"], "db", plan.units["db"])  # consume the exec that prepares the log
+    await process.launch(platform, handles["db"], "db", plan.units["db"])  # start the main process; launch does no exec
     platform.inject_fault("exec", FlotillaError("503", stage="run", category=ErrorCategory.TRANSIENT, retryable=True))
     [pid] = platform.pids(handles["db"].iid)
     await clock.run(
@@ -284,10 +341,10 @@ async def test_one_shot_nonzero_exit_fails_trial(platform: FakePlatform, clock: 
         {"app": {"init": Dependency("service_completed_successfully")}},
     )
     script = Script(platform)
-    script.logs["init"] = b"migration 0042 failed\n"
     handles = await _handles(platform, script, plan)
     task = asyncio.create_task(process.start_all(platform, clock, plan, handles))
     await clock.advance(1.0)
+    _seed_logs(platform, handles, "init", b"migration 0042 failed\n")
     _finish(platform, handles, "init", 3)
     with pytest.raises(FlotillaError) as exc:
         await clock.run(task)
@@ -323,10 +380,10 @@ async def test_failed_optional_dependency_reports_its_own_error(platform: FakePl
         {"app": {"init": Dependency("service_completed_successfully", required=False)}},
     )
     script = Script(platform)
-    script.logs["init"] = b"seed failed\n"
     handles = await _handles(platform, script, plan)
     task = asyncio.create_task(process.start_all(platform, clock, plan, handles))
     await clock.advance(1.0)
+    _seed_logs(platform, handles, "init", b"seed failed\n")
     _finish(platform, handles, "init", 1)
     with pytest.raises(FlotillaError) as exc:
         await clock.run(task)
@@ -448,13 +505,12 @@ async def test_unknown_healthcheck_outcome_fails_without_replay(platform: FakePl
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", ["exec", "start_process"])
-async def test_instance_gone_at_launch_is_retryable(platform: FakePlatform, clock: ManualClock, method: str) -> None:
+async def test_instance_gone_at_launch_is_retryable(platform: FakePlatform, clock: ManualClock) -> None:
     plan = _plan({"web": _unit()})
     script = Script(platform)
     handles = await _handles(platform, script, plan)
     gone = FlotillaError("404", stage="run", category=ErrorCategory.NOT_FOUND, retryable=False)
-    platform.inject_fault(method, gone)  # type: ignore[arg-type]
+    platform.inject_fault("start_process", gone)
     with pytest.raises(FlotillaError) as exc:
         await clock.run(process.start_all(platform, clock, plan, handles))
     err = exc.value

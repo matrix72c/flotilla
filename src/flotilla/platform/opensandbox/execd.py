@@ -37,6 +37,13 @@ _ENV_ALIAS = "FLOTILLA_ENV_"
 _SYSTEM_FILES = frozenset({"/etc/hosts", "/etc/resolv.conf"})
 _SYSTEM_FILE_LIMIT = 1024 * 1024
 _SYSTEM_FILE_TIMEOUT_S = 30.0
+#: Response header of `GET /command/{id}/logs`: the next read position. A byte offset in this
+#: deployment; the upstream spec writes a line number, so a different backend converts here.
+LOGS_CURSOR_HEADER = "EXECD-COMMANDS-TAIL-CURSOR"
+#: execd serves at most one page of command logs per response.
+LOGS_PAGE_BYTES = 16 * 1024 * 1024
+#: A cursor no log can reach: the response body is empty and the header reports the total length.
+_LOGS_END_CURSOR = 1 << 62
 
 
 @dataclass(frozen=True)
@@ -161,6 +168,16 @@ def _not_started_reason(event: Mapping[str, Any]) -> str | None:
     if isinstance(reason, str) and any(why in reason for why in _NOT_STARTED_REASONS):
         return reason
     return None
+
+
+def _cursor_of(headers: Mapping[str, str]) -> int:
+    """Total log length: the cursor header of the out-of-range probe read (an empty body)."""
+    try:
+        return int(str(headers.get(LOGS_CURSOR_HEADER)))
+    except (TypeError, ValueError):
+        raise FlotillaError(
+            "invalid command logs response (no cursor)", stage="run", category=ErrorCategory.TRANSIENT, retryable=True
+        ) from None
 
 
 def check_env_keys(env: Mapping[str, str]) -> None:
@@ -411,6 +428,24 @@ class Execd:
             exit_code=int(exit_code) if exit_code is not None else None,
             error=error,
         )
+
+    async def process_logs(self, pid: str, *, nbytes: int) -> bytes:
+        """`GET /command/{id}/logs`: the last `nbytes` of a background command's combined output.
+
+        The response header cursor is a byte offset, and a cursor past the end returns an empty body
+        with the total length as the new cursor, so the tail is one probe read for the length plus
+        one read from `total - nbytes`. One response is at most `LOGS_PAGE_BYTES`, so a tail wider
+        than a page is truncated. Foreground commands have no logs: the endpoint refuses them.
+        """
+        path = f"/command/{quote(pid, safe='')}/logs"
+        _, headers = await self._http.download_with_headers(
+            path, stage="run", params={"cursor": _LOGS_END_CURSOR}, max_bytes=LOGS_PAGE_BYTES
+        )
+        total = _cursor_of(headers)
+        body, _ = await self._http.download_with_headers(
+            path, stage="run", params={"cursor": max(0, total - nbytes)}, max_bytes=LOGS_PAGE_BYTES
+        )
+        return body
 
     async def write_file(self, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
         """Fixed-length multipart upload, overwriting with `O_TRUNC`. Not retried.

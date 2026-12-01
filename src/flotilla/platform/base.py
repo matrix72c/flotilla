@@ -272,6 +272,15 @@ class Platform(Protocol):
         """Query background process status; return `found=False` when not found."""
         ...
 
+    async def process_logs(self, handle: InstanceHandle, pid: str, *, nbytes: int) -> bytes:
+        """Tail of a background process's combined output, at most `nbytes` bytes.
+
+        Diagnostics only: the caller treats a failed read as no logs and never masks the original
+        error with it. Backends map their own log storage onto this interface (execd's byte-offset
+        cursor, another backend's line cursor).
+        """
+        ...
+
     async def ping(self, handle: InstanceHandle) -> None:
         """Liveness read off the command channel: return once the instance's exec daemon answers, raise
         `FlotillaError` when it does not. Must not wait for the daemon to come up."""
