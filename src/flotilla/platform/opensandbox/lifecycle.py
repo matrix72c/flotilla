@@ -1,16 +1,36 @@
-"""OpenSandbox lifecycle requests and normalized instance state."""
+"""OpenSandbox lifecycle: the control-plane client, normalized instance state, and the backend's `Lifecycle` part."""
 
 from __future__ import annotations
 
 import asyncio
+import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from flotilla.platform.base import Clock, ErrorCategory, FlotillaError, InstanceState, InstanceStatus
+from flotilla.platform.base import (
+    Clock,
+    ErrorCategory,
+    FilesystemState,
+    FlotillaError,
+    InstanceHandle,
+    InstanceSpec,
+    InstanceState,
+    InstanceStatus,
+)
+from flotilla.platform.opensandbox.base import (
+    DEVICE_EXTENSIONS,
+    EXECD_TOKEN_ENV,
+    _filesystem_matches,
+    _label_key,
+    _State,
+    _Unit,
+)
 from flotilla.platform.opensandbox.filesystem import parse_effective
 from flotilla.platform.opensandbox.http import Http
+from flotilla.platform.opensandbox.network import compile_policy
+from flotilla.platform.opensandbox.storage import compile_volumes
 
 PAGE_SIZE = 100  # 10-api-usage.md §4 (batch filtering / pagination): the maximum pageSize
 MESSAGE_LIMIT = 500  # platform diagnostics are kept to one bounded line in error messages
@@ -103,7 +123,9 @@ class _ListingGate:
             return listed
 
 
-class Lifecycle:
+class SandboxApi:
+    """The platform's control-plane HTTP requests: sandboxes and their network policies."""
+
     def __init__(self, http: Http) -> None:
         self._http = http
         self._listing = _ListingGate(http.clock)
@@ -182,3 +204,140 @@ def _dedupe(states: list[InstanceState]) -> list[InstanceState]:
 
 def _parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+class Lifecycle(_State):
+    """Instances as the core sees them: created, found, renewed and deleted by `SandboxApi`, with local bookkeeping."""
+
+    async def create(self, spec: InstanceSpec) -> InstanceHandle:
+        # Filesystem/device compatibility is decided by admission (core/admission.py) before the
+        # create request is sent; the platform only reports what the backend itself rejects.
+        return await self._create(spec)
+
+    async def probe_create(self, spec: InstanceSpec) -> InstanceHandle:
+        """Management-only pending operation, without manufacturing capability evidence."""
+        from flotilla.models.filesystem import validate_mounts
+        from flotilla.platform.opensandbox.filesystem import INTERNAL_LIMITS
+
+        if "flotilla/probe" not in spec.labels:
+            raise ValueError("probe_create requires a probe run label")
+        options = spec.readonly_rootfs or spec.tmpfs_mounts or spec.shm_size_bytes is not None
+        if options and (self._filesystem.protocol != "sandbox-system-v1" or spec.privileged):
+            raise ValueError("filesystem probe not applicable to this protocol/runtime combination")
+        validate_mounts(
+            spec.tmpfs_mounts,
+            tuple(v.mount_path for v in spec.mounts),
+            limits=INTERNAL_LIMITS,
+            memory=spec.resources.memory,
+            shm_size_bytes=spec.shm_size_bytes,
+        )
+        return await self._create(spec)
+
+    async def probe_ready(self, handle: InstanceHandle) -> None:
+        """Wait for the configured execd endpoint, not just platform Running."""
+        execd = await self._execd_of(handle.iid)
+        await execd.ready()  # an exhausted readiness budget is an error, not readiness evidence
+
+    async def _create(self, spec: InstanceSpec) -> InstanceHandle:
+        unit = _Unit(
+            external=spec.external,
+            token=secrets.token_urlsafe(32),
+            filesystem=FilesystemState(
+                spec.readonly_rootfs,
+                tuple(sorted(spec.tmpfs_mounts, key=lambda m: m.mount_path)),
+                spec.shm_size_bytes,
+            ),
+        )
+        body = self._create_body(spec, unit.token)
+        body["metadata"] = {**spec.labels, "flotilla/create-id": secrets.token_hex(8)}
+        key = _label_key(body["metadata"])
+        self._pending[key] = unit  # record first: recover by labels if the response is lost
+        try:
+            iid = await self._api.create(body, timeout=self._create_timeout_s)
+        except FlotillaError as exc:
+            if exc.category is not ErrorCategory.TRANSIENT:
+                self._pending.pop(key, None)  # platform explicitly rejected: no instance, nothing to reconcile
+            raise
+        self._units[iid] = self._pending.pop(key, unit)
+        return InstanceHandle(iid=iid, mount_ownership_declared=self._declares_ownership(spec))
+
+    def _declares_ownership(self, spec: InstanceSpec) -> bool:
+        """Whether create declares mount point ownership for this instance: by instance class."""
+        return ("privileged" if spec.privileged else "ordinary") in self._volume_ownership
+
+    def forget_creates(self, labels: Mapping[str, str]) -> None:
+        query = _label_key(labels)
+        for key in tuple(self._pending):
+            if query <= key:
+                del self._pending[key]
+
+    async def get(self, iid: str) -> InstanceState:
+        state = await self._api.get(iid)
+        self._remember(state)
+        # The caller has adopted the ID before readiness checks. A mismatch cannot
+        # turn a successful POST into an untracked, leaked instance.
+        unit = self._units.get(iid)
+        if (
+            self._filesystem.protocol == "sandbox-system-v1"
+            and unit
+            and state.status is InstanceStatus.RUNNING
+            and not _filesystem_matches(state.filesystem, unit.filesystem)
+        ):
+            raise FlotillaError(
+                "effective filesystem configuration is missing or differs from the requested configuration",
+                category=ErrorCategory.INVALID,
+                retryable=False,
+            )
+        return state
+
+    async def delete(self, iid: str) -> None:
+        await self._api.delete(iid)
+        self._forget(iid)
+
+    async def list(self, labels: Mapping[str, str]) -> list[InstanceState]:
+        states = await self._api.list(labels)
+        for state in states:
+            self._remember(state)
+        return states
+
+    async def renew(self, iid: str, expires_at: datetime) -> None:
+        await self._api.renew(iid, expires_at)
+
+    async def aclose(self) -> None:
+        """Close the shared HTTP clients (called by whoever built the platform when done)."""
+        try:
+            if self._close is not None:
+                await self._close()
+        finally:
+            self._pending.clear()
+            self._units.clear()
+            self._addresses.clear()
+            self._ready.clear()
+
+    def _create_body(self, spec: InstanceSpec, token: str) -> dict[str, Any]:
+        """Create request: `env` holds only the execd token (workload env per exec); always has `networkPolicy`."""
+        extensions = dict(self._extensions)
+        if spec.privileged:
+            extensions.update(self._privileged_extensions)
+        if spec.group is not None and self._group_extension is not None:
+            extensions[self._group_extension] = spec.group
+        extensions.update(self._filesystem.extensions(spec))
+        extensions.update({DEVICE_EXTENSIONS[device]: "true" for device in sorted(spec.devices)})
+        ownership = self._declares_ownership(spec)
+        resources = {"cpu": spec.resources.cpu, "memory": spec.resources.memory}
+        body: dict[str, Any] = {
+            **self._create_fields,
+            "image": {"uri": spec.image},
+            "entrypoint": list(spec.entrypoint),
+            "metadata": dict(spec.labels),
+            "timeout": spec.timeout_seconds,
+            "resourceLimits": resources,
+            "resourceRequests": dict(resources),
+            "volumes": compile_volumes(spec.mounts, self._storage, self._inputs, ownership=ownership),
+            "networkPolicy": compile_policy(spec.external, [], self._settings),
+            "env": {EXECD_TOKEN_ENV: token},
+            **self._filesystem.compile(spec),
+        }
+        if extensions:
+            body["extensions"] = extensions
+        return body

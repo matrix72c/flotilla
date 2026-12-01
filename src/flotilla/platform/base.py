@@ -1,15 +1,15 @@
-"""Backend protocol, capabilities, and injected clock contract.
+"""The backend protocol, capabilities, and injected clock contract.
 
-The value objects and error categories the protocols use live in `flotilla.models.platform` and
-`flotilla.models.filesystem`; they are re-exported here so a backend imports everything it needs
-from this one module.
+`Platform` is the union of four boundaries, each a protocol in its own module: `Lifecycle` (`lifecycle.py`),
+`Execution` (`execution.py`), `Files` (`files.py`) and `Network` (`network.py`); the `Clock` seam lives in
+`clock.py`. The value objects and error categories the protocols use live in `flotilla.models.platform` and
+`flotilla.models.filesystem`. All of it is re-exported here, so the core and the backends import what they
+need from this one module.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from flotilla.models.filesystem import (
@@ -114,7 +114,24 @@ from flotilla.models.platform import (
 from flotilla.models.platform import (
     refused_before_effect as refused_before_effect,
 )
-from flotilla.platform.network import non_dns_egress
+from flotilla.platform.clock import (
+    Clock as Clock,
+)
+from flotilla.platform.execution import (
+    Execution as Execution,
+)
+from flotilla.platform.files import (
+    Files as Files,
+)
+from flotilla.platform.lifecycle import (
+    Lifecycle as Lifecycle,
+)
+from flotilla.platform.network import (
+    Network as Network,
+)
+from flotilla.platform.network import (
+    non_dns_egress,
+)
 
 # Capability declaration
 
@@ -195,130 +212,14 @@ class Capabilities:
         return self.supports_no_network and (self.inbound_isolation or self.sandbox_ingress)
 
 
-# Clock injection seam
-
-
-@runtime_checkable
-class Clock(Protocol):
-    """Injectable clock. The core reads time and waits only through it, so timing invariants test deterministically.
-
-    The real implementation uses the system clock and `asyncio.sleep`; tests use a manually advanced one.
-    """
-
-    def now(self) -> datetime: ...
-
-    def monotonic(self) -> float: ...
-
-    async def sleep(self, seconds: float) -> None: ...
-
-
 # Platform interface
 
 
 @runtime_checkable
-class Platform(Protocol):
-    """All core calls to the platform go through this protocol. See `docs/Writing_a_Backend.md` for the contract."""
+class Platform(Lifecycle, Execution, Files, Network, Protocol):
+    """The union of the four boundaries a backend implements: `Lifecycle`, `Execution`, `Files` and `Network`.
+
+    All core calls to the platform go through this protocol. See `docs/Writing_a_Backend.md` for the contract.
+    """
 
     caps: Capabilities
-
-    # Lifecycle
-    async def create(self, spec: InstanceSpec) -> InstanceHandle:
-        """Create an instance. Not idempotent; the core does not retry but reconciles.
-
-        On error the platform may already have accepted the request. Backends must report "unknown whether the
-        platform received it" (5xx, dropped connection, timeout) as `transient` -- only then does the core
-        reconcile by labels to recover the instance; other categories are reported as "no usable instance", but
-        release still sweeps by labels. The call may be cancelled (the core cancels in-flight creates when a
-        launch is stopped).
-        """
-        ...
-
-    def forget_creates(self, labels: Mapping[str, str]) -> None:
-        """Drop local unresolved-create metadata after the owner confirms its scope is empty.
-
-        Memory-only, idempotent, no remote effects. Must not be called during reconciliation.
-        """
-        ...
-
-    async def get(self, iid: str) -> InstanceState: ...
-
-    async def aclose(self) -> None:
-        """Close transport resources owned by this platform."""
-        ...
-
-    async def delete(self, iid: str) -> None:
-        """Delete; a missing instance counts as success."""
-        ...
-
-    async def list(self, labels: Mapping[str, str]) -> list[InstanceState]:
-        """Filter by labels, paging internally to fetch all; only for reconciliation, reclaim, and gc."""
-        ...
-
-    async def renew(self, iid: str, expires_at: datetime) -> None: ...
-
-    # Execution, processes, files
-    async def exec(
-        self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
-    ) -> ExecResult:
-        """Foreground exec: return exit code and output; past `proc.timeout_s` kill it and return `timed_out=True`."""
-        ...
-
-    async def start_process(
-        self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
-    ) -> str:
-        """Start a background process and return its process ID."""
-        ...
-
-    async def interrupt(self, handle: InstanceHandle, pid: str) -> None:
-        """Signal this exact command. Caller must confirm termination using process_status."""
-        ...
-
-    async def process_status(self, handle: InstanceHandle, pid: str) -> ProcessStatus:
-        """Query background process status; return `found=False` when not found."""
-        ...
-
-    async def process_logs(self, handle: InstanceHandle, pid: str, *, nbytes: int) -> bytes:
-        """Tail of a background process's combined output, at most `nbytes` bytes.
-
-        Diagnostics only: the caller treats a failed read as no logs and never masks the original
-        error with it. Backends map their own log storage onto this interface (execd's byte-offset
-        cursor, another backend's line cursor).
-        """
-        ...
-
-    async def ping(self, handle: InstanceHandle) -> None:
-        """Liveness: return as soon as the instance's daemon answers, raise `FlotillaError` when it does not.
-
-        Never wait for the daemon to come up: readiness before the first request is the backend's own concern.
-        """
-        ...
-
-    async def make_dir(self, handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
-        """Create directory `path` with any missing parents, owned by `uid:gid` with `mode`, through the file
-        interface: no command runs, so it works before the instance has any tools."""
-        ...
-
-    async def write_file(
-        self,
-        handle: InstanceHandle,
-        path: str,
-        data: bytes,
-        *,
-        mode: int,
-        uid: int,
-        gid: int,
-    ) -> None: ...
-
-    async def read_file(self, handle: InstanceHandle, path: str) -> bytes: ...
-
-    # Address
-    async def internal_address(self, handle: InstanceHandle) -> str: ...
-
-    # Network
-    async def link(
-        self,
-        members: Mapping[str, InstanceHandle],
-        topology: Topology,
-    ) -> None:
-        """Intra-group linking: the topology is in effect when the call returns. Idempotent."""
-        ...

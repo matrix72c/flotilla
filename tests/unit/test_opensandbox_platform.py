@@ -33,10 +33,10 @@ from flotilla.platform.base import (
     Topology,
 )
 from flotilla.platform.opensandbox import OpenSandboxPlatform, StorageSettings, build
+from flotilla.platform.opensandbox.base import EXECD_TOKEN_HEADER, MANAGED_CREATE_FIELDS
 from flotilla.platform.opensandbox.execd import BUSYBOX
 from flotilla.platform.opensandbox.filesystem import SHM_SIZE_EXTENSION, UPSTREAM_FILESYSTEM, FilesystemSettings
 from flotilla.platform.opensandbox.network import NetworkSettings
-from flotilla.platform.opensandbox.platform import EXECD_TOKEN_HEADER, MANAGED_CREATE_FIELDS
 from flotilla.testing.platform import ManualClock
 
 Handler = Callable[[httpx.Request], httpx.Response]
