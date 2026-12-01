@@ -322,9 +322,11 @@ class ProcessStatus:
     """Status query result for a background process.
 
     `found=False` means it could not be found (e.g. the exec daemon lost its records after a restart); the core
-    treats it as `lost`.
+    treats it as `lost`. `error` is the exec daemon's reason for an exited process (start failure, signal, or
+    exit status); None while it runs.
     """
 
     found: bool
     running: bool
     exit_code: int | None
+    error: str | None = None

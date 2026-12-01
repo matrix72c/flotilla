@@ -97,7 +97,7 @@ async def test_end_log_marks_a_request_that_got_its_status_line(
 def test_a_plain_text_404_is_not_found_at_once(text: str) -> None:
     # The proxy's answer for a deleted sandbox gets no reading of its own: like execd's unknown route it is
     # `not_found`, neither retried nor looked up.
-    error = Http.error(httpx.Response(404, text=text), stage="run", method="GET", path=PREFIX + "/ping")
+    error = Http.error(httpx.Response(404, text=text), stage="run", method="GET", path=PREFIX + "/ready")
     assert type(error) is FlotillaError
     assert error.category is ErrorCategory.NOT_FOUND and not error.retryable and error.stage == "run"
-    assert str(error) == f"GET {PREFIX}/ping: HTTP 404"
+    assert str(error) == f"GET {PREFIX}/ready: HTTP 404"

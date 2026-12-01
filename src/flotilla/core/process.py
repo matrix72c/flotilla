@@ -193,6 +193,9 @@ async def _exited(platform: Platform, handle: InstanceHandle, service: str, pid:
         )
     if status.running:
         return None
+    if status.error:
+        # The log tail cannot say why a process that never started or was signalled ended; execd's reason can.
+        log.warning("%s: main process %s exited: %s", service, pid, status.error)
     return status.exit_code if status.exit_code is not None else -1
 
 

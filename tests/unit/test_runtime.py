@@ -315,7 +315,7 @@ async def test_check_stalled_probes_with_live_execd_are_unconfirmed_not_lost(
     platform.set_latency("exec", 60.0)
     err = await clock.run(monitor.check())
     assert isinstance(err, FlotillaError) and (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True)
-    assert "could not confirm health within" in str(err) and "answered /ping" in str(err)
+    assert "could not confirm health within" in str(err) and "answered /ready" in str(err)
     assert monitor.lost is None
     assert platform.calls["ping"] == len(handles)
     await monitor.stop()
@@ -332,7 +332,7 @@ async def test_check_stalled_probes_with_dead_execd_are_lost(
     began = clock.monotonic()
     err = await clock.run(monitor.check())
     assert isinstance(err, FlotillaError) and err.category is ErrorCategory.LOST
-    assert "could not confirm health within" in str(err) and "did not answer /ping either" in str(err)
+    assert "could not confirm health within" in str(err) and "did not answer /ready either" in str(err)
     assert monitor.lost is err
     assert clock.monotonic() - began == pytest.approx(SETTINGS.check_timeout_s + PING_TIMEOUT_S)
     await monitor.stop()
@@ -594,6 +594,6 @@ async def test_check_does_not_ping_a_retired_unit(
     monkeypatch.setattr(platform, "ping", ping)
     err = await clock.run(monitor.check())
     assert isinstance(err, FlotillaError) and (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True)
-    assert "execd on main answered /ping" in str(err)
+    assert "execd on main answered /ready" in str(err)
     assert monitor.lost is None
     await monitor.stop()

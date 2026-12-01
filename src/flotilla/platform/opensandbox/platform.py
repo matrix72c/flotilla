@@ -302,7 +302,7 @@ class OpenSandboxPlatform:
         return cached
 
     async def _await_execd(self, execd: Execd, *, timeout_s: float = 30.0, interval_s: float = 1.0) -> None:
-        """Wait, bounded, for execd to answer `/ping`; past `timeout_s` let the request through all the same.
+        """Wait, bounded, for execd to answer `/ready`; past `timeout_s` let the request through all the same.
 
         The platform reports `Running` before the sandbox takes requests: the proxy answers 409 `sandbox route
         not active` until its route is up, and a kata guest starts execd some time after that. Commands are
