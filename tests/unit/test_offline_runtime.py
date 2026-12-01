@@ -76,4 +76,4 @@ async def test_unknown_implicit_egress_rejects_each_offline_entrypoint(
     async with Flotilla(config=cfg) as fleet:
         with pytest.raises((ValueError, FlotillaError), match="cluster DNS"):
             await fleet.open(planned_environment(source, cfg), OpenOptions(disable_internet=mode == "option"))
-        assert all(platform.spec_of(i.iid).labels.get("flotilla/role") == "anchor" for i in platform.instances())
+        assert not platform.instances()  # a refused plan creates nothing; a client keeps no sandbox of its own

@@ -143,7 +143,7 @@ class SandboxRoot:
     async def exists(self, key: str, *, stage: Stage) -> bool:
         """Whether `key` exists.
 
-        Uses `ls -d` (an applet in the management image) rather than `test`: the latter is not in the image, and 127
+        Uses `ls -d` (an applet in the storage image) rather than `test`: the latter is not in the image, and 127
         would be misread as "missing". Only "command ran but reported No such file" counts as missing; any other
         non-zero exit raises as a fault instead of being taken as an answer.
         """

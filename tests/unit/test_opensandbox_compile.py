@@ -165,7 +165,7 @@ def test_pvc_volumes_prefix_root_subpath() -> None:
             "readOnly": False,
             "subPath": "opt/flotilla/launches/L/t/static",
         },
-        # Anchor: the shared root itself, not the claim root.
+        # A storage sandbox: the shared root itself, not the claim root.
         {"name": "v2", "pvc": pvc, "mountPath": "/flotilla-root", "readOnly": False, "subPath": "opt/flotilla"},
     ]
 
@@ -489,9 +489,9 @@ def test_input_volumes_must_be_read_only() -> None:
         SharedVolume(key="releases/r1", mount_path="/m", read_only=False, root="datasets")
 
 
-def test_host_root_subpath_scopes_every_mount_including_the_anchor_root() -> None:
-    # A platform may authorize only a shared subdirectory: every mount, including the anchor's root mount (key ""),
-    # must stay inside it.
+def test_host_root_subpath_scopes_every_mount_including_the_storage_sandbox_root() -> None:
+    # A platform may authorize only a shared subdirectory: every mount, including a storage sandbox's root
+    # mount (key ""), must stay inside it.
     settings = StorageSettings(host_path="@user:owner", root_subpath="voyager-inputs")
     volumes = [
         SharedVolume(key="releases/r1", mount_path="/task", read_only=True),
