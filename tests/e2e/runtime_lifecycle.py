@@ -292,7 +292,10 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     not states and await absent(list(out["instances"])),
                     remaining=[s.iid for s in states],
                 )
-                record("independent_no_launch_directory", not await audit.root.exists(f"launches/{launch}", stage="prepare"))
+                record(
+                    "independent_no_launch_directory",
+                    not await audit.root.exists(f"launches/{launch}", stage="prepare"),
+                )
         except Exception as exc:
             out["cleanup_error"] = {"type": type(exc).__name__, "message": str(exc)}
         finally:
