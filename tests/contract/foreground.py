@@ -254,7 +254,7 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
             audit = Anchor(observer, SystemClock(), "audit-" + uuid.uuid4().hex[:16], cfg.anchor_settings())
             try:
                 await audit.start()
-                result["independent_directory_absent"] = not await audit.exists(
+                result["independent_directory_absent"] = not await audit.root.exists(
                     f"launches/{cleanup.launch_id}", stage="run"
                 )
                 if not result["independent_directory_absent"]:
