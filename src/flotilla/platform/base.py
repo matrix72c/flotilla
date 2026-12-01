@@ -88,6 +88,9 @@ from flotilla.models.platform import (
     Resources as Resources,
 )
 from flotilla.models.platform import (
+    Sandbox as Sandbox,
+)
+from flotilla.models.platform import (
     SharedVolume as SharedVolume,
 )
 from flotilla.models.platform import (
@@ -284,8 +287,10 @@ class Platform(Protocol):
         ...
 
     async def ping(self, handle: InstanceHandle) -> None:
-        """Liveness read off the command channel: return once the instance's exec daemon answers, raise
-        `FlotillaError` when it does not. Must not wait for the daemon to come up."""
+        """Liveness: return as soon as the instance's daemon answers, raise `FlotillaError` when it does not.
+
+        Never wait for the daemon to come up: readiness before the first request is the backend's own concern.
+        """
         ...
 
     async def make_dir(self, handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:

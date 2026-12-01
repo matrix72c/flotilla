@@ -19,7 +19,6 @@ from flotilla.models.plan import (
     Dependency,
     ExecContext,
     Healthcheck,
-    Mount,
     Network,
     TrialPlan,
     TrialVolume,
@@ -29,6 +28,7 @@ from flotilla.models.plan import (
 from flotilla.platform.base import (
     ErrorCategory,
     ExecAttempt,
+    ExecOutcomeUnknown,
     ExecResult,
     ExternalPolicy,
     FlotillaError,
@@ -163,7 +163,7 @@ async def test_readonly_root_gets_the_framework_tmpfs_and_busybox_on_every_attem
     platform.on_create = fail_first
     ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
     assert ready.recreated == {"main"} and len(attempts) == 2
-    assert all(spec.readonly_rootfs and not spec.volumes for spec in attempts)
+    assert all(spec.readonly_rootfs and not spec.mounts for spec in attempts)
     assert all(spec.tmpfs_mounts == (*main.tmpfs_mounts, FRAMEWORK_TMPFS) for spec in attempts)
     assert FRAMEWORK_TMPFS.mount_path == "/.flotilla" and FRAMEWORK_TMPFS.mode == 0o1777
     handle = ready.handles["main"]
@@ -197,9 +197,7 @@ async def test_filesystem_readiness_rejection_does_not_retry_or_leak_adopted_ins
     async def reject(iid: str) -> InstanceState:
         state = await original(iid)
         if platform.spec_of(iid).readonly_rootfs:
-            raise FlotillaError(
-                "effective filesystem mismatch", stage="create", category=ErrorCategory.INVALID, retryable=False
-            )
+            raise FlotillaError("effective filesystem mismatch", category=ErrorCategory.INVALID, retryable=False)
         return state
 
     monkeypatch.setattr(platform, "get", reject)
@@ -226,7 +224,7 @@ async def test_spec_has_placeholder_entrypoint_labels_and_policy(
     assert spec.entrypoint == ("tail", "-f", "/dev/null")
     assert spec.labels[labels.TRIAL] == "t1" and spec.labels[labels.UNIT] == "app"
     assert spec.labels[labels.ROLE] == labels.ROLE_UNIT and spec.labels[labels.LAUNCH] == "L1"
-    assert spec.volumes == () and spec.tmpfs_mounts == ()
+    assert spec.mounts == () and spec.tmpfs_mounts == ()
     assert spec.external.mode == "any"
     assert spec.timeout_seconds == min(SETTINGS.ttl_s, platform.caps.max_ttl_seconds or SETTINGS.ttl_s)
 
@@ -436,7 +434,10 @@ async def test_prepare_gives_undeclared_volumes_their_first_writer_as_owner(
     (conf / "app.conf").chmod(0o640)
     (tmp_path / "binds" / "0" / "run.sh").write_text("#!/bin/sh\n")
     (tmp_path / "binds" / "0" / "run.sh").chmod(0o755)
-    app = _unit(context=_as(1234, 2345), mounts=(Mount("static", "/srv", False), Mount("binds/0", "/etc/x", False)))
+    app = _unit(
+        context=_as(1234, 2345),
+        mounts=(SharedVolume("static", "/srv", False), SharedVolume("binds/0", "/etc/x", False)),
+    )
     plan = replace(
         _three(),
         task_dir=tmp_path,
@@ -478,8 +479,8 @@ async def test_prepare_runs_no_command_when_the_platform_declared_every_mount(
     _seed_hosts(platform)
     platform.declared_ownership = ("ordinary",)
     plan = _with_shared_volume(
-        main=_unit(context=_as(1000, 1000), mounts=(Mount("shared", "/shared", False),)),
-        app=_unit(context=_as(1000, 1000), mounts=(Mount("shared", "/shared", False),)),
+        main=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
+        app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
     )
     ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
     assert "prepare" not in ready.timings
@@ -495,8 +496,8 @@ async def test_prepare_opens_a_volume_to_every_identity_when_its_writers_differ(
 ) -> None:
     _seed_hosts(platform)
     plan = _with_shared_volume(
-        main=_unit(context=_as(1000, 1000), mounts=(Mount("shared", "/shared", False),)),
-        app=_unit(context=_as(2000, 2000), mounts=(Mount("shared", "/shared", False),)),
+        main=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
+        app=_unit(context=_as(2000, 2000), mounts=(SharedVolume("shared", "/shared", False),)),
     )
     await clock.run(_new_trial(platform, clock, reaper, plan).start())
     assert tree.owners[f"{BASE}/shared"] == "1000:1000"  # the first writer in plan order owns it
@@ -519,11 +520,12 @@ async def test_prepare_tries_ordinary_units_before_privileged_runtime_ones(
     platform.caps = replace(platform.caps, privileged_runtime=True, devices=frozenset({"kvm"}))
     plan = replace(
         _with_shared_volume(
-            app=_unit(context=_as(1000, 1000), mounts=(Mount("shared", "/shared", False),)),
+            app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
             main=_unit(
+                privileged=True,
                 devices=frozenset({"kvm"}),
                 context=_as(1000, 1000),
-                mounts=(Mount("shared", "/shared", False), Mount("ro", "/ro", True)),
+                mounts=(SharedVolume("shared", "/shared", False), SharedVolume("ro", "/ro", True)),
             ),
         ),
         volumes=(TrialVolume("shared"), TrialVolume("ro")),
@@ -545,11 +547,11 @@ async def test_prepare_passes_over_a_unit_whose_root_cannot_change_ownership(
 ) -> None:
     _seed_hosts(platform)
     plan = _with_shared_volume(
-        app=_unit(context=_as(1000, 1000), mounts=(Mount("shared", "/shared", False),)),
+        app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
         db=_unit(
             healthcheck=Healthcheck(test=("check",), interval_s=2),
             context=_as(2000, 2000),
-            mounts=(Mount("shared", "/shared", False),),
+            mounts=(SharedVolume("shared", "/shared", False),),
         ),
     )
     _refusing_root(platform, tree, lambda spec: spec.labels.get(labels.UNIT) == "app")
@@ -580,7 +582,12 @@ async def test_prepare_falls_back_to_a_temporary_storage_sandbox(
     (tmp_path / "seed" / "f").write_text("x")
     plan = replace(
         _with_shared_volume(
-            main=_unit(devices=frozenset({"kvm"}), context=_as(1000, 1000), mounts=(Mount("seed", "/seed", False),))
+            main=_unit(
+                privileged=True,
+                devices=frozenset({"kvm"}),
+                context=_as(1000, 1000),
+                mounts=(SharedVolume("seed", "/seed", False),),
+            )
         ),
         task_dir=tmp_path,
         volumes=(TrialVolume("seed", copy_from="seed"),),
@@ -608,7 +615,7 @@ async def test_prepare_falls_back_to_a_temporary_storage_sandbox(
         frozenset(),
     )
     assert spec.labels == {labels.LAUNCH: "L1", labels.TRIAL: "t1", labels.ROLE: labels.ROLE_STORAGE}
-    assert spec.volumes == (SharedVolume(key=BASE, mount_path="/flotilla-root", read_only=False),)
+    assert spec.mounts == (SharedVolume(key=BASE, mount_path="/flotilla-root", read_only=False),)
     assert spec.external.mode == "none" and spec.timeout_seconds == 600
     assert (tree.owners[f"{BASE}/seed"], tree.modes[f"{BASE}/seed"]) == ("1000:1000", "0777")
     assert (tree.content(f"{BASE}/seed/f"), tree.owners[f"{BASE}/seed/f"]) == (b"x", "1000:1000")
@@ -633,7 +640,7 @@ async def test_prepare_copies_content_through_a_storage_sandbox_when_no_unit_wri
     (tmp_path / "seed").mkdir()
     (tmp_path / "seed" / "f").write_text("x")
     plan = replace(
-        _with_shared_volume(app=_unit(mounts=(Mount("seed", "/seed", True),))),
+        _with_shared_volume(app=_unit(mounts=(SharedVolume("seed", "/seed", True),))),
         task_dir=tmp_path,
         volumes=(TrialVolume("seed", copy_from="seed"),),
     )
@@ -660,7 +667,7 @@ async def test_storage_sandbox_failure_is_a_prepare_infrastructure_error(
     are reaped as after any failure."""
     (tmp_path / "seed").mkdir()
     plan = replace(
-        _with_shared_volume(app=_unit(mounts=(Mount("seed", "/seed", True),))),
+        _with_shared_volume(app=_unit(mounts=(SharedVolume("seed", "/seed", True),))),
         task_dir=tmp_path,
         volumes=(TrialVolume("seed", copy_from="seed"),),
     )
@@ -670,7 +677,7 @@ async def test_storage_sandbox_failure_is_a_prepare_infrastructure_error(
 
     async def refusing_dir(handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
         if path.startswith("/flotilla-root/"):  # the storage sandbox's mount point
-            raise FlotillaError("503", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+            raise FlotillaError("503", category=ErrorCategory.TRANSIENT, retryable=True)
         await make_dir(handle, path, mode=mode, uid=uid, gid=gid)
 
     monkeypatch.setattr(platform, "make_dir", refusing_dir)
@@ -695,7 +702,7 @@ async def test_content_the_client_cannot_copy_is_the_tasks_error(
     (tmp_path / "seed").mkdir()
     (tmp_path / "seed" / "link").symlink_to("/etc/passwd")
     plan = replace(
-        _with_shared_volume(app=_unit(context=_as(1000, 1000), mounts=(Mount("seed", "/seed", False),))),
+        _with_shared_volume(app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("seed", "/seed", False),))),
         task_dir=tmp_path,
         volumes=(TrialVolume("seed", copy_from="seed"),),
     )
@@ -724,11 +731,11 @@ async def test_prepare_prepares_volumes_concurrently_and_owns_them_before_copyin
         (tmp_path / name / "f").write_text(name)
     plan = replace(
         _with_shared_volume(
-            app=_unit(context=_as(1000, 1000), mounts=(Mount("a", "/a", False),)),
+            app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("a", "/a", False),)),
             db=_unit(
                 healthcheck=Healthcheck(test=("check",), interval_s=2),
                 context=_as(1000, 1000),
-                mounts=(Mount("b", "/b", False),),
+                mounts=(SharedVolume("b", "/b", False),),
             ),
         ),
         task_dir=tmp_path,
@@ -789,7 +796,7 @@ async def test_uploads_are_written_file_by_file_concurrently_in_plan_order(
             "app": _unit(
                 context=_as(1000, 1000),
                 uploads=(Upload(Path("conf.d"), "/srv/app"), Upload(Path("entry.sh"), "/entry.sh")),
-                mounts=(Mount("static", "/srv", False),),
+                mounts=(SharedVolume("static", "/srv", False),),
             ),
         },
     )
@@ -926,9 +933,7 @@ async def test_every_replacement_pending_gives_up_after_the_last_wait(
 async def test_non_retryable_create_error_is_not_recreated(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
-    platform.inject_fault(
-        "create", FlotillaError("no image", stage="run", category=ErrorCategory.IMAGE, retryable=False)
-    )
+    platform.inject_fault("create", FlotillaError("no image", category=ErrorCategory.IMAGE, retryable=False))
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     assert (exc.value.stage, exc.value.category) == ("create", ErrorCategory.IMAGE)
@@ -956,10 +961,26 @@ async def test_link_rejection_is_wire_invalid(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
     _seed_hosts(platform)
-    platform.inject_fault("link", FlotillaError("413", stage="run", category=ErrorCategory.INVALID, retryable=False))
+    platform.inject_fault("link", FlotillaError("413", category=ErrorCategory.INVALID, retryable=False))
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     assert (exc.value.stage, exc.value.category) == ("wire", ErrorCategory.INVALID)
+    assert platform.calls["start_process"] == 0
+
+
+@pytest.mark.asyncio
+async def test_link_outcome_unknown_is_wire_and_keeps_its_class(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
+) -> None:
+    # The platform raises without a stage; the trial sets it on the error itself, so the class and the attributes
+    # a caller distinguishes survive.
+    _seed_hosts(platform)
+    lost = ExecOutcomeUnknown("link outcome unknown", stdout=b"partial", command_id="c-9")
+    platform.inject_fault("link", lost)
+    with pytest.raises(ExecOutcomeUnknown) as exc:
+        await clock.run(_new_trial(platform, clock, reaper, _three()).start())
+    assert exc.value is lost
+    assert (lost.stage, lost.stdout, lost.command_id) == ("wire", b"partial", "c-9")
     assert platform.calls["start_process"] == 0
 
 

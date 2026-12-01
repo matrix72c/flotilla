@@ -21,7 +21,6 @@ from flotilla.platform.base import (
     ExecAttempt,
     ExecOutcomeUnknown,
     FlotillaError,
-    Stage,
 )
 
 log = logging.getLogger(__name__)
@@ -184,7 +183,6 @@ class Http:
         method: str,
         path: str,
         *,
-        stage: Stage,
         idempotent: bool,
         json: Any = None,
         params: Mapping[str, str | int] | None = None,
@@ -211,13 +209,12 @@ class Http:
                 timeout=_timeout(timeout),
             )
 
-        return await self._run(send, _json_body, stage=stage, idempotent=idempotent, method=method, path=url)
+        return await self._run(send, _json_body, idempotent=idempotent, method=method, path=url)
 
     async def _get(
         self,
         path: str,
         *,
-        stage: Stage,
         params: Mapping[str, str | int] | None,
         timeout: float | None,
         max_bytes: int,
@@ -234,7 +231,6 @@ class Http:
                     if len(body) + len(chunk) > max_bytes:
                         raise FlotillaError(
                             "download exceeds transfer limit",
-                            stage=stage,
                             category=ErrorCategory.INVALID,
                             retryable=False,
                         )
@@ -248,25 +244,23 @@ class Http:
                     response.status_code, headers=headers, content=bytes(body), request=response.request
                 )
 
-        return await self._run(send, lambda r: r, stage=stage, idempotent=True, method="GET", path=url)
+        return await self._run(send, lambda r: r, idempotent=True, method="GET", path=url)
 
     async def download(
         self,
         path: str,
         *,
-        stage: Stage,
         params: Mapping[str, str | int] | None = None,
         timeout: float | None = None,
         max_bytes: int = 512 * 1024 * 1024,
     ) -> bytes:
         """GET raw bytes (execd `/files/download`). Idempotent and retried."""
-        return (await self._get(path, stage=stage, params=params, timeout=timeout, max_bytes=max_bytes)).content
+        return (await self._get(path, params=params, timeout=timeout, max_bytes=max_bytes)).content
 
     async def download_with_headers(
         self,
         path: str,
         *,
-        stage: Stage,
         params: Mapping[str, str | int] | None = None,
         timeout: float | None = None,
         max_bytes: int = 16 * 1024 * 1024,
@@ -276,7 +270,7 @@ class Http:
         The headers are the response's own minus content encoding and length: the body is already
         decoded and materialized. `Headers` lookups are case-insensitive.
         """
-        response = await self._get(path, stage=stage, params=params, timeout=timeout, max_bytes=max_bytes)
+        response = await self._get(path, params=params, timeout=timeout, max_bytes=max_bytes)
         return response.content, response.headers
 
     async def stream_post(
@@ -284,7 +278,6 @@ class Http:
         path: str,
         *,
         json: Any,
-        stage: Stage,
         deadline_s: float,
         attempt: ExecAttempt | None = None,
         max_bytes: int = 8 * 1024 * 1024,
@@ -309,10 +302,9 @@ class Http:
             nonlocal status, request_id
             headers = self._merged({"Accept": "text/event-stream"})
             log.debug(
-                "execd request send trace_id=%s path=%r stage=%s background=%s monotonic_s=%.6f",
+                "execd request send trace_id=%s path=%r background=%s monotonic_s=%.6f",
                 trace_id,
                 url,
-                stage,
                 background,
                 self._clock.monotonic(),
             )
@@ -375,7 +367,6 @@ class Http:
             result = await self._run(
                 send,
                 lambda r: r.text,
-                stage=stage,
                 idempotent=False,
                 method="POST",
                 path=url,
@@ -390,11 +381,10 @@ class Http:
             finished_at = self._clock.monotonic()
             log.log(
                 logging.DEBUG if outcome == "response_complete" else logging.WARNING,
-                "execd request end trace_id=%s path=%r stage=%s background=%s status=%s request_id=%s "
+                "execd request end trace_id=%s path=%r background=%s status=%s request_id=%s "
                 "command_id=%s outcome=%s phases=%s started_monotonic_s=%.6f monotonic_s=%.6f duration_s=%.6f",
                 trace_id,
                 url,
-                stage,
                 background,
                 status,
                 request_id,
@@ -431,7 +421,6 @@ class Http:
         send: Callable[[], Awaitable[httpx.Response]],
         extract: Callable[[httpx.Response], T],
         *,
-        stage: Stage,
         idempotent: bool,
         method: str,
         path: str,
@@ -448,7 +437,6 @@ class Http:
             except httpx.TransportError as exc:  # incl. timeouts and connection errors: outcome unknown, transient
                 error = FlotillaError(
                     f"{method} {path}: {type(exc).__name__}",
-                    stage=stage,
                     category=ErrorCategory.TRANSIENT,
                     retryable=True,
                 )
@@ -456,7 +444,7 @@ class Http:
             else:
                 if response.is_success:
                     return extract(response)
-                error = self.error(response, stage=stage, method=method, path=path, command=command)
+                error = self.error(response, method=method, path=path, command=command)
                 retry_after = _retry_after(response)
             log.debug("%s %s failed (attempt %d): %s", method, path, attempt, error.category)
             # A 429 refused the request before any effect, so it retries even when the request is not
@@ -469,9 +457,7 @@ class Http:
             delay = min(delay * 2, self._retry.cap_s)
 
     @staticmethod
-    def error(
-        response: httpx.Response, *, stage: Stage, method: str, path: str, command: bool = False
-    ) -> FlotillaError:
+    def error(response: httpx.Response, *, method: str, path: str, command: bool = False) -> FlotillaError:
         try:
             code, detail = error_fields(response.json())
         except ValueError:
@@ -488,8 +474,8 @@ class Http:
         # CONFLICT is the deployed execd's busy rejection. Other routes, unknown codes, and bare 409s
         # keep their existing classification; a status alone does not prove a command was rejected as busy.
         if command and method == "POST" and response.status_code == 409 and code == "CONFLICT":
-            return CommandBusy(message, stage=stage)
-        return FlotillaError(message, stage=stage, category=category, retryable=retryable)
+            return CommandBusy(message)
+        return FlotillaError(message, category=category, retryable=retryable)
 
 
 def _timeout(timeout: float | None) -> Any:

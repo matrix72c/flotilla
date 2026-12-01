@@ -37,7 +37,7 @@ def _spec(*, labels: dict[str, str] | None = None, timeout: int = 3600) -> Insta
         labels=labels or {"flotilla/trial": "t1"},
         timeout_seconds=timeout,
         resources=Resources(cpu="1", memory="2Gi"),
-        volumes=(),
+        mounts=(),
         external=ExternalPolicy(mode="none"),
     )
 
@@ -47,7 +47,7 @@ def _proc(argv: tuple[str, ...] = ("true",), *, timeout_s: float | None = 5.0) -
 
 
 def _fault() -> FlotillaError:
-    return FlotillaError("injected", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+    return FlotillaError("injected", category=ErrorCategory.TRANSIENT, retryable=True)
 
 
 # ───────────────────────────── Lifecycle and visibility ─────────────────────────────
@@ -312,7 +312,7 @@ async def test_full_trial_walkthrough(platform: FakePlatform, clock: ManualClock
 
 
 def _mounting(*volumes: SharedVolume) -> InstanceSpec:
-    return replace(_spec(), volumes=volumes)
+    return replace(_spec(), mounts=volumes)
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from flotilla._io import owned_io
-from flotilla.models.platform import ErrorCategory, FlotillaError, Stage
+from flotilla.models.platform import ErrorCategory, FlotillaError
 
 MAX_TRANSFER_BYTES = 512 * 1024 * 1024  # one file put through the file interface, or one archive fetched
 
@@ -80,30 +80,31 @@ def key_parts(key: str) -> list[str]:
 class FileRoot(Protocol):
     """A place files can live. Every key is relative to the root; `""` is the root itself.
 
-    `stage` is the lifecycle stage failures are reported on.
+    A failure raises `FlotillaError` without a stage: a root does not know which stage of a trial the
+    call belongs to, so the core sets it (`at_stage`) where it makes the call.
     """
 
-    async def exists(self, key: str, *, stage: Stage) -> bool:
+    async def exists(self, key: str) -> bool:
         """Whether `key` exists."""
         ...
 
-    async def stat(self, key: str, *, stage: Stage) -> FileStat:
+    async def stat(self, key: str) -> FileStat:
         """Permission bits, owner and size of `key`; a missing entry raises `FlotillaError`."""
         ...
 
-    async def mkdir(self, key: str, *, stage: Stage) -> None:
+    async def mkdir(self, key: str) -> None:
         """Create directory `key` together with its missing parents."""
         ...
 
-    async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int, stage: Stage) -> None:
+    async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
         """Write one file, owned by `uid:gid` with permission bits `mode`. The parent must exist."""
         ...
 
-    async def read(self, key: str, *, stage: Stage) -> bytes:
+    async def read(self, key: str) -> bytes:
         """Content of one file."""
         ...
 
-    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int, stage: Stage) -> None:
+    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int) -> None:
         """Place a local file or directory into the root, written as `uid:gid`: a directory source into directory
         `key`, a file source at `key` itself. `source=None` only creates the empty directory `key`.
 
@@ -111,15 +112,15 @@ class FileRoot(Protocol):
         """
         ...
 
-    async def get_tree(self, key: str, target: Path, *, stage: Stage, scratch_dir: str = "/tmp") -> None:
+    async def get_tree(self, key: str, target: Path, *, scratch_dir: str = "/tmp") -> None:
         """Fetch directory `key` into local directory `target`."""
         ...
 
-    async def remove(self, key: str, *, stage: Stage) -> None:
+    async def remove(self, key: str) -> None:
         """Delete a file or a whole directory; a missing entry is not an error. The root itself is refused."""
         ...
 
-    async def list(self, key: str, *, stage: Stage) -> list[str]:
+    async def list(self, key: str) -> list[str]:
         """Names of the entries directly under directory `key`, sorted."""
         ...
 
@@ -188,32 +189,30 @@ class LocalRoot:
     def _local(self, key: str) -> Path:
         return self.path.joinpath(*key_parts(key))
 
-    async def exists(self, key: str, *, stage: Stage) -> bool:
+    async def exists(self, key: str) -> bool:
         path = self._local(key)
         return await owned_io(os.path.lexists, path)
 
-    async def stat(self, key: str, *, stage: Stage) -> FileStat:
+    async def stat(self, key: str) -> FileStat:
         path = self._local(key)
         try:
             info = await owned_io(path.lstat)
         except FileNotFoundError as exc:
-            raise FlotillaError(
-                f"no such entry: {key}", stage=stage, category=ErrorCategory.NOT_FOUND, retryable=False
-            ) from exc
+            raise FlotillaError(f"no such entry: {key}", category=ErrorCategory.NOT_FOUND, retryable=False) from exc
         return FileStat(stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid, info.st_size)
 
-    async def mkdir(self, key: str, *, stage: Stage) -> None:
+    async def mkdir(self, key: str) -> None:
         path = self._local(key)
         await owned_io(path.mkdir, parents=True, exist_ok=True)
 
-    async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int, stage: Stage) -> None:
+    async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
         await owned_io(_put_file, self._local(key), data, mode, uid, gid)
 
-    async def read(self, key: str, *, stage: Stage) -> bytes:
+    async def read(self, key: str) -> bytes:
         path = self._local(key)
         return await owned_io(path.read_bytes)
 
-    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int, stage: Stage) -> None:
+    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int) -> None:
         target = self._local(key)
 
         def put() -> None:
@@ -232,12 +231,12 @@ class LocalRoot:
 
         await owned_io(put)
 
-    async def get_tree(self, key: str, target: Path, *, stage: Stage, scratch_dir: str = "/tmp") -> None:
+    async def get_tree(self, key: str, target: Path, *, scratch_dir: str = "/tmp") -> None:
         source = self._local(key)
         data = await owned_io(pack_dir, source)
         await owned_io(unpack_dir, data, target)
 
-    async def remove(self, key: str, *, stage: Stage) -> None:
+    async def remove(self, key: str) -> None:
         if not key:
             raise ValueError("refusing to remove the shared root itself")
         path = self._local(key)
@@ -250,7 +249,7 @@ class LocalRoot:
 
         await owned_io(remove)
 
-    async def list(self, key: str, *, stage: Stage) -> list[str]:
+    async def list(self, key: str) -> list[str]:
         path = self._local(key)
         return sorted(await owned_io(os.listdir, path))
 

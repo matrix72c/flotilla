@@ -25,8 +25,8 @@ from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter
 from flotilla.core.storage_sandbox import work_root
-from flotilla.models.plan import Healthcheck, Mount, TrialPlan, TrialVolume
-from flotilla.platform.base import ErrorCategory, FlotillaError
+from flotilla.models.plan import Healthcheck, TrialPlan, TrialVolume
+from flotilla.platform.base import ErrorCategory, FlotillaError, SharedVolume
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.opensandbox import build
 from flotilla.platform.sandbox_root import SandboxRoot
@@ -53,7 +53,7 @@ def fixture(image: str, *, single: bool = False, waiting: bool = False) -> Trial
         )
     if single:
         # One service, its own trial volume, and nothing to connect to.
-        web = replace(web, mounts=(Mount(key="data", target="/data", read_only=False),))
+        web = replace(web, mounts=(SharedVolume(key="data", mount_path="/data", read_only=False),))
         return replace(
             plan,
             units={"web": web},
@@ -282,9 +282,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     remaining=[s.iid for s in states],
                 )
                 # The launch directory stays on shared storage for `flotilla gc`; the fallback below plays gc.
-                out["launch_directory_left_for_gc"] = await on_storage(
-                    lambda root: root.exists(f"launches/{launch}", stage="prepare")
-                )
+                out["launch_directory_left_for_gc"] = await on_storage(lambda root: root.exists(f"launches/{launch}"))
         except Exception as exc:
             out["cleanup_error"] = {"type": type(exc).__name__, "message": str(exc)}
         finally:
@@ -297,8 +295,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                             out["fallback_instances_clean"] = await scope.sweep(
                                 {labels.LAUNCH: launch}, until=clock.monotonic() + observer.caps.list_visibility_s
                             )
-                        if await on_storage(lambda root: root.exists(f"launches/{launch}", stage="prepare")):
-                            await on_storage(lambda root: root.remove(f"launches/{launch}", stage="prepare"))
+                        if await on_storage(lambda root: root.exists(f"launches/{launch}")):
+                            await on_storage(lambda root: root.remove(f"launches/{launch}"))
                     finally:
                         scope.cancel()
             except Exception as exc:

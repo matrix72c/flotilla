@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import posixpath
+from dataclasses import replace
 
 from flotilla.models.plan import TrialPlan, Unit
 from flotilla.platform.base import SharedVolume, TmpfsMount
@@ -36,18 +37,14 @@ def scratch_dir(unit: Unit, default: str) -> str:
 
 
 def unit_volumes(plan: TrialPlan, unit: str, *, launch_id: str, trial_id: str) -> tuple[SharedVolume, ...]:
-    """All shared volumes of a unit, in manifest order (outer nested mounts first)."""
-    out: list[SharedVolume] = []
+    """All shared volumes of a unit, in manifest order (outer nested mounts first): the trial volumes, keyed
+    relative to the shared root and owned by the unit's identity where it writes them, then the caller's."""
     ctx = plan.units[unit].context
-    for m in plan.units[unit].mounts:
-        owner = None if m.read_only else (ctx.uid, ctx.gid)
-        out.append(
-            SharedVolume(
-                key=_resolve(m.key, launch_id, trial_id), mount_path=m.target, read_only=m.read_only, owner=owner
-            )
-        )
-    out.extend(plan.external_mounts.get(unit, ()))
-    return tuple(out)
+    own = tuple(
+        replace(m, key=_resolve(m.key, launch_id, trial_id), owner=None if m.read_only else (ctx.uid, ctx.gid))
+        for m in plan.units[unit].mounts
+    )
+    return (*own, *plan.external_mounts.get(unit, ()))
 
 
 def _resolve(key: str, launch_id: str, trial_id: str) -> str:

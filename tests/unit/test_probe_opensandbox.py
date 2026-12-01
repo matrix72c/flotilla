@@ -29,7 +29,7 @@ def spec(**changes: Any) -> InstanceSpec:
         labels={"flotilla/probe": "p1"},
         timeout_seconds=600,
         resources=Resources("1", "512Mi"),
-        volumes=(),
+        mounts=(),
         external=ExternalPolicy("none"),
     )
     return replace(base, **changes)

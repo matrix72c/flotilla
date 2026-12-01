@@ -63,15 +63,16 @@ class InstanceStatus(StrEnum):
 class FlotillaError(Exception):
     """Base flotilla error, carrying `stage` / `category` / `retryable`.
 
-    Callers use these attributes to record the failure stage and category; `retryable` does not mean commands
-    with side effects may be replayed.
+    `stage` is the trial stage a failure is attributed to. Backends and file roots raise without one (`None`):
+    they do not know which stage a call belongs to, so the core sets it with `at_stage` where it makes the call.
+    `retryable` does not mean commands with side effects may be replayed.
     """
 
     def __init__(
         self,
         message: str,
         *,
-        stage: Stage,
+        stage: Stage | None = None,
         category: ErrorCategory,
         retryable: bool,
         service: str | None = None,
@@ -84,21 +85,23 @@ class FlotillaError(Exception):
 
 
 def at_stage(exc: FlotillaError, stage: Stage) -> FlotillaError:
-    """Move a platform error onto the trial's stage (backends do not know which stage a call belongs to),
-    keeping category, retryability, and service name.
+    """Attribute a failure to the trial's `stage` when nothing has yet.
 
-    Usage: `raise at_stage(exc, "create") from exc`. Returns the error unchanged when the stage already matches.
+    Sets `stage` in place and returns the same error, so the class and the extra attributes of a subclass
+    survive; an error the core already attributed keeps its stage.
+
+    Usage: `raise at_stage(exc, "create") from exc`.
     """
-    if exc.stage == stage:
-        return exc
-    return FlotillaError(str(exc), stage=stage, category=exc.category, retryable=exc.retryable, service=exc.service)
+    if exc.stage is None:
+        exc.stage = stage
+    return exc
 
 
 class CommandBusy(FlotillaError):
     """The exec channel explicitly rejected a command before accepting it. No automatic replay."""
 
-    def __init__(self, message: str, *, stage: Stage):
-        super().__init__(message, stage=stage, category=ErrorCategory.TRANSIENT, retryable=True)
+    def __init__(self, message: str):
+        super().__init__(message, category=ErrorCategory.TRANSIENT, retryable=True)
 
 
 def refused_before_effect(exc: FlotillaError) -> bool:
@@ -117,7 +120,7 @@ class ExecOutcomeUnknown(FlotillaError):
     """Execution may have taken effect. Never turn this into reward or replay it."""
 
     def __init__(self, message: str, *, stdout: bytes = b"", stderr: bytes = b"", command_id: str | None = None):
-        super().__init__(message, stage="run", category=ErrorCategory.TRANSIENT, retryable=False)
+        super().__init__(message, category=ErrorCategory.TRANSIENT, retryable=False)
         self.stdout = stdout
         self.stderr = stderr
         self.command_id = command_id
@@ -170,7 +173,9 @@ def check_root_name(name: str) -> None:
 class SharedVolume:
     """A subdirectory mount on shared storage."""
 
-    key: str  # path relative to the shared root, no ".."; a storage sandbox's key is "" (the shared root itself)
+    #: Path relative to the shared root, no "..". In a `Unit` it is relative to the trial's directory
+    #: (`launches/<launch>/<trial>`), which the core resolves; a storage sandbox's key is "" (the shared root itself).
+    key: str
     mount_path: str
     read_only: bool
     root: StorageRoot = WORK_ROOT
@@ -209,26 +214,16 @@ TASK_DEVICE_PATHS: Mapping[str, TaskDevice] = {
 }
 
 
-@dataclass(frozen=True)
-class InstanceSpec:
-    """Parameters for creating one instance. Contains only flotilla concepts.
+@dataclass(frozen=True, kw_only=True)
+class Sandbox:
+    """What a sandbox is made of: the image, its share of the machine, and what is mounted into it or attached
+    to it. A planned `Unit` and the `InstanceSpec` the core asks the platform for share these fields."""
 
-    There is no env field: workload env vars may contain secrets and platform query APIs may echo creation
-    parameters verbatim, so env is only passed per execution.
-    """
-
-    image: str  # repo@sha256:...
-    entrypoint: tuple[str, ...]  # placeholder entrypoint, not the workload command
-    labels: Mapping[str, str]
-    timeout_seconds: int  # must be finite
+    image: str  # repo@sha256:... once planned
     resources: Resources
-    volumes: tuple[SharedVolume, ...]
-    external: ExternalPolicy
+    mounts: tuple[SharedVolume, ...] = ()
+    #: Runs on the privileged runtime: the unit's own privilege, or devices, which are only offered there.
     privileged: bool = False
-    #: Placement group: the deployment places instances with equal values where they can link to each other.
-    #: flotilla only expresses "same group", not where; deployments that don't need it ignore it. A trial gives
-    #: units that must link the same value, one per trial.
-    group: str | None = None
     readonly_rootfs: bool = False
     tmpfs_mounts: tuple[TmpfsMount, ...] = ()
     shm_size_bytes: int | None = None  # None keeps the platform's default `/dev/shm`
@@ -239,6 +234,24 @@ class InstanceSpec:
             raise ValueError(f"unknown devices: {sorted(self.devices - set(TASK_DEVICE_PATHS.values()))}")
         if self.devices and not self.privileged:
             raise ValueError("devices require the privileged runtime")
+
+
+@dataclass(frozen=True, kw_only=True)
+class InstanceSpec(Sandbox):
+    """Parameters for creating one instance. Contains only flotilla concepts.
+
+    There is no env field: workload env vars may contain secrets and platform query APIs may echo creation
+    parameters verbatim, so env is only passed per execution. `mounts` carry keys relative to the shared root.
+    """
+
+    entrypoint: tuple[str, ...]  # placeholder entrypoint, not the workload command
+    labels: Mapping[str, str]
+    timeout_seconds: int  # must be finite
+    external: ExternalPolicy
+    #: Placement group: the deployment places instances with equal values where they can link to each other.
+    #: flotilla only expresses "same group", not where; deployments that don't need it ignore it. A trial gives
+    #: units that must link the same value, one per trial.
+    group: str | None = None
 
 
 @dataclass(frozen=True)

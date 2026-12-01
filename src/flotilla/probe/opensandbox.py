@@ -25,7 +25,7 @@ async def policy(
     """Change egress independently of ingress, preserving the configured policy dialect."""
     if not isinstance(platform, OpenSandboxPlatform):
         raise NotImplementedError("backend has no asymmetric probe policy helper")
-    unit = await platform._unit_of(handle.iid, stage="wire")
+    unit = await platform._unit_of(handle.iid)
     settings = platform._settings
 
     async def targets(handles: Sequence[InstanceHandle]) -> list[str]:
@@ -37,7 +37,7 @@ async def policy(
         result["ingress"] = compile_policy(effective, await targets(ingress), settings)["ingress"]
     elif ingress:
         raise NotImplementedError("configured backend cannot independently express ingress")
-    await platform._lifecycle.put_policy(handle.iid, result, stage="wire", headers={EXECD_TOKEN_HEADER: unit.token})
+    await platform._lifecycle.put_policy(handle.iid, result, headers={EXECD_TOKEN_HEADER: unit.token})
 
 
 async def unmounted_mountinfo(platform: Platform, handle: InstanceHandle) -> str:
@@ -46,7 +46,7 @@ async def unmounted_mountinfo(platform: Platform, handle: InstanceHandle) -> str
         raise NotImplementedError("backend has no unmounted inspection")
     from flotilla.platform.opensandbox.execd import fold_exec, parse_events
 
-    unit = await platform._unit_of(handle.iid, stage="run")
+    unit = await platform._unit_of(handle.iid)
     http = platform._execd_http(handle.iid).with_headers({EXECD_TOKEN_HEADER: unit.token})
     body = {
         "cwd": "/",
@@ -56,7 +56,7 @@ async def unmounted_mountinfo(platform: Platform, handle: InstanceHandle) -> str
         "timeout": 30000,
         "argv": ["/bin/sh", "-c", "cat /proc/self/mountinfo"],
     }
-    result = fold_exec(parse_events(await http.stream_post("/command", json=body, stage="run", deadline_s=30)))
+    result = fold_exec(parse_events(await http.stream_post("/command", json=body, deadline_s=30)))
     if result.exit_code != 0 or result.timed_out:
         raise ValueError("unmounted inspection failed")
     return result.stdout.decode()
@@ -68,7 +68,7 @@ async def authentication(platform: Platform, handle: InstanceHandle, *, run_id: 
         return Evidence(False, "backend has no authentication probe")
     from flotilla.probe import _sh
 
-    unit = await platform._unit_of(handle.iid, stage="run")
+    unit = await platform._unit_of(handle.iid)
     http = platform._execd_http(handle.iid)
     body = command_body(_sh("true"), background=False)
     # Use an owned regular file as the download positive control. System-file access is
@@ -109,7 +109,7 @@ async def authentication(platform: Platform, handle: InstanceHandle, *, run_id: 
         ("/sandboxes", {"metadata": metadata_filter({"flotilla/probe": run_id}), "pageSize": 200}),
     )
     for path, params in disclosure_routes:
-        response = await lifecycle._http.request("GET", path, params=params, stage="run", idempotent=True)
+        response = await lifecycle._http.request("GET", path, params=params, idempotent=True)
         items = response.get("items", []) if path == "/sandboxes" else [response]
         if not any(item.get("id") == handle.iid for item in items):
             return Evidence(False, "disclosure check did not observe the probed instance")

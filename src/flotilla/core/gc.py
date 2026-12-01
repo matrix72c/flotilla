@@ -9,7 +9,7 @@ from typing import Literal
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter
 from flotilla.core.volumes import LAUNCHES, launch_key
-from flotilla.platform.base import Clock, ErrorCategory, FlotillaError, Platform
+from flotilla.platform.base import Clock, ErrorCategory, FlotillaError, Platform, at_stage
 from flotilla.platform.fileroot import FileRoot
 
 log = logging.getLogger(__name__)
@@ -65,7 +65,10 @@ class Gc:
         # A launch can have units but no directory yet (it died before its first mount), or a directory but no units.
         found = set(alive)
         if self.root is not None:
-            found |= set(await self.root.list(LAUNCHES, stage="run"))
+            try:
+                found |= set(await self.root.list(LAUNCHES))
+            except FlotillaError as exc:
+                raise at_stage(exc, "run") from exc
         # Tracked candidates stay tracked when this round cannot see directories (platform-only). A launch whose
         # unit appeared is alive, and one whose directory vanished is no longer listed.
         tracked = set(self._first_seen) if self.root is None else set()
@@ -129,7 +132,7 @@ class Gc:
                 log.warning("gc: instances of launch %s not fully deleted; keeping directory", launch)
                 return False
             if self.root is not None:
-                await self.root.remove(launch_key(launch), stage="run")
+                await self.root.remove(launch_key(launch))
         except FlotillaError as exc:
             log.warning("gc: collecting launch %s failed, retrying next round: %s", launch, exc)
             return False

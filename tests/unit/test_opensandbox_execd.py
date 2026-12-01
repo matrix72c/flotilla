@@ -308,7 +308,7 @@ async def test_exec_stream_bounded_by_deadline(clock: ManualClock) -> None:
     started = clock.monotonic()
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_execd(handler, clock).exec(_proc(("sleep", "999"), timeout_s=5.0)))
-    assert exc.value.category is ErrorCategory.TRANSIENT and exc.value.stage == "run"
+    assert exc.value.category is ErrorCategory.TRANSIENT and exc.value.stage is None
     assert clock.monotonic() - started == pytest.approx(5.0)
 
 
@@ -421,9 +421,18 @@ async def test_process_status_rejects_a_non_string_error(clock: ManualClock) -> 
 
 
 @pytest.mark.asyncio
-async def test_ping_targets_ready(clock: ManualClock) -> None:
+async def test_ready_targets_ready(clock: ManualClock) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/ready"
+        return httpx.Response(200)
+
+    await clock.run(_execd(handler, clock).ready())
+
+
+@pytest.mark.asyncio
+async def test_ping_targets_ping(clock: ManualClock) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/ping"
         return httpx.Response(200)
 
     await clock.run(_execd(handler, clock).ping())
@@ -672,7 +681,7 @@ async def test_download_stops_oversized_stream_without_retry(clock: ManualClock)
     async with httpx.AsyncClient(base_url="http://execd.test", transport=httpx.MockTransport(handler)) as client:
         http = Http(client, clock, RetryPolicy(attempts=3))
         with pytest.raises(FlotillaError, match="transfer limit") as caught:
-            await http.download("/files/download", stage="run", max_bytes=4)
+            await http.download("/files/download", max_bytes=4)
         assert caught.value.category is ErrorCategory.INVALID
     assert calls == 1
 

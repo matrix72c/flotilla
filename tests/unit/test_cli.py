@@ -100,14 +100,12 @@ async def test_gc_without_a_storage_sandbox_deletes_sandboxes_and_leaves_directo
         labels={labels.LAUNCH: "L0", labels.TRIAL: "t1", labels.UNIT: "web", labels.ROLE: labels.ROLE_UNIT},
         timeout_seconds=3600,
         resources=Resources(cpu="1", memory="2Gi"),
-        volumes=(),
+        mounts=(),
         external=ExternalPolicy(mode="none"),
     )
     orphan = (await platform.create(spec)).iid
     # The storage sandbox image cannot be pulled: its create is rejected.
-    platform.inject_fault(
-        "create", FlotillaError("image pull failed", stage="create", category=ErrorCategory.IMAGE, retryable=False)
-    )
+    platform.inject_fault("create", FlotillaError("image pull failed", category=ErrorCategory.IMAGE, retryable=False))
     monkeypatch.setattr(cli, "SystemClock", lambda: clock)
     monkeypatch.setattr(PlatformConfig, "build_platform", lambda *_, **__: platform)
     monkeypatch.setattr(platform, "aclose", AsyncMock(), raising=False)

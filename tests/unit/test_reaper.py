@@ -32,7 +32,7 @@ def _spec(trial: str, unit: str, launch: str = "L1") -> InstanceSpec:
         labels={labels.LAUNCH: launch, labels.TRIAL: trial, labels.UNIT: unit, labels.ROLE: labels.ROLE_UNIT},
         timeout_seconds=3600,
         resources=Resources(cpu="1", memory="2Gi"),
-        volumes=(),
+        mounts=(),
         external=ExternalPolicy(mode="none"),
     )
 
@@ -45,13 +45,13 @@ def _storage_spec(trial: str, launch: str = "L1") -> InstanceSpec:
         labels={labels.LAUNCH: launch, labels.TRIAL: trial, labels.ROLE: labels.ROLE_STORAGE},
         timeout_seconds=600,
         resources=Resources(cpu="0.5", memory="512Mi"),
-        volumes=(SharedVolume(key=f"launches/{launch}/{trial}", mount_path="/flotilla-root", read_only=False),),
+        mounts=(SharedVolume(key=f"launches/{launch}/{trial}", mount_path="/flotilla-root", read_only=False),),
         external=ExternalPolicy(mode="none"),
     )
 
 
 def _err(category: ErrorCategory) -> FlotillaError:
-    return FlotillaError(category.value, stage="run", category=category, retryable=True)
+    return FlotillaError(category.value, category=category, retryable=True)
 
 
 def _fail_deletes(monkeypatch: pytest.MonkeyPatch, platform: FakePlatform) -> None:

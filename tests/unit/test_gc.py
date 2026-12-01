@@ -19,7 +19,6 @@ from flotilla.platform.base import (
     FlotillaError,
     InstanceSpec,
     Resources,
-    Stage,
 )
 from flotilla.platform.fileroot import LocalRoot
 from flotilla.platform.sandbox_root import SandboxRoot
@@ -38,7 +37,7 @@ def _instance(launch: str, role: str) -> InstanceSpec:
         labels={labels.LAUNCH: launch, labels.TRIAL: "t1", labels.ROLE: role, **extra},
         timeout_seconds=3600,
         resources=Resources(cpu="1", memory="2Gi"),
-        volumes=(),
+        mounts=(),
         external=ExternalPolicy(mode="none"),
     )
 
@@ -53,7 +52,7 @@ def _leftover(launch: str) -> InstanceSpec:
 
 
 def _err() -> FlotillaError:
-    return FlotillaError("503", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+    return FlotillaError("503", category=ErrorCategory.TRANSIENT, retryable=True)
 
 
 @pytest_asyncio.fixture
@@ -159,9 +158,9 @@ async def test_leftover_instance_goes_before_the_directory(
         order.append(f"delete {iid}")
         await original_delete(iid)
 
-    async def remove(key: str, *, stage: Stage) -> None:
+    async def remove(key: str) -> None:
         order.append(f"rm {key}")
-        await original_remove(key, stage=stage)
+        await original_remove(key)
 
     monkeypatch.setattr(platform, "delete", delete)
     monkeypatch.setattr(root, "remove", remove)
@@ -220,7 +219,7 @@ async def test_listing_units_failure_aborts_round(
 
 
 class _RefusingRoot(LocalRoot):
-    async def list(self, key: str, *, stage: Stage) -> list[str]:
+    async def list(self, key: str) -> list[str]:
         raise _err()
 
 
@@ -235,8 +234,9 @@ async def test_listing_directories_failure_aborts_round(
     await clock.run(gc.run_once())
     await clock.advance(W)
     gc.root = _RefusingRoot(tmp_path)
-    with pytest.raises(FlotillaError):
+    with pytest.raises(FlotillaError) as exc:
         await clock.run(gc.run_once())
+    assert exc.value.stage == "run"  # attributed by gc: the root raises without a stage
     assert _of(platform, "L0") == [stuck] and "launches/L0" in tree.dirs
 
 

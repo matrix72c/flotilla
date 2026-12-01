@@ -27,7 +27,6 @@ from flotilla.platform.base import (
     InstanceStatus,
     ProcessSpec,
     ProcessStatus,
-    Stage,
     TaskDevice,
     Topology,
 )
@@ -170,7 +169,7 @@ class OpenSandboxPlatform:
             raise ValueError("filesystem probe not applicable to this protocol/runtime combination")
         validate_mounts(
             spec.tmpfs_mounts,
-            tuple(v.mount_path for v in spec.volumes),
+            tuple(v.mount_path for v in spec.mounts),
             limits=INTERNAL_LIMITS,
             memory=spec.resources.memory,
             shm_size_bytes=spec.shm_size_bytes,
@@ -179,8 +178,8 @@ class OpenSandboxPlatform:
 
     async def probe_ready(self, handle: InstanceHandle) -> None:
         """Wait for the configured execd endpoint, not just platform Running."""
-        execd = await self._execd_of(handle.iid, stage="create")
-        await execd.ping()  # an exhausted readiness budget is an error, not readiness evidence
+        execd = await self._execd_of(handle.iid)
+        await execd.ready()  # an exhausted readiness budget is an error, not readiness evidence
 
     async def _create(self, spec: InstanceSpec) -> InstanceHandle:
         unit = _Unit(
@@ -229,7 +228,6 @@ class OpenSandboxPlatform:
         ):
             raise FlotillaError(
                 "effective filesystem configuration is missing or differs from the requested configuration",
-                stage="create",
                 category=ErrorCategory.INVALID,
                 retryable=False,
             )
@@ -251,29 +249,29 @@ class OpenSandboxPlatform:
     async def exec(
         self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
     ) -> ExecResult:
-        execd = await self._execd_of(handle.iid, stage="run", workload=attempt is not None)
+        execd = await self._execd_of(handle.iid, workload=attempt is not None)
         return await execd.exec(proc, attempt=attempt)
 
     async def interrupt(self, handle: InstanceHandle, pid: str) -> None:
-        await (await self._execd_of(handle.iid, stage="run", wait=False)).interrupt(pid)
+        await (await self._execd_of(handle.iid, wait=False)).interrupt(pid)
 
     async def start_process(
         self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
     ) -> str:
-        execd = await self._execd_of(handle.iid, stage="start", workload=attempt is not None)
+        execd = await self._execd_of(handle.iid, workload=attempt is not None)
         return await execd.start_process(proc, attempt=attempt)
 
     async def process_status(self, handle: InstanceHandle, pid: str) -> ProcessStatus:
-        return await (await self._execd_of(handle.iid, stage="run", wait=False)).process_status(pid)
+        return await (await self._execd_of(handle.iid, wait=False)).process_status(pid)
 
     async def process_logs(self, handle: InstanceHandle, pid: str, *, nbytes: int) -> bytes:
-        return await (await self._execd_of(handle.iid, stage="run", wait=False)).process_logs(pid, nbytes=nbytes)
+        return await (await self._execd_of(handle.iid, wait=False)).process_logs(pid, nbytes=nbytes)
 
     async def ping(self, handle: InstanceHandle) -> None:
-        await (await self._execd_of(handle.iid, stage="run", wait=False)).ping()
+        await (await self._execd_of(handle.iid, wait=False)).ping()
 
     async def make_dir(self, handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
-        execd = await self._execd_of(handle.iid, stage="run")
+        execd = await self._execd_of(handle.iid)
         await execd.make_dir(path, mode=mode, uid=uid, gid=gid)
 
     async def write_file(
@@ -286,11 +284,11 @@ class OpenSandboxPlatform:
         uid: int,
         gid: int,
     ) -> None:
-        execd = await self._execd_of(handle.iid, stage="run")
+        execd = await self._execd_of(handle.iid)
         await execd.write_file(path, data, mode=mode, uid=uid, gid=gid)
 
     async def read_file(self, handle: InstanceHandle, path: str) -> bytes:
-        return await (await self._execd_of(handle.iid, stage="run")).read_file(path)
+        return await (await self._execd_of(handle.iid)).read_file(path)
 
     async def internal_address(self, handle: InstanceHandle) -> str:
         cached = self._addresses.get(handle.iid)
@@ -299,7 +297,7 @@ class OpenSandboxPlatform:
             await self.get(handle.iid)
             cached = self._addresses.get(handle.iid)
         if cached is None:
-            execd = await self._execd_of(handle.iid, stage="address")
+            execd = await self._execd_of(handle.iid)
             cached = await address.read_internal_address(execd, handle.iid)
             self._addresses[handle.iid] = cached
         return cached
@@ -317,7 +315,7 @@ class OpenSandboxPlatform:
         deadline = clock.monotonic() + timeout_s
         while True:
             try:
-                await execd.ping()
+                await execd.ready()
                 return
             except FlotillaError as exc:
                 if exc.category is ErrorCategory.NOT_FOUND or clock.monotonic() >= deadline:
@@ -334,14 +332,12 @@ class OpenSandboxPlatform:
         policies: list[tuple[str, dict[str, Any], str]] = []
         for name, handle in members.items():
             peers = _peers_of(name, topology, targets)
-            unit = await self._unit_of(handle.iid, stage="wire")
+            unit = await self._unit_of(handle.iid)
             # Upstream's Docker runtime serves this route through execd's proxy, which requires the execd token.
             policies.append((handle.iid, compile_policy(unit.external, peers, self._settings), unit.token))
         # One idempotent round trip for the whole fleet instead of one per member.
         puts = [
-            asyncio.ensure_future(
-                self._lifecycle.put_policy(iid, policy, stage="wire", headers={EXECD_TOKEN_HEADER: token})
-            )
+            asyncio.ensure_future(self._lifecycle.put_policy(iid, policy, headers={EXECD_TOKEN_HEADER: token}))
             for iid, policy, token in policies
         ]
         try:
@@ -382,7 +378,7 @@ class OpenSandboxPlatform:
             "timeout": spec.timeout_seconds,
             "resourceLimits": resources,
             "resourceRequests": dict(resources),
-            "volumes": compile_volumes(spec.volumes, self._storage, self._inputs, ownership=ownership),
+            "volumes": compile_volumes(spec.mounts, self._storage, self._inputs, ownership=ownership),
             "networkPolicy": compile_policy(spec.external, [], self._settings),
             "env": {EXECD_TOKEN_ENV: token},
             **self._filesystem.compile(spec),
@@ -391,7 +387,7 @@ class OpenSandboxPlatform:
             body["extensions"] = extensions
         return body
 
-    async def _execd_of(self, iid: str, *, stage: Stage, workload: bool = False, wait: bool = True) -> Execd:
+    async def _execd_of(self, iid: str, *, workload: bool = False, wait: bool = True) -> Execd:
         """The instance's execd, over the workload pool for user commands and the maintenance pool otherwise.
 
         With `wait`, the first request to an instance through either pool is held back until execd answers
@@ -399,7 +395,7 @@ class OpenSandboxPlatform:
         (`interrupt`, `process_status`) and the liveness `ping` pass `wait=False`: they must answer even when execd
         does not.
         """
-        unit = await self._unit_of(iid, stage=stage)
+        unit = await self._unit_of(iid)
         if wait and iid not in self._ready:
             await self._await_execd(self._execd_on(self._execd_http, iid, unit))
             self._ready.add(iid)
@@ -411,7 +407,7 @@ class OpenSandboxPlatform:
             factory(iid).with_headers({EXECD_TOKEN_HEADER: unit.token}), self._execd, command_gate=self._command_gate
         )
 
-    async def _unit_of(self, iid: str, *, stage: Stage) -> _Unit:
+    async def _unit_of(self, iid: str) -> _Unit:
         """External policy and token recorded before create. Without an iid record (reconciled), match `get` labels."""
         unit = self._units.get(iid)
         if unit is None:
@@ -420,7 +416,6 @@ class OpenSandboxPlatform:
             if unit is None:
                 raise FlotillaError(
                     f"instance {iid} was not created by this process; its external policy and execd token are unknown",
-                    stage=stage,
                     category=ErrorCategory.INVALID,
                     retryable=False,
                 )

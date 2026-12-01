@@ -107,7 +107,11 @@ def _device_caps(caps: Capabilities) -> Capabilities:
 
 def test_admission_requires_device_evidence(caps: Capabilities) -> None:
     project = normalize({"services": {"main": OSWORLD}})
-    assert _errors(project, caps) == ["main: deployment does not support devices ['kvm', 'tun']"]
+    # A device unit runs on the privileged runtime, so a deployment without one is short of both.
+    assert _errors(project, caps) == [
+        "main: deployment does not support devices ['kvm', 'tun']",
+        "main: deployment has no privileged-runtime isolation evidence",
+    ]
     assert _errors(project, replace(_device_caps(caps), devices=frozenset({"kvm"})))
     assert not _errors(project, _device_caps(caps))
     readonly = normalize({"services": {"main": {**OSWORLD, "read_only": True}}})
@@ -124,7 +128,7 @@ def test_devices_roundtrip_to_the_plan(tmp_path: Path) -> None:
     assert _errors(task.project, _caps())
     assert not _errors(task.project, _device_caps(_caps()))
     unit = plan(task).units["main"]
-    assert unit.devices == {"kvm", "tun"} and unit.privileged_runtime and not unit.privileged
+    assert unit.devices == {"kvm", "tun"} and unit.privileged  # devices put the unit on the privileged runtime
 
 
 def test_instance_spec_devices_need_the_privileged_runtime() -> None:
@@ -134,7 +138,7 @@ def test_instance_spec_devices_need_the_privileged_runtime() -> None:
         labels={},
         timeout_seconds=60,
         resources=Resources(cpu="1", memory="1Gi"),
-        volumes=(),
+        mounts=(),
         external=ExternalPolicy(mode="none"),
         privileged=True,
         devices=frozenset({"kvm", "tun"}),
@@ -151,7 +155,9 @@ async def test_device_units_open_on_the_privileged_runtime(
 ) -> None:
     cfg, platform, _ = deployment
     base = task()
-    prepared = replace(base, units={"main": replace(base.units["main"], devices=frozenset({"kvm", "tun"}))})
+    prepared = replace(
+        base, units={"main": replace(base.units["main"], privileged=True, devices=frozenset({"kvm", "tun"}))}
+    )
     # A deployment whose runtime has no device support at all refuses the task before any create.
     platform.caps = replace(platform.caps, privileged_runtime=False, devices=frozenset())
     with pytest.raises(FlotillaError, match="devices") as failure:

@@ -87,7 +87,7 @@ async def test_read_internal_address_no_default_route(clock: ManualClock) -> Non
 
     with pytest.raises(FlotillaError) as exc:
         await clock.run(read_internal_address(_execd(handler, clock), "sb-1"))
-    assert exc.value.stage == "address" and "no default route" in str(exc.value)
+    assert exc.value.stage is None and "no default route" in str(exc.value)
 
 
 @pytest.mark.asyncio
@@ -97,7 +97,7 @@ async def test_read_internal_address_exec_nonzero(clock: ManualClock) -> None:
 
     with pytest.raises(FlotillaError) as exc:
         await clock.run(read_internal_address(_execd(handler, clock), "sb-1"))
-    assert exc.value.stage == "address"
+    assert exc.value.stage is None
 
 
 @pytest.mark.asyncio

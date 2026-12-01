@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from flotilla.models.filesystem import RESERVED_MOUNTS, TmpfsMount, overlaps, validate_mounts
-from flotilla.models.platform import Resources, SharedVolume, TaskDevice
+from flotilla.models.filesystem import RESERVED_MOUNTS, overlaps, validate_mounts
+from flotilla.models.platform import Sandbox, SharedVolume
 
 Condition = Literal["service_started", "service_healthy", "service_completed_successfully"]
 RestartPolicy = Literal["no", "always", "unless-stopped", "on-failure"]
@@ -46,19 +46,6 @@ class Healthcheck:
 
 
 @dataclass(frozen=True)
-class Mount:
-    """A shared-storage mount of a unit: `key` is relative to this trial's directory
-    (`launches/<launch>/<trial>/...`), a directory the platform creates with the first unit that mounts it.
-    A unit with one reference to a bind source gets an in-sandbox `Upload` instead of a mount. share is
-    mounted into every unit by the orchestration core, not here.
-    """
-
-    key: str
-    target: str
-    read_only: bool
-
-
-@dataclass(frozen=True)
 class Upload:
     """A file or directory the client writes into the sandbox itself before the unit starts.
 
@@ -72,32 +59,25 @@ class Upload:
     target: str
 
 
-@dataclass(frozen=True)
-class Unit:
-    """One sandbox: a Compose service (or one replica)."""
+@dataclass(frozen=True, kw_only=True)
+class Unit(Sandbox):
+    """One sandbox: a Compose service (or one replica).
 
-    image: str
-    resources: Resources
+    `mounts` are the unit's trial volumes: `key` is relative to this trial's directory
+    (`launches/<launch>/<trial>/...`), a directory the platform creates with the first unit that mounts it.
+    A unit with one reference to a bind source gets an in-sandbox `Upload` instead of a mount. share is
+    mounted into every unit by the orchestration core, not here.
+    """
+
     context: ExecContext
     command: (
         tuple[str, ...] | None
     )  # main process argv; None means no main process (a standalone sandbox driven only by client exec)
     healthcheck: Healthcheck | None = None
     restart: RestartPolicy = "no"
-    mounts: tuple[Mount, ...] = ()
     uploads: tuple[Upload, ...] = ()
-    privileged: bool = False
-    readonly_rootfs: bool = False
-    tmpfs_mounts: tuple[TmpfsMount, ...] = ()
-    shm_size_bytes: int | None = None
-    devices: frozenset[TaskDevice] = frozenset()
     udp_ports: tuple[int, ...] = ()  # declared UDP ports: peer UDP traffic the task expects to work
     extra_hosts: Mapping[str, str] = field(default_factory=dict)  # name -> literal address
-
-    @property
-    def privileged_runtime(self) -> bool:
-        """Devices are only offered on the privileged runtime."""
-        return self.privileged or bool(self.devices)
 
 
 @dataclass(frozen=True)
@@ -197,7 +177,7 @@ class TrialPlan:
         if len(keys) != len(set(keys)):
             raise ValueError("duplicate trial volume key")
         for name, unit in self.units.items():
-            mounted = [(m.target, m.read_only) for m in unit.mounts]
+            mounted = [(m.mount_path, m.read_only) for m in unit.mounts]
             mounted += [(m.mount_path, False) for m in unit.tmpfs_mounts]
             occupied = [other for other, _ in mounted]
             for upload in unit.uploads:
@@ -244,13 +224,13 @@ class TrialPlan:
                 if any(overlaps(path, other) for other in (*RESERVED_MOUNTS, *occupied)):
                     raise ValueError(f"{name}: external mount {path} conflicts with another or reserved mount")
                 occupied.append(path)
-            validate_mounts(unit.tmpfs_mounts, (m.target for m in unit.mounts), shm_size_bytes=unit.shm_size_bytes)
-            if unit.readonly_rootfs and unit.privileged_runtime:
+            validate_mounts(unit.tmpfs_mounts, (m.mount_path for m in unit.mounts), shm_size_bytes=unit.shm_size_bytes)
+            if unit.readonly_rootfs and unit.privileged:
                 raise ValueError(f"{name}: readonly_rootfs cannot be combined with privileged")
             for m in unit.mounts:
-                if any(overlaps(m.target, reserved) for reserved in RESERVED_MOUNTS):
-                    raise ValueError(f"{name}: mount {m.target} conflicts with a reserved mount")
-                _require_key(m.key, f"mount {m.target} of {name}")
+                if any(overlaps(m.mount_path, reserved) for reserved in RESERVED_MOUNTS):
+                    raise ValueError(f"{name}: mount {m.mount_path} conflicts with a reserved mount")
+                _require_key(m.key, f"mount {m.mount_path} of {name}")
                 if m.key == "_runtime" or m.key.startswith("_runtime/"):
                     raise ValueError("mount key _runtime is reserved for framework scratch space")
                 if not any(m.key == k or m.key.startswith(k + "/") for k in keys):

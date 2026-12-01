@@ -55,7 +55,7 @@ def _spec(unit: str, external: ExternalPolicy = NONE) -> InstanceSpec:
         labels={"flotilla/unit": unit},
         timeout_seconds=10800,
         resources=Resources(cpu="1", memory="2Gi"),
-        volumes=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False),),
+        mounts=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False),),
         external=external,
     )
 
@@ -209,7 +209,7 @@ async def test_create_declares_volume_ownership_by_instance_class(
     spec = dataclasses.replace(
         _spec("db"),
         privileged=privileged,
-        volumes=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, owner=(33, 33)),),
+        mounts=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, owner=(33, 33)),),
     )
     entry, handle = await _create_handle(clock, caps, spec, volume_ownership=classes)
     assert entry == _OWNED_MOUNT | (_DECLARED if declared else _PLAIN)
@@ -223,7 +223,7 @@ async def test_a_mount_without_an_owner_declares_nothing_even_where_ownership_is
 ) -> None:
     # The storage sandbox mounts the work root itself: nothing may name an owner or a mode for it.
     spec = dataclasses.replace(
-        _spec("gc"), volumes=(SharedVolume(key="", mount_path="/flotilla-root", read_only=False),)
+        _spec("gc"), mounts=(SharedVolume(key="", mount_path="/flotilla-root", read_only=False),)
     )
     entry, _ = await _create_handle(clock, caps, spec, volume_ownership=classes)
     assert entry == {"name": "v0", "host": {"path": "/mnt/shared"}, "mountPath": "/flotilla-root", "readOnly": False}
@@ -535,7 +535,7 @@ async def test_exec_routes_through_proxy_prefix(clock: ManualClock, caps: Capabi
     proc_spec = ProcessSpec(argv=("echo", "hi"), uid=0, gid=0, cwd="/", env={}, timeout_s=5.0)
     result = await clock.run(platform.exec(handle, proc_spec))
     assert result.exit_code == 0
-    # The readiness ping (once per instance), then one command request (env travels in the request envs, no env
+    # The readiness query (once per instance), then one command request (env travels in the request envs, no env
     # file written first); both go to that instance's execd proxy prefix.
     assert paths == ["/v1/sandboxes/sb-1/proxy/44772/ready", "/v1/sandboxes/sb-1/proxy/44772/command"]
 
@@ -554,7 +554,7 @@ async def test_process_logs_routes_to_execd_without_readiness_wait(clock: Manual
     handle = await clock.run(platform.create(_spec("db")))
     logs = await clock.run(platform.process_logs(handle, "cmd-9", nbytes=9))
     assert logs == b"abc"
-    # No readiness ping: a logs read must not wait for the exec daemon to come up.
+    # No readiness wait: a logs read must not wait for the exec daemon to come up.
     assert paths == ["/v1/sandboxes/sb-1/proxy/44772/command/cmd-9/logs"] * 2
 
 
@@ -719,7 +719,7 @@ async def test_link_failure_takes_the_other_policy_puts_down_with_it(clock: Manu
     began = clock.monotonic()
     with pytest.raises(FlotillaError) as exc:
         await clock.run(platform.link(members, Topology(networks={"default": frozenset(members)})))
-    assert exc.value.stage == "wire" and exc.value.category is ErrorCategory.NOT_FOUND
+    assert exc.value.stage is None and exc.value.category is ErrorCategory.NOT_FOUND
     # The rejected member fails the link at once; its peer's request is cancelled and has ended before link returns.
     assert clock.monotonic() - began == pytest.approx(0.0)
     assert abandoned == ["sb-a"]
@@ -741,11 +741,11 @@ async def test_foreign_instance_is_not_retryable(clock: ManualClock, caps: Capab
     proc_spec = ProcessSpec(argv=("true",), uid=0, gid=0, cwd="/", env={}, timeout_s=5.0)
     with pytest.raises(FlotillaError) as exc:
         await clock.run(platform.exec(InstanceHandle(iid="sb-a"), proc_spec))
-    assert exc.value.category is ErrorCategory.INVALID and exc.value.stage == "run"
+    assert exc.value.category is ErrorCategory.INVALID and exc.value.stage is None
     assert exc.value.retryable is False
     with pytest.raises(FlotillaError) as exc:
         await clock.run(platform.internal_address(InstanceHandle(iid="sb-a")))
-    assert exc.value.stage == "address"
+    assert exc.value.stage is None
     assert exc.value.category is ErrorCategory.INVALID and exc.value.retryable is False
     assert all(not s.endswith("/command") for s in sent)  # not a single exec request went out without a token
 
@@ -923,7 +923,7 @@ async def test_first_request_to_an_instance_waits_for_execd(clock: ManualClock, 
     handle = await clock.run(platform.create(_spec("db")))
     await clock.run(platform.exec(handle, ProcessSpec(("true",), 0, 0, "/", {}, 5)))
     assert sent == [f"GET {PROXY}/ready"] * 3 + [f"POST {PROXY}/command"]
-    assert clock.monotonic() == pytest.approx(2.0)  # two refused pings, one second apart
+    assert clock.monotonic() == pytest.approx(2.0)  # two refused readiness queries, one second apart
     await clock.run(platform.write_file(handle, "/tmp/f", b"x", mode=0o644, uid=0, gid=0))
     await clock.run(platform.read_file(handle, "/tmp/f"))
     pid = await clock.run(platform.start_process(handle, ProcessSpec(("sleep", "1"), 0, 0, "/", {}, None)))
@@ -938,21 +938,38 @@ async def test_first_request_to_an_instance_waits_for_execd(clock: ManualClock, 
 
 
 @pytest.mark.asyncio
-async def test_readiness_wait_is_bounded(clock: ManualClock, caps: Capabilities) -> None:
-    # An exhausted budget lets the request through: its own error says more than a readiness timeout.
-    pings = 0
+async def test_ping_is_one_liveness_request_behind_no_readiness_wait(clock: ManualClock, caps: Capabilities) -> None:
+    # Liveness is a single `GET /ping`: it neither sits behind the readiness gate nor repeats, whatever execd answers.
+    sent: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal pings
+        sent.append(f"{request.method} {request.url.path}")
+        return ROUTE_NOT_ACTIVE
+
+    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
+    handle = await clock.run(platform.create(_spec("db")))
+    with pytest.raises(FlotillaError):
+        await clock.run(platform.ping(handle))
+    assert sent == [f"GET {PROXY}/ping"]
+    assert clock.monotonic() == 0.0
+
+
+@pytest.mark.asyncio
+async def test_readiness_wait_is_bounded(clock: ManualClock, caps: Capabilities) -> None:
+    # An exhausted budget lets the request through: its own error says more than a readiness timeout.
+    queries = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal queries
         if request.url.path.endswith("/ready"):
-            pings += 1
+            queries += 1
             return ROUTE_NOT_ACTIVE
         return _execd_ready(request.url.path)
 
     platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
     handle = await clock.run(platform.create(_spec("db")))
     result = await clock.run(platform.exec(handle, ProcessSpec(("true",), 0, 0, "/", {}, 5)))
-    assert result.exit_code == 0 and pings == 31 and clock.monotonic() == pytest.approx(30.0)
+    assert result.exit_code == 0 and queries == 31 and clock.monotonic() == pytest.approx(30.0)
 
 
 @pytest.mark.asyncio

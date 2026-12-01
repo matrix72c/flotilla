@@ -22,9 +22,9 @@ def admission_errors(plan: TrialPlan, caps: Capabilities, *, disable_internet: b
             caps.require_filesystem(
                 unit.readonly_rootfs,
                 unit.tmpfs_mounts,
-                privileged=unit.privileged_runtime,
+                privileged=unit.privileged,
                 memory=unit.resources.memory,
-                volume_paths=tuple(m.target for m in unit.mounts)
+                volume_paths=tuple(m.mount_path for m in unit.mounts)
                 + tuple(m.mount_path for m in plan.external_mounts.get(name, ())),
                 shm_size_bytes=unit.shm_size_bytes,
                 framework_tmpfs=volumes.framework_tmpfs(unit),

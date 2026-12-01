@@ -36,7 +36,7 @@ def _unit(restart: RestartPolicy = "no") -> Unit:
 
 
 def _transient() -> FlotillaError:
-    return FlotillaError("503", stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
+    return FlotillaError("503", category=ErrorCategory.TRANSIENT, retryable=True)
 
 
 async def _ready(
@@ -53,7 +53,7 @@ async def _ready(
                 labels={labels.UNIT: name},
                 timeout_seconds=min(settings.ttl_s, platform.caps.max_ttl_seconds or settings.ttl_s),
                 resources=Resources(cpu="1", memory="1Gi"),
-                volumes=(),
+                mounts=(),
                 external=ExternalPolicy(mode="none"),
             )
         )
@@ -287,7 +287,7 @@ async def test_check_stalled_probes_with_live_execd_are_unconfirmed_not_lost(
     platform.set_latency("exec", 60.0)
     err = await clock.run(monitor.check())
     assert isinstance(err, FlotillaError) and (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True)
-    assert "could not confirm health within" in str(err) and "answered /ready" in str(err)
+    assert "could not confirm health within" in str(err) and "answered a ping" in str(err)
     assert monitor.lost is None
     assert platform.calls["ping"] == len(handles)
     await monitor.stop()
@@ -302,7 +302,7 @@ async def test_check_stalled_probes_with_dead_execd_are_lost(platform: FakePlatf
     began = clock.monotonic()
     err = await clock.run(monitor.check())
     assert isinstance(err, FlotillaError) and err.category is ErrorCategory.LOST
-    assert "could not confirm health within" in str(err) and "did not answer /ready either" in str(err)
+    assert "could not confirm health within" in str(err) and "did not answer a ping either" in str(err)
     assert monitor.lost is err
     assert clock.monotonic() - began == pytest.approx(SETTINGS.check_timeout_s + PING_TIMEOUT_S)
     await monitor.stop()
@@ -336,9 +336,7 @@ async def test_check_whose_probes_were_never_sent_is_unconfirmed_not_lost(
 async def test_check_repeats_a_round_whose_probes_expired_unsent(platform: FakePlatform, clock: ManualClock) -> None:
     monitor, _, _ = await _ready(platform, clock, _plan())
     await clock.advance(0)
-    unsent = FlotillaError(
-        "command expired before sending", stage="run", category=ErrorCategory.CAPACITY, retryable=True
-    )
+    unsent = FlotillaError("command expired before sending", category=ErrorCategory.CAPACITY, retryable=True)
     platform.inject_fault("exec", unsent)
     platform.inject_fault("exec", unsent)
     execs = platform.calls["exec"]
@@ -548,12 +546,12 @@ async def test_check_does_not_ping_a_retired_unit(
 
     async def ping(handle: InstanceHandle) -> None:
         if handle.iid == handles["db"].iid:
-            raise FlotillaError("instance deleted", stage="run", category=ErrorCategory.NOT_FOUND, retryable=False)
+            raise FlotillaError("instance deleted", category=ErrorCategory.NOT_FOUND, retryable=False)
         await original(handle)
 
     monkeypatch.setattr(platform, "ping", ping)
     err = await clock.run(monitor.check())
     assert isinstance(err, FlotillaError) and (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True)
-    assert "execd on main answered /ready" in str(err)
+    assert "the daemon on main answered a ping" in str(err)
     assert monitor.lost is None
     await monitor.stop()

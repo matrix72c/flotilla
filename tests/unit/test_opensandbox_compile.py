@@ -311,7 +311,7 @@ async def test_idempotent_request_retries_transient_then_succeeds(clock: ManualC
         return httpx.Response(200, json={"ok": True})
 
     http = _http(handler, clock)
-    assert await clock.run(http.request("GET", "/sandboxes/x", stage="run", idempotent=True)) == {"ok": True}
+    assert await clock.run(http.request("GET", "/sandboxes/x", idempotent=True)) == {"ok": True}
     assert calls == [0.0, 1.0, 3.0]  # exponential backoff: 1s, 2s
 
 
@@ -325,7 +325,7 @@ async def test_retry_after_is_honoured(clock: ManualClock) -> None:
             return httpx.Response(429, headers={"Retry-After": "7"})
         return httpx.Response(204)
 
-    assert await clock.run(_http(handler, clock).request("DELETE", "/x", stage="run", idempotent=True)) is None
+    assert await clock.run(_http(handler, clock).request("DELETE", "/x", idempotent=True)) is None
     assert calls == [0.0, 7.0]
 
 
@@ -339,8 +339,8 @@ async def test_non_idempotent_request_is_not_retried(clock: ManualClock) -> None
         return httpx.Response(503)
 
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(_http(handler, clock).request("POST", "/sandboxes", stage="create", idempotent=False))
-    assert calls == 1 and exc.value.category is ErrorCategory.TRANSIENT and exc.value.stage == "create"
+        await clock.run(_http(handler, clock).request("POST", "/sandboxes", idempotent=False))
+    assert calls == 1 and exc.value.category is ErrorCategory.TRANSIENT and exc.value.stage is None
 
 
 @pytest.mark.asyncio
@@ -354,7 +354,7 @@ async def test_rate_limit_retries_a_non_idempotent_request(clock: ManualClock) -
             return httpx.Response(429, json={"code": "TOO_MANY_REQUESTS"})
         return httpx.Response(200, json={"id": "sb-1"})
 
-    result = await clock.run(_http(handler, clock).request("POST", "/sandboxes", stage="create", idempotent=False))
+    result = await clock.run(_http(handler, clock).request("POST", "/sandboxes", idempotent=False))
     assert result == {"id": "sb-1"} and calls == [0.0, 1.0, 3.0]
 
 
@@ -368,7 +368,7 @@ async def test_definite_error_is_not_retried(clock: ManualClock) -> None:
         return httpx.Response(404, json={"code": "NOT_FOUND", "message": "no such sandbox"})
 
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(_http(handler, clock).request("GET", "/sandboxes/x", stage="run", idempotent=True))
+        await clock.run(_http(handler, clock).request("GET", "/sandboxes/x", idempotent=True))
     assert calls == 1 and exc.value.category is ErrorCategory.NOT_FOUND
     assert "no such sandbox" not in str(exc.value)
 
@@ -385,7 +385,7 @@ async def test_a_500_naming_a_refusal_is_not_retried_even_when_idempotent(clock:
         return httpx.Response(500, json={"code": "RUNTIME_ERROR", "message": "error accessing file: permission denied"})
 
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(_http(handler, clock).request("GET", "/files/download", stage="run", idempotent=True))
+        await clock.run(_http(handler, clock).request("GET", "/files/download", idempotent=True))
     assert calls == 1 and exc.value.category is ErrorCategory.INVALID and not exc.value.retryable
     assert "permission denied" not in str(exc.value)
 
@@ -400,7 +400,7 @@ async def test_connection_error_is_transient_and_exhausts(clock: ManualClock) ->
         raise httpx.ConnectError("refused")
 
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(_http(handler, clock).request("GET", "/x", stage="run", idempotent=True))
+        await clock.run(_http(handler, clock).request("GET", "/x", idempotent=True))
     assert calls == 4 and exc.value.category is ErrorCategory.TRANSIENT and exc.value.retryable
 
 
@@ -415,7 +415,7 @@ async def test_credentials_never_in_error_message(clock: ManualClock) -> None:
         headers={"OPEN-SANDBOX-API-KEY": "ak:SECRET"},
     )
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(Http(client, clock).request("GET", "/sandboxes", stage="run", idempotent=True))
+        await clock.run(Http(client, clock).request("GET", "/sandboxes", idempotent=True))
     assert "SECRET" not in str(exc.value)
 
 
@@ -432,7 +432,7 @@ async def test_quota_refusal_is_capacity_and_is_never_retried(clock: ManualClock
         return httpx.Response(429, json={"detail": {"code": "QUOTA_EXCEEDED", "message": "project quota"}})
 
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(_http(handler, clock).request("POST", "/sandboxes", stage="create", idempotent=idempotent))
+        await clock.run(_http(handler, clock).request("POST", "/sandboxes", idempotent=idempotent))
     assert exc.value.category is ErrorCategory.CAPACITY and not exc.value.retryable
     assert calls == 1
     assert "QUOTA_EXCEEDED" in str(exc.value) and "project quota" not in str(exc.value)
@@ -444,7 +444,7 @@ async def test_non_json_error_body_falls_back_to_text(clock: ManualClock) -> Non
         return httpx.Response(502, text="bad gateway")
 
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(_http(handler, clock).request("POST", "/x", stage="run", idempotent=False))
+        await clock.run(_http(handler, clock).request("POST", "/x", idempotent=False))
     assert exc.value.category is ErrorCategory.TRANSIENT and "bad gateway" not in str(exc.value)
 
 

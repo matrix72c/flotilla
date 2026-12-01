@@ -133,4 +133,4 @@ def _sort_key(net: IPNet) -> tuple[int, int]:
 
 
 def _invalid(message: str) -> FlotillaError:
-    return FlotillaError(message, stage="create", category=ErrorCategory.INVALID, retryable=False)
+    return FlotillaError(message, category=ErrorCategory.INVALID, retryable=False)

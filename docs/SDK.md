@@ -25,7 +25,7 @@ the layer graph, not module layouts, so deep imports move without notice.
 | `ExecResult` | A foreground exec's outcome: exit code, output, timeout flag |
 | `ProcessStatus` | A background process's status, by process ID |
 | `ErrorCategory` | Why a platform call failed; the core's retry decisions use it |
-| `FlotillaError` | Platform-side failure, carrying `stage`, `category`, `retryable` |
+| `FlotillaError` | Platform-side failure, carrying `stage` (set by the core), `category`, `retryable` |
 | `CommandBusy` | The exec channel rejected a command before accepting it |
 | `ExecOutcomeUnknown` | An exec may have taken effect; never a result, never replayed |
 | `AdmissionTimeout` | The admission queue's budget ran out, with the current counts |

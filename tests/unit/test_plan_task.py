@@ -154,8 +154,10 @@ def test_a_bind_two_references_share_is_the_trials_own_copy(tmp_path: Path) -> N
     )
     result = plan(path)
     assert [(v.key, v.copy_from) for v in result.volumes] == [("binds/0", "environment/conf")]
-    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", False)]
-    assert [(m.key, m.target, m.read_only) for m in result.units["peer"].mounts] == [("binds/0", "/peer/conf", True)]
+    assert [(m.key, m.mount_path, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", False)]
+    assert [(m.key, m.mount_path, m.read_only) for m in result.units["peer"].mounts] == [
+        ("binds/0", "/peer/conf", True)
+    ]
     assert result.units["main"].uploads == ()
     assert result.units["peer"].uploads == ()
 
@@ -178,7 +180,7 @@ def test_a_subpath_reference_mounts_inside_the_shared_root(tmp_path: Path) -> No
     )
     result = plan(path)
     assert [(v.key, v.copy_from) for v in result.volumes] == [("binds/0", "environment/conf")]
-    assert [(m.key, m.target, m.read_only) for m in result.units["peer"].mounts] == [
+    assert [(m.key, m.mount_path, m.read_only) for m in result.units["peer"].mounts] == [
         ("binds/0/nested", "/peer/nested", False)
     ]
 
@@ -211,7 +213,7 @@ volumes:
     )
     result = plan(path)
     assert [(v.key, v.copy_from) for v in result.volumes] == [("state", None)]
-    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("state", "/var/state", False)]
+    assert [(m.key, m.mount_path, m.read_only) for m in result.units["main"].mounts] == [("state", "/var/state", False)]
 
 
 def test_a_read_only_root_service_mounts_instead_of_uploading(tmp_path: Path) -> None:
@@ -223,7 +225,7 @@ def test_a_read_only_root_service_mounts_instead_of_uploading(tmp_path: Path) ->
     )
     result = plan(path)
     assert [(v.key, v.copy_from) for v in result.volumes] == [("binds/0", "environment/conf")]
-    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", True)]
+    assert [(m.key, m.mount_path, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", True)]
     assert result.units["main"].uploads == ()
 
 
@@ -235,7 +237,7 @@ def test_a_writable_bind_on_a_read_only_root_service_is_trial_storage(tmp_path: 
     )
     result = plan(path)
     assert [(v.key, v.copy_from) for v in result.volumes] == [("binds/0", "environment/conf")]
-    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", False)]
+    assert [(m.key, m.mount_path, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", False)]
     assert result.units["main"].uploads == ()
 
 
@@ -258,8 +260,10 @@ def test_a_read_only_group_with_one_locked_service_mounts_for_every_reference(tm
     )
     result = plan(path)
     assert [(v.key, v.copy_from) for v in result.volumes] == [("binds/0", "environment/conf")]
-    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", True)]
-    assert [(m.key, m.target, m.read_only) for m in result.units["peer"].mounts] == [("binds/0", "/peer/conf", True)]
+    assert [(m.key, m.mount_path, m.read_only) for m in result.units["main"].mounts] == [("binds/0", "/etc/app", True)]
+    assert [(m.key, m.mount_path, m.read_only) for m in result.units["peer"].mounts] == [
+        ("binds/0", "/peer/conf", True)
+    ]
     assert result.units["main"].uploads == ()
     assert result.units["peer"].uploads == ()
 
@@ -271,7 +275,7 @@ def test_a_named_volume_on_a_read_only_root_service_is_trial_storage(tmp_path: P
     path = task_dir(tmp_path, compose=compose)
     result = plan(path)
     assert [(v.key, v.copy_from) for v in result.volumes] == [("state", None)]
-    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("state", "/var/state", False)]
+    assert [(m.key, m.mount_path, m.read_only) for m in result.units["main"].mounts] == [("state", "/var/state", False)]
     assert result.units["main"].uploads == ()
 
 
@@ -354,7 +358,7 @@ volumes:
     path = task_dir(tmp_path, compose=compose, files={"environment/rce/pwn.sh": "#!/bin/sh\n"})
     result = plan(path)
     assert [(v.key, v.copy_from) for v in result.volumes] == [("secrets", None)]
-    assert [(m.key, m.target, m.read_only) for m in result.units["main"].mounts] == [("secrets", "/tmp", False)]
+    assert [(m.key, m.mount_path, m.read_only) for m in result.units["main"].mounts] == [("secrets", "/tmp", False)]
     assert result.units["main"].uploads == (Upload(Path("environment/rce/pwn.sh"), "/tmp/pwn"),)
 
 

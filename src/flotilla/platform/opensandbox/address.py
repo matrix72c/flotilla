@@ -70,4 +70,4 @@ async def _run(execd: Execd, argv: tuple[str, ...]) -> bytes:
 
 
 def _fail(message: str) -> FlotillaError:
-    return FlotillaError(message, stage="address", category=ErrorCategory.TRANSIENT, retryable=True)
+    return FlotillaError(message, category=ErrorCategory.TRANSIENT, retryable=True)

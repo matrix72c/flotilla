@@ -44,8 +44,8 @@ async def test_external_mount_passthrough_and_cleanup_boundary(
         async with fleet.environment(task(), OpenOptions(external_mounts={"main": (mount,)})) as env:
             info = await env.info()
             spec = platform.spec_of(info.services[0].instance_id)
-            assert mount in spec.volumes
-            assert sum(v.key == key for v in spec.volumes) == 1
+            assert mount in spec.mounts
+            assert sum(v.key == key for v in spec.mounts) == 1
         assert (await fleet.drain(2)).clean
     assert key in tree.dirs
     assert tree.owners[key] == "123:456"

@@ -151,7 +151,7 @@ async def _gc(args: argparse.Namespace) -> int:
                     if list_directories:
                         # `Gc.run_once` first lists `launches/`; if it is missing, `ls` exits non-zero and the
                         # round is abandoned.
-                        await root.mkdir(LAUNCHES, stage="prepare")
+                        await root.mkdir(LAUNCHES)
                 except FlotillaError as exc:
                     # Without a storage sandbox nothing on shared storage can be touched, but sandboxes can still
                     # be deleted by label.

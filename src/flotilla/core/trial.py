@@ -161,7 +161,8 @@ class Trial:
         return dict(self._timings)
 
     async def _stage[T](self, stage: Stage, timeout: float, run: Callable[[], Awaitable[T]]) -> T:
-        """Run under the `stage` timeout; timeouts raise `transient` for the stage, platform errors move onto it."""
+        """Run under the `stage` timeout; a timeout raises `transient` for the stage, and an error that carries
+        no stage yet is attributed to it."""
         began = self._clock.monotonic()
         try:
             return await within(self._clock, timeout, run())
@@ -192,7 +193,7 @@ class Trial:
             writers = [u for u, spec in units.items() if any(m.key == vol.key and not m.read_only for m in spec.mounts)]
             first = units[writers[0]].context if writers else None
             identities = {(units[u].context.uid, units[u].context.gid) for u in writers}
-            privileged = any(units[u].privileged_runtime for u in writers)
+            privileged = any(units[u].privileged for u in writers)
             declared = all(self._handles[u].mount_ownership_declared for u in writers)
             owner: tuple[int, int] | None = None
             if writers and not (declared and len(identities) == 1 and not privileged):
@@ -203,7 +204,7 @@ class Trial:
                 work.append(
                     _VolumeWork(
                         volume=vol,
-                        writers=tuple(sorted(writers, key=lambda u: units[u].privileged_runtime)),
+                        writers=tuple(sorted(writers, key=lambda u: units[u].privileged)),
                         owner=owner,
                         open=opened,
                         content=content,
@@ -227,7 +228,7 @@ class Trial:
             for unit in work.writers:
                 root, key = self._writer_root(unit, work.volume)
                 try:
-                    await root.chown(key, *work.owner, stage="prepare")
+                    await root.chown(key, *work.owner)
                 except FlotillaError as exc:
                     log.info(
                         "trial %s: unit %s cannot take ownership of volume %s; trying the next sandbox: %s",
@@ -243,7 +244,7 @@ class Trial:
             self._platform, self._clock, self._reaper, self._settings.storage, self._trial_id
         ) as root:
             if work.owner is not None:
-                await root.chown(work.volume.key, *work.owner, stage="prepare")
+                await root.chown(work.volume.key, *work.owner)
             await self._populate(root, work.volume.key, work)
 
     def _writer_root(self, unit: str, volume: TrialVolume) -> tuple[SandboxRoot, str]:
@@ -252,14 +253,14 @@ class Trial:
         root = SandboxRoot(
             self._platform, self._handles[unit], "/", clock=self._clock, label=f"unit {unit}", busybox=True
         )
-        return root, mount.target.lstrip("/")
+        return root, mount.mount_path.lstrip("/")
 
     async def _populate(self, root: SandboxRoot, key: str, work: _VolumeWork) -> None:
         """Copy the volume's content through `root`, then make the volume writable by every identity where that
         is needed. A source the client cannot copy is the task's error; the platform's own errors keep theirs."""
         if work.content is not None:
             try:
-                await root.put_tree(work.content, key, uid=work.content_as[0], gid=work.content_as[1], stage="prepare")
+                await root.put_tree(work.content, key, uid=work.content_as[0], gid=work.content_as[1])
             except ValueError as exc:
                 raise FlotillaError(
                     f"volume {work.volume.key} content cannot be copied: {exc}",
@@ -268,7 +269,7 @@ class Trial:
                     retryable=False,
                 ) from exc
         if work.open:
-            await root.open_permissions(key, stage="prepare")
+            await root.open_permissions(key)
 
     async def _upload(self) -> None:
         """Copy each unit's uploads into its sandbox, as that unit's own identity, all units at once."""
@@ -287,7 +288,6 @@ class Trial:
                 upload.target.lstrip("/"),
                 uid=spec.context.uid,
                 gid=spec.context.gid,
-                stage="upload",
             )
 
     async def _create_all(self) -> None:
@@ -335,9 +335,9 @@ class Trial:
             labels=self._labels(unit),
             timeout_seconds=self._ttl,
             resources=u.resources,
-            volumes=volumes.unit_volumes(self._plan, unit, launch_id=self._launch_id, trial_id=self._trial_id),
+            mounts=volumes.unit_volumes(self._plan, unit, launch_id=self._launch_id, trial_id=self._trial_id),
             external=network.external_policy(self._plan, unit, self._settings.external),
-            privileged=u.privileged_runtime,
+            privileged=u.privileged,
             devices=u.devices,
             readonly_rootfs=u.readonly_rootfs,
             tmpfs_mounts=(*u.tmpfs_mounts, *volumes.framework_tmpfs(u)),

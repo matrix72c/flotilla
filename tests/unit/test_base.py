@@ -5,7 +5,15 @@ from __future__ import annotations
 import pytest
 
 from flotilla.models.platform import cpu, memory
-from flotilla.platform.base import Clock, ErrorCategory, InstanceStatus, Platform
+from flotilla.platform.base import (
+    Clock,
+    ErrorCategory,
+    ExecOutcomeUnknown,
+    FlotillaError,
+    InstanceStatus,
+    Platform,
+    at_stage,
+)
 from flotilla.testing.platform import FakePlatform, ManualClock
 
 
@@ -52,3 +60,15 @@ def test_error_categories_are_stable() -> None:
 
 def test_instance_status_values() -> None:
     assert {s.value for s in InstanceStatus} == {"pending", "running", "terminal", "unknown"}
+
+
+def test_at_stage_attributes_an_error_in_place() -> None:
+    # A backend raises without a stage and the core sets it on the error itself, so a subclass and its attributes
+    # survive; an error already attributed keeps its stage.
+    unknown = ExecOutcomeUnknown("outcome unknown", stdout=b"partial", command_id="c-9")
+    assert unknown.stage is None
+    assert at_stage(unknown, "run") is unknown
+    assert unknown.stage == "run"
+    assert (unknown.stdout, unknown.command_id) == (b"partial", "c-9")
+    decided = FlotillaError("decided earlier", stage="prepare", category=ErrorCategory.INVALID, retryable=False)
+    assert at_stage(decided, "run").stage == "prepare"
