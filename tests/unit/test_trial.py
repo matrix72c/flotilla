@@ -213,8 +213,9 @@ async def test_readonly_runtime_scratch_is_private_per_attempt_owned_and_reaped(
         await platform.write_file(handle, "/root-write", b"no", mode=0o600, uid=0, gid=0)
     await platform.write_file(handle, "/tmp/works", b"yes", mode=0o600, uid=1000, gid=1001)
     assert await platform.read_file(handle, "/tmp/works") == b"yes"
-    assert any("/.flotilla-runtime/main.log" in p.argv[-1] for _, p in shell.unit_calls)
+    assert not any("/.flotilla-runtime" in arg for _, p in shell.unit_calls for arg in p.argv)
     process = platform.process_spec(handle.iid, ready.pids["main"])
+    assert process.argv == ("serve",)  # the unit command itself; no wrapper, no log file
     assert process.uid == 1000 and process.gid == 1001 and process.env == CTX.env
     reaper.release("t1")
     await clock.run(reaper.close())

@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from flotilla.core.waiting import run_all
 from flotilla.models.plan import Condition, Healthcheck, TrialPlan, Unit
 from flotilla.platform.base import (
-    RUNTIME_MOUNT,
     Clock,
     ErrorCategory,
     ExecResult,
@@ -25,13 +23,8 @@ from flotilla.platform.base import (
 log = logging.getLogger(__name__)
 
 BUSYBOX = "/.flotilla/bin/busybox"
-LOG_DIR = "/run/flotilla"
 TAIL_BYTES = 4096
-_OWN_TIMEOUT_S = 30.0  # the orchestration core's own execs (create log dir, read log tail)
-
-
-def log_path(service: str, *, readonly_rootfs: bool = False) -> str:
-    return f"{RUNTIME_MOUNT if readonly_rootfs else LOG_DIR}/{service}.log"
+_OWN_TIMEOUT_S = 30.0  # the orchestration core's own execs (no-op liveness probes in core/runtime.py)
 
 
 def service_spec(unit: Unit, argv: tuple[str, ...], *, timeout_s: float | None) -> ProcessSpec:
@@ -46,46 +39,25 @@ def own_spec(argv: tuple[str, ...], *, timeout_s: float = _OWN_TIMEOUT_S) -> Pro
 
 
 async def launch(platform: Platform, handle: InstanceHandle, service: str, unit: Unit) -> str:
-    """Start the main process, appending stdout and stderr to `/run/flotilla/<service>.log`. Return the process ID.
+    """Start the main process as a background command. Return the process ID.
 
-    The log file is first created by root and handed to the service uid / gid; the process only appends as itself.
+    execd captures the command's combined output, so the argv is the unit command itself (the env handling is
+    `env -i`, applied by the backend's command layer, not a shell wrapper here).
     """
     assert unit.command is not None
-    path = log_path(service, readonly_rootfs=unit.readonly_rootfs)
-    ctx = unit.context
-    directory = RUNTIME_MOUNT if unit.readonly_rootfs else LOG_DIR
-    prep = f"mkdir -p {directory} && : > {shlex.quote(path)} && chown {ctx.uid}:{ctx.gid} {shlex.quote(path)}"
     try:
-        result = await platform.exec(handle, own_spec((BUSYBOX, "sh", "-c", prep)))
-    except FlotillaError as exc:
-        raise _infra(service, exc) from exc
-    if result.exit_code != 0 or result.timed_out:
-        raise FlotillaError(
-            f"{service}: failed to prepare log file: {_stderr(result)}",
-            stage="start",
-            category=ErrorCategory.TRANSIENT,
-            retryable=True,
-            service=service,
-        )
-    # The log path is passed positionally, not via env: the main process env is exactly the context.
-    wrapper = (BUSYBOX, "sh", "-c", 'log=$1; shift; exec "$@" >>"$log" 2>&1', "flotilla", path, *unit.command)
-    try:
-        return await platform.start_process(handle, service_spec(unit, wrapper, timeout_s=None))
+        return await platform.start_process(handle, service_spec(unit, unit.command, timeout_s=None))
     except FlotillaError as exc:
         raise _infra(service, exc) from exc
 
 
-async def tail(
-    platform: Platform, handle: InstanceHandle, service: str, nbytes: int = TAIL_BYTES, *, readonly_rootfs: bool = False
-) -> str:
-    """Tail of the service log; empty if unreadable (diagnostics only; must not mask the original error)."""
+async def tail(platform: Platform, handle: InstanceHandle, pid: str, nbytes: int = TAIL_BYTES) -> str:
+    """Tail of the process's combined output; empty if unreadable (diagnostics only; never masks the error)."""
     try:
-        result = await platform.exec(
-            handle, own_spec((BUSYBOX, "tail", "-c", str(nbytes), log_path(service, readonly_rootfs=readonly_rootfs)))
-        )
+        data = await platform.process_logs(handle, pid, nbytes=nbytes)
     except FlotillaError:
         return ""
-    return result.stdout.decode(errors="replace") if result.exit_code == 0 else ""
+    return data.decode(errors="replace")
 
 
 async def wait_healthy(
@@ -119,11 +91,7 @@ async def wait_healthy(
         exit_code = await _exited(platform, handle, service, pid)
         if exit_code is not None:
             raise await _service_error(
-                platform,
-                handle,
-                service,
-                f"process exited during healthcheck (exit code {exit_code})",
-                readonly_rootfs=unit.readonly_rootfs,
+                platform, handle, service, pid, f"process exited during healthcheck (exit code {exit_code})"
             )
         if result.exit_code == 0 and not result.timed_out:
             return
@@ -132,11 +100,7 @@ async def wait_healthy(
         if failures >= hc.retries:
             why = "timeout" if result.timed_out else f"exit code {result.exit_code}"
             raise await _service_error(
-                platform,
-                handle,
-                service,
-                f"healthcheck failed {failures} consecutive times (last: {why})",
-                readonly_rootfs=unit.readonly_rootfs,
+                platform, handle, service, pid, f"healthcheck failed {failures} consecutive times (last: {why})"
             )
 
 
@@ -212,16 +176,10 @@ def _infra(service: str, exc: FlotillaError) -> FlotillaError:
     return FlotillaError(str(exc), stage="start", category=exc.category, retryable=exc.retryable, service=service)
 
 
-async def _service_error(
-    platform: Platform, handle: InstanceHandle, service: str, why: str, *, readonly_rootfs: bool = False
-) -> FlotillaError:
-    logs = await tail(platform, handle, service, readonly_rootfs=readonly_rootfs)
+async def _service_error(platform: Platform, handle: InstanceHandle, service: str, pid: str, why: str) -> FlotillaError:
+    logs = await tail(platform, handle, pid)
     message = f"{service}: {why}" + (f"\n--- log tail ---\n{logs}" if logs else "")
     return FlotillaError(message, stage="start", category=ErrorCategory.SERVICE, retryable=False, service=service)
-
-
-def _stderr(result: ExecResult) -> str:
-    return result.stderr.decode(errors="replace").strip()[-500:]
 
 
 @dataclass(frozen=True)
@@ -339,7 +297,7 @@ class _Runner:
         try:
             code = await wait_exit(self._platform, self._clock, handle, name, pid, poll_interval_s=self._poll)
             if code != 0:
-                raise await _service_error(self._platform, handle, name, f"one-shot service exit code {code}")
+                raise await _service_error(self._platform, handle, name, pid, f"one-shot service exit code {code}")
         except FlotillaError as exc:
             gate.fail(exc)
             raise
