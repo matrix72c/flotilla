@@ -115,7 +115,7 @@ async def test_close_retries_owned_directory_cleanup_without_hiding_persistent_f
         async def add_directory(manager: Manager) -> str:
             key = f"launches/{manager.launch_id}/{env.id}/owned-directory"
             manager.reaper.add_dir(env.id, key)
-            await manager.anchor.mkdir(key, stage="prepare")
+            await manager.anchor.root.mkdir(key, stage="prepare")
             return key
 
         key = await fleet._call(add_directory)
@@ -160,7 +160,7 @@ async def test_reservation_returns_with_the_instances_while_a_directory_cleanup_
         async def add_directory(manager: Manager) -> tuple[str, int, int]:
             key = f"launches/{manager.launch_id}/{env.id}/owned-directory"
             manager.reaper.add_dir(env.id, key)
-            await manager.anchor.mkdir(key, stage="prepare")
+            await manager.anchor.root.mkdir(key, stage="prepare")
             return key, manager.reserved, manager.runs[env.id].reservation
 
         async def bookkeeping(manager: Manager) -> tuple[int, bool]:

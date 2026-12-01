@@ -35,11 +35,11 @@ async def test_an_unmeasured_restriction_is_never_evidence_that_it_holds(
     anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor@sha256:abc"))
     await clock.run(anchor.start())
     SharedTree(platform)
-    await anchor.mkdir("launches/Lp", stage="prepare")
+    await anchor.root.mkdir("launches/Lp", stage="prepare")
 
     async def nothing(run: _Run) -> IsolationEvidence:
         # The run's own directory, which cleanup confirms it removed again.
-        await run.anchor.mkdir(f"launches/Lp/{run.run_id}", stage="prepare")
+        await run.anchor.root.mkdir(f"launches/Lp/{run.run_id}", stage="prepare")
         return IsolationEvidence()
 
     monkeypatch.setattr(checks, "measure", nothing)

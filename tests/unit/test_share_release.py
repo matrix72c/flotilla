@@ -150,7 +150,7 @@ def test_rejects_symlink_and_oversized(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_publish_uploads_matches_and_is_idempotent(anchor: Anchor, tree: SharedTree, tmp_path: Path) -> None:
     root = _tree(tmp_path / "src")
-    result = await publish_release(anchor, "r1", root, components={"busybox": "1.36.1"})
+    result = await publish_release(anchor.root, "r1", root, components={"busybox": "1.36.1"})
     assert result.uploaded == 1 and not result.skipped
     assert result.path == f"{RELEASES}/r1"
     assert f"{RELEASES}/r1/bin/busybox" in tree.files
@@ -158,7 +158,7 @@ async def test_publish_uploads_matches_and_is_idempotent(anchor: Anchor, tree: S
     assert tree.modes[f"{RELEASES}/r1/bin/busybox"] == "0755"
     assert tree.owners[f"{RELEASES}/r1/{RELEASE_JSON}"] == "0:0"
 
-    again = await publish_release(anchor, "r1", root, components={"busybox": "1.36.1"})
+    again = await publish_release(anchor.root, "r1", root, components={"busybox": "1.36.1"})
     assert again.skipped and again.uploaded == 0
     assert again.release_sha256 == result.release_sha256
 
@@ -166,10 +166,10 @@ async def test_publish_uploads_matches_and_is_idempotent(anchor: Anchor, tree: S
 @pytest.mark.asyncio
 async def test_publish_refuses_changed_content_for_same_release(anchor: Anchor, tmp_path: Path) -> None:
     root = _tree(tmp_path / "src")
-    await publish_release(anchor, "r1", root, components={"busybox": "1.36.1"})
+    await publish_release(anchor.root, "r1", root, components={"busybox": "1.36.1"})
     (root / "bin" / "busybox").write_bytes(b"different")
     with pytest.raises(ReleaseError, match=r"\(releases are immutable\)"):
-        await publish_release(anchor, "r1", root, components={"busybox": "1.36.1"})
+        await publish_release(anchor.root, "r1", root, components={"busybox": "1.36.1"})
 
 
 @pytest.mark.asyncio
@@ -185,10 +185,10 @@ async def test_concurrent_publish_same_release_conflicts(
     second = _tree(tmp_path / "b")
     (second / "bin" / "busybox").write_bytes(b"other-bytes")
 
-    await publish_release(anchor, "r1", first, components={"busybox": "1.36.1"})
+    await publish_release(anchor.root, "r1", first, components={"busybox": "1.36.1"})
     before = tree.modes[f"{RELEASES}/r1/bin/busybox"]
     with pytest.raises(ReleaseError, match=r"releases are immutable|rename had no effect|does not match this publish"):
-        await publish_release(anchor, "r1", second, components={"busybox": "1.36.1"})
+        await publish_release(anchor.root, "r1", second, components={"busybox": "1.36.1"})
     assert tree.modes[f"{RELEASES}/r1/bin/busybox"] == before
     content = platform.tree_contents[f"{RELEASES}/r1/bin/busybox"]
     assert content == b"\x00busybox-bytes"  # the first publisher's content was not overwritten
@@ -199,7 +199,7 @@ async def test_concurrent_publish_same_release_conflicts(
 @pytest.mark.asyncio
 async def test_publish_discards_staging_on_failure(anchor: Anchor, tree: SharedTree, tmp_path: Path) -> None:
     root = _tree(tmp_path / "src")
-    original = anchor.upload
+    original = anchor.root.write
     calls = {"n": 0}
 
     async def boom(key: str, data: bytes, **kwargs: object) -> None:
@@ -208,9 +208,9 @@ async def test_publish_discards_staging_on_failure(anchor: Anchor, tree: SharedT
             raise FlotillaError("nope", stage="prepare", category=ErrorCategory.TRANSIENT, retryable=True)
         await original(key, data, **kwargs)  # type: ignore[arg-type]
 
-    anchor.upload = boom  # type: ignore[method-assign]
+    anchor.root.write = boom  # type: ignore[method-assign]
     with pytest.raises(FlotillaError):
-        await publish_release(anchor, "r1", root, components={})
+        await publish_release(anchor.root, "r1", root, components={})
     assert not [d for d in tree.dirs if d.startswith(f"{STAGING}/r1.")]
     assert not [f for f in tree.files if f.startswith(f"{RELEASES}/r1/")]
 
@@ -231,7 +231,7 @@ async def test_invalid_release_source_fails_before_remote_changes(
         (root / "runtime").symlink_to(runtime, target_is_directory=True)
     events = list(tree.events)
     with pytest.raises(ReleaseError):
-        await publish_release(anchor, "invalid", root, components={})
+        await publish_release(anchor.root, "invalid", root, components={})
     assert tree.events == events
     assert not any(p.startswith(f"{RELEASES}/invalid") for p in tree.dirs)
 
@@ -253,7 +253,7 @@ async def test_unreadable_directory_is_not_silently_skipped(
     monkeypatch.setattr(os, "scandir", scan)
     events = list(tree.events)
     with pytest.raises(ReleaseError, match="Permission denied"):
-        await publish_release(anchor, "invalid", root, components={})
+        await publish_release(anchor.root, "invalid", root, components={})
     assert tree.events == events
 
 
@@ -267,20 +267,20 @@ async def test_source_changed_after_the_scan_publishes_the_scanned_snapshot(
     the published release is a consistent snapshot, not a mix of two reads.
     """
     root = _tree(tmp_path / "src")
-    original = anchor.mkdir
+    original = anchor.root.mkdir
 
     async def mkdir(key: str, **kwargs: Any) -> None:
         await original(key, **kwargs)
         if key.startswith(STAGING):
             (root / "bin/busybox").write_bytes(b"changed")
 
-    monkeypatch.setattr(anchor, "mkdir", mkdir)
-    result = await publish_release(anchor, "snapshot", root, components={})
+    monkeypatch.setattr(anchor.root, "mkdir", mkdir)
+    result = await publish_release(anchor.root, "snapshot", root, components={})
     assert not result.skipped
-    manifest = json.loads(await anchor.download(f"{RELEASES}/snapshot/{RELEASE_JSON}", stage="prepare"))
+    manifest = json.loads(await anchor.root.read(f"{RELEASES}/snapshot/{RELEASE_JSON}", stage="prepare"))
     entry = manifest["files"]["bin/busybox"]
     assert entry["sha256"] == hashlib.sha256(b"\x00busybox-bytes").hexdigest()
-    assert await anchor.download(f"{RELEASES}/snapshot/bin/busybox", stage="prepare") == b"\x00busybox-bytes"
+    assert await anchor.root.read(f"{RELEASES}/snapshot/bin/busybox", stage="prepare") == b"\x00busybox-bytes"
 
 
 # ───────────────────────────── built-in share ─────────────────────────────
@@ -313,7 +313,7 @@ def _pin_fake_busybox(monkeypatch: pytest.MonkeyPatch, anchor: Anchor, tmp_path:
         reads.append(path)
         return data
 
-    monkeypatch.setattr(anchor, "read_image_file", read_image_file)
+    monkeypatch.setattr(anchor.root, "read_image_file", read_image_file)
     return reads
 
 
@@ -322,14 +322,14 @@ async def test_builtin_release_is_published_from_the_anchor_image_once(
     anchor: Anchor, tree: SharedTree, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     reads = _pin_fake_busybox(monkeypatch, anchor, tmp_path, b"\x7fELF-busybox")
-    assert await ensure_builtin_release(anchor)
+    assert await ensure_builtin_release(anchor.root)
     assert reads == [ANCHOR_BUSYBOX]
     key = f"{RELEASES}/{BUILTIN_RELEASE}/bin/busybox"
     assert key in tree.files and tree.modes[key] == "0755"
-    await check_release(anchor, BUILTIN_RELEASE, expected_sha256=share_release.BUILTIN_RELEASE_SHA256)
+    await check_release(anchor.root, BUILTIN_RELEASE, expected_sha256=share_release.BUILTIN_RELEASE_SHA256)
     # Present releases are left alone: no second read or upload.
     events = list(tree.events)
-    assert not await ensure_builtin_release(anchor)
+    assert not await ensure_builtin_release(anchor.root)
     assert reads == [ANCHOR_BUSYBOX]
     assert tree.events == events
 
@@ -343,9 +343,9 @@ async def test_builtin_release_refuses_an_unpinned_anchor_busybox(
     async def other(path: str, *, stage: str) -> bytes:
         return b"something else"
 
-    monkeypatch.setattr(anchor, "read_image_file", other)
+    monkeypatch.setattr(anchor.root, "read_image_file", other)
     with pytest.raises(ReleaseError, match="not the pinned BusyBox"):
-        await ensure_builtin_release(anchor)
+        await ensure_builtin_release(anchor.root)
     assert f"{RELEASES}/{BUILTIN_RELEASE}" not in tree.dirs
 
 
@@ -353,4 +353,4 @@ async def test_builtin_release_refuses_an_unpinned_anchor_busybox(
 async def test_read_image_file_refuses_storage_and_relative_paths(anchor: Anchor) -> None:
     for path in ("/flotilla-root/share/x", "/flotilla-inputs/runtimes/x", "relative/busybox", "/a/../b"):
         with pytest.raises(ValueError, match="not an Anchor image path"):
-            await anchor.read_image_file(path, stage="prepare")
+            await anchor.root.read_image_file(path, stage="prepare")

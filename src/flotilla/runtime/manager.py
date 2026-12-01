@@ -134,19 +134,19 @@ class Manager:
     async def start(self) -> None:
         # The client owns shutdown even when preparation fails or is cancelled.
         await self.anchor.start()
-        if not await self.anchor.exists("", stage="prepare"):
+        if not await self.anchor.root.exists("", stage="prepare"):
             raise invalid("shared storage root does not exist")
         for name in sorted(self.cfg.inputs):
-            if not await self.anchor.exists("", stage="prepare", root=name):
+            if not await self.anchor.input_root(name).exists("", stage="prepare"):
                 raise invalid(f"input storage root {name!r} does not exist")
         try:
             if self.cfg.share.builtin:
-                await ensure_builtin_release(self.anchor)
-            await check_release(self.anchor, self.cfg.share.release, expected_sha256=self.cfg.share.release_sha256)
+                await ensure_builtin_release(self.anchor.root)
+            await check_release(self.anchor.root, self.cfg.share.release, expected_sha256=self.cfg.share.release_sha256)
         except ReleaseError as exc:
             raise invalid(f"pinned share release failed its startup check: {exc}") from exc
         self.launch_directory_attempted = True
-        await self.anchor.mkdir(f"launches/{self.launch_id}", stage="prepare")
+        await self.anchor.root.mkdir(f"launches/{self.launch_id}", stage="prepare")
         self.started = True
 
     def plan(self, request: RunRequest) -> TrialPlan:

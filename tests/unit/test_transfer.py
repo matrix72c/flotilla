@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from flotilla.core import transfer
-from flotilla.core.transfer import pack_dir, unpack_dir
+from flotilla.platform import fileroot as transfer
+from flotilla.platform.fileroot import pack_dir, unpack_dir
 
 
 def archive(*members: tuple[tarfile.TarInfo, bytes | None]) -> bytes:

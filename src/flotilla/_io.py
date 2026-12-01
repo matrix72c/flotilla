@@ -7,7 +7,21 @@ import contextlib
 from collections.abc import Callable
 from typing import Any
 
-from flotilla.core.waiting import finish_past_cancel
+
+async def finish_past_cancel[T](task: asyncio.Future[T]) -> T:
+    """Wait for a shielded `task` to truly finish after its waiter was cancelled.
+
+    Cancellation signals still aimed at the caller are swallowed -- the task keeps running through
+    its finally blocks -- and its own outcome then surfaces from the result.
+    """
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+        except Exception:
+            break
+    return task.result()
 
 
 async def owned_io[T](function: Callable[..., T], *args: Any, **kwargs: Any) -> T:

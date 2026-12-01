@@ -8,11 +8,9 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 
 from flotilla._io import owned_io
-from flotilla.core import hosts, labels, network, process, transfer, volumes
+from flotilla.core import hosts, labels, network, process, volumes
 from flotilla.core.anchor import Anchor
-from flotilla.core.errors import at_stage
 from flotilla.core.reaper import Reaper
-from flotilla.core.transfer import pack_dir
 from flotilla.core.waiting import Expired, run_all, wait_running, within
 from flotilla.models.plan import TrialPlan, TrialVolume
 from flotilla.platform.base import (
@@ -26,7 +24,10 @@ from flotilla.platform.base import (
     Platform,
     SharedVolume,
     Stage,
+    at_stage,
 )
+from flotilla.platform.fileroot import pack_dir
+from flotilla.platform.sandbox_root import SandboxRoot
 
 log = logging.getLogger(__name__)
 
@@ -172,7 +173,7 @@ class Trial:
         are reaped."""
         base = volumes.trial_key(self._anchor.launch_id, self._trial_id)
         self._reaper.add_dir(self._trial_id, base)
-        await self._anchor.mkdir(base, stage="prepare")
+        await self._anchor.root.mkdir(base, stage="prepare")
         await run_all(self._prepare_volume(f"{base}/{vol.key}", vol) for vol in self._plan.volumes)
         # Privileged-runtime root cannot write anchor-owned content; open what such units mount writable.
         writable = {
@@ -182,26 +183,26 @@ class Trial:
             for m in u.mounts
             if not m.read_only
         }
-        await run_all(self._anchor.open_permissions(key, stage="prepare") for key in sorted(writable))
+        await run_all(self._anchor.root.open_permissions(key, stage="prepare") for key in sorted(writable))
 
     async def _prepare_volume(self, key: str, vol: TrialVolume) -> None:
         if vol.copy_from is not None:
             await self._seed_volume(key, vol.copy_from)
             return
-        await self._anchor.mkdir(key, stage="prepare")
+        await self._anchor.root.mkdir(key, stage="prepare")
         if vol.owner is not None:
-            await self._anchor.chown(key, *vol.owner, stage="prepare")
+            await self._anchor.root.chown(key, *vol.owner, stage="prepare")
 
     async def _seed_volume(self, key: str, source: str) -> None:
         """Populate a shared volume from the task directory: pack locally, land one archive
         through the anchor, extract with the anchor's busybox, remove the archive."""
         data = await owned_io(pack_dir, self._plan.task_dir / source)
-        await self._anchor.mkdir(key, stage="prepare")
+        await self._anchor.root.mkdir(key, stage="prepare")
         staging = f"{key}/_source.tar"
-        await self._anchor.upload(staging, data, mode=0o644, uid=0, gid=0, stage="prepare")
+        await self._anchor.root.write(staging, data, mode=0o644, uid=0, gid=0, stage="prepare")
         try:
-            result = await self._anchor.execute(
-                (process.BUSYBOX, "tar", "-xf", self._anchor.path(staging), "-C", self._anchor.path(key)),
+            result = await self._anchor.root.execute(
+                (process.BUSYBOX, "tar", "-xf", self._anchor.root.path(staging), "-C", self._anchor.root.path(key)),
                 timeout_s=self._settings.prepare_timeout_s,
                 stage="prepare",
             )
@@ -213,7 +214,7 @@ class Trial:
                     retryable=False,
                 )
         finally:
-            await self._anchor.remove(staging, stage="prepare")
+            await self._anchor.root.remove(staging, stage="prepare")
 
     async def _upload(self) -> None:
         """Copy each unit's uploads into its sandbox, as that unit's own identity, all units at once."""
@@ -223,18 +224,18 @@ class Trial:
         spec = self._plan.units[unit]
         if not spec.uploads:
             return
-        handle = self._handles[unit]
+        unit_root = SandboxRoot(self._platform, self._handles[unit], "/", clock=self._clock)
+        scratch_dir = RUNTIME_MOUNT if spec.readonly_rootfs else self._settings.scratch_dir
         # Within a unit the plan's order holds: an outer target is uploaded before a nested one.
         for upload in spec.uploads:
             source = None if upload.source is None else self._plan.task_dir / upload.source
-            await transfer.upload_to_unit(
-                self._platform,
-                handle,
+            await unit_root.put_tree(
                 source,
-                upload.target,
-                context=spec.context,
-                readonly_rootfs=spec.readonly_rootfs,
-                scratch_dir=self._settings.scratch_dir,
+                upload.target.lstrip("/"),
+                uid=spec.context.uid,
+                gid=spec.context.gid,
+                stage="upload",
+                scratch_dir=scratch_dir,
             )
 
     async def _create_all(self) -> None:
@@ -271,9 +272,9 @@ class Trial:
             # from sharing framework files with its replacement. The trial owns cleanup.
             base = volumes.trial_key(self._anchor.launch_id, self._trial_id)
             key = f"{base}/_runtime/{uuid.uuid4().hex}"
-            await self._anchor.mkdir(key, stage="create")
+            await self._anchor.root.mkdir(key, stage="create")
             ctx = self._plan.units[unit].context
-            await self._anchor.chown(key, ctx.uid, ctx.gid, stage="create")
+            await self._anchor.root.chown(key, ctx.uid, ctx.gid, stage="create")
             spec = replace(spec, volumes=(*spec.volumes, SharedVolume(key, RUNTIME_MOUNT, False)))
         handle = await self._reaper.create(self._trial_id, unit, spec)
         self._handles[unit] = handle

@@ -12,6 +12,7 @@ from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter
 from flotilla.core.volumes import LAUNCHES, launch_key
 from flotilla.platform.base import Clock, ErrorCategory, FlotillaError, Platform
+from flotilla.platform.fileroot import FileRoot
 
 log = logging.getLogger(__name__)
 
@@ -43,19 +44,28 @@ class StagingReport:
 class Gc:
     """Per-process gc state: candidates and when each was first observed. The operator explicitly calls `run_once`.
 
-    `anchor` is this process's anchor: it performs directory operations, and its launch is never a candidate.
-    With `anchor=None` (the anchor could not start) gc runs platform-only: it finds launches by instance labels,
-    deletes their instances, and reports their directories as skipped. `window_s` is `W`.
+    `anchor` is this process's anchor: its launch is never a candidate, and directory operations go to `root`,
+    the work root (by default the one the anchor mounts). With `anchor=None` (the anchor could not start) gc runs
+    platform-only: it finds launches by instance labels, deletes their instances, and reports their directories as
+    skipped. `window_s` is `W`.
     """
 
     def __init__(
-        self, platform: Platform, clock: Clock, anchor: Anchor | None, deleter: Deleter, *, window_s: float
+        self,
+        platform: Platform,
+        clock: Clock,
+        anchor: Anchor | None,
+        deleter: Deleter,
+        *,
+        window_s: float,
+        root: FileRoot | None = None,
     ) -> None:
         if window_s <= 0:
             raise ValueError("window_s must be > 0")
         self._platform = platform
         self._clock = clock
         self._anchor = anchor
+        self._root = root if root is not None or anchor is None else anchor.root
         self._deleter = deleter
         self._window_s = window_s
         self._first_seen: dict[str, float] = {}
@@ -67,8 +77,8 @@ class Gc:
         alive = await self._alive_launches()
         # A launch can have instances but no directory yet (it died before mkdir), or a directory but no instances.
         found = await self._labelled_launches()
-        if self._anchor is not None:
-            found |= set(await self._anchor.listdir(LAUNCHES, stage="run"))
+        if self._root is not None:
+            found |= set(await self._root.list(LAUNCHES, stage="run"))
         own = {self._anchor.launch_id} if self._anchor is not None else set()
         orphans = found - alive - own
 
@@ -88,10 +98,10 @@ class Gc:
         report = GcReport(
             alive=frozenset(alive),
             candidates=frozenset(orphans - due),
-            removed=frozenset(removed) if self._anchor is not None else frozenset(),
+            removed=frozenset(removed) if self._root is not None else frozenset(),
             pending=frozenset(due - removed),
-            mode="anchor" if self._anchor is not None else "platform",
-            directories_skipped=frozenset(removed) if self._anchor is None else frozenset(),
+            mode="anchor" if self._root is not None else "platform",
+            directories_skipped=frozenset(removed) if self._root is None else frozenset(),
         )
         if report.removed or report.pending:
             log.info("gc: removed %s, pending %s", sorted(report.removed), sorted(report.pending))
@@ -126,21 +136,21 @@ class Gc:
 
     async def collect_staging(self, max_age_s: float) -> StagingReport:
         """Remove staging entries older than `max_age_s` (by the timestamp in their names). Anchor mode."""
-        if self._anchor is None:
+        if self._root is None:
             raise ValueError("staging collection needs an anchor")
         now = self._clock.now().timestamp()
         removed: list[str] = []
         unrecognized: list[str] = []
         for directory in STAGING_DIRS:
-            if not await self._anchor.exists(directory, stage="run"):
+            if not await self._root.exists(directory, stage="run"):
                 continue
-            for name in sorted(await self._anchor.listdir(directory, stage="run")):
+            for name in sorted(await self._root.list(directory, stage="run")):
                 key = f"{directory}/{name}"
                 match = _STAGED.search(name)
                 if match is None:
                     unrecognized.append(key)
                 elif now - int(match.group(1)) >= max_age_s:
-                    await self._anchor.remove(key, stage="run")
+                    await self._root.remove(key, stage="run")
                     removed.append(key)
         return StagingReport(tuple(removed), tuple(unrecognized))
 
@@ -157,8 +167,8 @@ class Gc:
             if not await scope.sweep({labels.LAUNCH: launch}, until=deadline):
                 log.warning("gc: instances of launch %s not fully deleted; keeping directory", launch)
                 return False
-            if self._anchor is not None:
-                await self._anchor.remove(launch_key(launch), stage="run")
+            if self._root is not None:
+                await self._root.remove(launch_key(launch), stage="run")
         except FlotillaError as exc:
             log.warning("gc: collecting launch %s failed, retrying next round: %s", launch, exc)
             return False

@@ -10,7 +10,6 @@ from typing import Literal
 from flotilla.core import labels
 from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter, DeleteScope
-from flotilla.core.errors import at_stage
 from flotilla.core.volumes import launch_key
 from flotilla.core.waiting import Aborted, Backoff, RateLimiter, brief, retrieve, step_towards, wait_all, within
 from flotilla.platform.base import (
@@ -21,6 +20,7 @@ from flotilla.platform.base import (
     InstanceSpec,
     Platform,
     Stage,
+    at_stage,
 )
 
 log = logging.getLogger(__name__)
@@ -214,7 +214,7 @@ class Reaper:
             await asyncio.wait(leftover)
         if clean:
             try:
-                await self._anchor.remove(launch_key(self.launch_id), stage="run")
+                await self._anchor.root.remove(launch_key(self.launch_id), stage="run")
             except FlotillaError as exc:
                 log.warning("failed to remove launch directory, leaving it to gc: %s", exc)
                 clean = False
@@ -367,7 +367,7 @@ class Reaper:
         """Once instances are gone, remove the trial's volume dirs via the anchor. Refused if deactivated (gc)."""
         for key in tuple(trial.dirs):
             try:
-                await self._anchor.remove(key, stage="run")
+                await self._anchor.root.remove(key, stage="run")
                 trial.dirs.remove(key)
             except FlotillaError as exc:
                 trial.error = brief(exc)

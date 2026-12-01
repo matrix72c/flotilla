@@ -127,7 +127,7 @@ async def test_start_waits_for_command_readiness_without_replaying_work(
     anchor = await _started(platform, clock)
     assert seen == [("true",)] * 3
     with pytest.raises(FlotillaError):
-        await anchor.execute(("compiler",), stage="prepare", timeout_s=10)
+        await anchor.root.execute(("compiler",), stage="prepare", timeout_s=10)
     assert seen == [("true",)] * 3 + [("compiler",)]
     await anchor.close()
 
@@ -339,9 +339,9 @@ async def test_directory_ops_run_in_anchor_under_mount(platform: FakePlatform, c
         return ExecResult(exit_code=0, stdout=stdout, stderr=b"")
 
     platform.set_exec_handler(handler)
-    await anchor.mkdir("launches/L1", stage="prepare")
-    assert await anchor.listdir("launches", stage="run") == ["a", "b"]
-    await anchor.remove("launches/L1/t1", stage="run")
+    await anchor.root.mkdir("launches/L1", stage="prepare")
+    assert await anchor.root.list("launches", stage="run") == ["a", "b"]
+    await anchor.root.remove("launches/L1/t1", stage="run")
     assert [p.argv for p in seen] == [
         ("mkdir", "-p", "--", "/flotilla-root/launches/L1"),
         ("ls", "-1A", "--", "/flotilla-root/launches"),
@@ -355,14 +355,14 @@ async def test_directory_ops_run_in_anchor_under_mount(platform: FakePlatform, c
 async def test_rejects_bad_keys(platform: FakePlatform, clock: ManualClock, key: str) -> None:
     anchor = await _started(platform, clock)
     with pytest.raises(ValueError):
-        await anchor.mkdir(key, stage="prepare")
+        await anchor.root.mkdir(key, stage="prepare")
 
 
 @pytest.mark.asyncio
 async def test_refuses_to_remove_root(platform: FakePlatform, clock: ManualClock) -> None:
     anchor = await _started(platform, clock)
     with pytest.raises(ValueError):
-        await anchor.remove("", stage="run")
+        await anchor.root.remove("", stage="run")
 
 
 @pytest.mark.asyncio
@@ -370,7 +370,7 @@ async def test_failed_command_is_transient_at_stage(platform: FakePlatform, cloc
     anchor = await _started(platform, clock)
     platform.set_exec_handler(lambda iid, proc: ExecResult(exit_code=1, stdout=b"", stderr=b"No space left"))
     with pytest.raises(FlotillaError) as exc:
-        await anchor.mkdir("launches/L1", stage="prepare")
+        await anchor.root.mkdir("launches/L1", stage="prepare")
     assert exc.value.stage == "prepare" and exc.value.category is ErrorCategory.TRANSIENT
     assert "No space left" in str(exc.value)
 
@@ -386,7 +386,7 @@ async def test_rename_reports_conflict_when_target_exists(
     anchor = await _started(platform, clock)
     tree.dirs.update({"share", "share/staging", "share/staging/a", "share/releases", "share/releases/a"})
     with pytest.raises(FlotillaError) as exc:
-        await anchor.rename("share/staging/a", "share/releases/a", stage="prepare")
+        await anchor.root.rename("share/staging/a", "share/releases/a", stage="prepare")
     assert exc.value.category is ErrorCategory.INVALID and not exc.value.retryable
     assert "rename had no effect" in str(exc.value)
     assert "share/staging/a" in tree.dirs  # source was not moved
@@ -397,7 +397,7 @@ async def test_rename_reports_conflict_when_target_exists(
 async def test_rename_moves_when_target_absent(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -> None:
     anchor = await _started(platform, clock)
     tree.dirs.update({"share/staging/a", "share/releases"})
-    await anchor.rename("share/staging/a", "share/releases/a", stage="prepare")
+    await anchor.root.rename("share/staging/a", "share/releases/a", stage="prepare")
     assert "share/releases/a" in tree.dirs and "share/staging/a" not in tree.dirs
 
 
@@ -409,7 +409,7 @@ async def test_stat_reads_mode_owner_and_size(platform: FakePlatform, clock: Man
     tree.modes["share/releases/r1/bin/busybox"] = "0755"
     tree.owners["share/releases/r1/bin/busybox"] = "0:0"
     platform.tree_contents["share/releases/r1/bin/busybox"] = b"x" * 17
-    info = await anchor.stat("share/releases/r1/bin/busybox", stage="run")
+    info = await anchor.root.stat("share/releases/r1/bin/busybox", stage="run")
     assert info.mode == 0o755 and info.uid == 0 and info.gid == 0 and info.size == 17
 
 
@@ -445,11 +445,11 @@ async def test_stat_transport_retries_are_bounded_and_preserve_cause(
     platform.set_exec_handler(execute)
     try:
         if recover:
-            info = await clock.run(anchor.stat("result", stage="prepare"))
+            info = await clock.run(anchor.root.stat("result", stage="prepare"))
             assert (info.mode, info.uid, info.gid, info.size) == (0o6755, 1001, 1002, 17)
         else:
             with pytest.raises(FlotillaError) as failure_info:
-                await clock.run(anchor.stat("result", stage="prepare"))
+                await clock.run(anchor.root.stat("result", stage="prepare"))
             assert failure_info.value.stage == "prepare"
             assert failure_info.value.__cause__ is errors[-1]
             assert failure_info.value.category is errors[-1].category
@@ -482,7 +482,7 @@ async def test_stat_does_not_retry_other_transport_errors(
     before = platform.calls["exec"]
     try:
         with pytest.raises(FlotillaError) as failure:
-            await clock.run(anchor.stat("result", stage="prepare"))
+            await clock.run(anchor.root.stat("result", stage="prepare"))
         assert platform.calls["exec"] - before == 1
         assert failure.value.stage == "prepare" and failure.value.__cause__ is error
     finally:
@@ -509,7 +509,7 @@ async def test_stat_does_not_retry_command_results(
     before = platform.calls["exec"]
     try:
         with pytest.raises(FlotillaError) as failure:
-            await clock.run(anchor.stat("result", stage="prepare"))
+            await clock.run(anchor.root.stat("result", stage="prepare"))
         assert failure.value.stage == "prepare"
         assert platform.calls["exec"] - before == 1
     finally:
@@ -528,7 +528,7 @@ async def test_stat_does_not_admit_retry_after_thirty_seconds(
     before = platform.calls["exec"]
     try:
         with pytest.raises(FlotillaError) as failure:
-            await clock.run(anchor.stat("result", stage="prepare"))
+            await clock.run(anchor.root.stat("result", stage="prepare"))
         assert platform.calls["exec"] - before == 1
         assert failure.value.stage == "prepare" and failure.value.__cause__ is error
     finally:
@@ -555,7 +555,7 @@ async def test_stat_retry_window_does_not_cancel_an_admitted_attempt(
     platform.set_exec_handler(lambda _iid, _proc: ExecResult(0, b"644 0 0 17", b""))
     monkeypatch.setattr(platform, "exec", execute)
     try:
-        assert (await clock.run(anchor.stat("result", stage="prepare"))).size == 17
+        assert (await clock.run(anchor.root.stat("result", stage="prepare"))).size == 17
         assert calls == 2
         assert clock.monotonic() - started == 35.5
     finally:
@@ -568,7 +568,7 @@ async def test_stat_rechecks_retry_admission_after_delayed_wakeup(platform: Fake
     error = ExecOutcomeUnknown("stat response lost")
     platform.inject_fault("exec", error)
     before = platform.calls["exec"]
-    task = asyncio.create_task(anchor.stat("result", stage="prepare"))
+    task = asyncio.create_task(anchor.root.stat("result", stage="prepare"))
     try:
         await clock.advance(0)
         assert not task.done() and platform.calls["exec"] - before == 1
@@ -590,7 +590,7 @@ async def test_stat_retry_wait_stops_on_cancellation_or_deactivation(
     anchor = await _started(platform, clock)
     platform.inject_fault("exec", ExecOutcomeUnknown("stat response lost"))
     before = platform.calls["exec"]
-    task = asyncio.create_task(anchor.stat("result", stage="prepare"))
+    task = asyncio.create_task(anchor.root.stat("result", stage="prepare"))
     try:
         await clock.advance(0.25)
         assert not task.done() and platform.calls["exec"] - before == 1
@@ -618,7 +618,7 @@ async def test_stat_retry_wait_stops_on_cancellation_or_deactivation(
         "execute",
         "mkdir",
         "remove",
-        "listdir",
+        "list",
         "chmod",
         "chown",
         "rename",
@@ -637,7 +637,7 @@ async def test_non_stat_operations_never_replay_transport_failures(
         "execute": (("helper",),),
         "mkdir": ("dest",),
         "remove": ("dest",),
-        "listdir": ("source",),
+        "list": ("source",),
         "chmod": ("dest", 0o755),
         "chown": ("dest", 1, 1),
         "rename": ("source", "dest"),
@@ -646,7 +646,7 @@ async def test_non_stat_operations_never_replay_transport_failures(
     kwargs = {"timeout_s": 10} if operation == "execute" else {}
     try:
         with pytest.raises(FlotillaError):
-            await clock.run(getattr(anchor, operation)(*args, stage="prepare", **kwargs))
+            await clock.run(getattr(anchor.root, operation)(*args, stage="prepare", **kwargs))
         assert platform.calls["exec"] - before == 1
     finally:
         await anchor.close()
@@ -660,7 +660,7 @@ async def test_download_does_not_add_outer_transport_retries(platform: FakePlatf
     before = platform.calls["read_file"]
     try:
         with pytest.raises(FlotillaError) as failure:
-            await clock.run(anchor.download("result", stage="prepare"))
+            await clock.run(anchor.root.read("result", stage="prepare"))
         assert failure.value.stage == "prepare" and failure.value.__cause__ is error
         assert platform.calls["read_file"] - before == 1
     finally:
@@ -671,7 +671,7 @@ async def test_download_does_not_add_outer_transport_retries(platform: FakePlatf
 async def test_stat_reports_missing_as_error(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -> None:
     anchor = await _started(platform, clock)
     with pytest.raises(FlotillaError):
-        await anchor.stat("share/releases/nope", stage="run")
+        await anchor.root.stat("share/releases/nope", stage="run")
 
 
 @pytest.mark.asyncio
@@ -680,7 +680,7 @@ async def test_upload_writes_as_root_and_restores_owner_before_mode(
 ) -> None:
     anchor = await _started(platform, clock)
     try:
-        await anchor.mkdir("staging/bin", stage="prepare")
+        await anchor.root.mkdir("staging/bin", stage="prepare")
         original = platform.write_file
         operations: list[str] = []
 
@@ -699,7 +699,7 @@ async def test_upload_writes_as_root_and_restores_owner_before_mode(
 
         monkeypatch.setattr(platform, "write_file", write)
         platform.set_exec_handler(execute)
-        await anchor.upload("staging/bin/tool", b"tool", uid=1001, gid=1002, mode=0o6755, stage="prepare")
+        await anchor.root.write("staging/bin/tool", b"tool", uid=1001, gid=1002, mode=0o6755, stage="prepare")
         assert operations == ["write", "chown", "chmod"]
         assert tree.content("staging/bin/tool") == b"tool"
         assert tree.owners["staging/bin/tool"] == "1001:1002"
@@ -716,7 +716,7 @@ async def test_directory_ops_refused_after_deactivation(platform: FakePlatform, 
     await clock.advance(SETTINGS.lost_after_s)
     execs = platform.calls["exec"]
     with pytest.raises(FlotillaError) as exc:
-        await anchor.mkdir("launches/L1/t1", stage="prepare")
+        await anchor.root.mkdir("launches/L1/t1", stage="prepare")
     assert exc.value.category is ErrorCategory.LOST
     assert platform.calls["exec"] == execs  # nothing was sent
 
@@ -731,7 +731,7 @@ async def test_directory_op_waits_while_paused_and_runs_after_resume(
     await clock.advance(SETTINGS.grace_s - clock.monotonic())
     assert anchor.paused
     execs = platform.calls["exec"]
-    op = asyncio.create_task(anchor.mkdir("launches/L1/t1", stage="prepare"))
+    op = asyncio.create_task(anchor.root.mkdir("launches/L1/t1", stage="prepare"))
     await clock.advance(60.0)
     assert not op.done()
     assert platform.calls["exec"] == execs  # held, not sent
@@ -752,7 +752,7 @@ async def test_directory_op_waiting_in_pause_is_lost_at_the_deadline(
     await clock.advance(SETTINGS.grace_s - clock.monotonic())
     assert anchor.paused
     execs = platform.calls["exec"]
-    op = asyncio.create_task(anchor.mkdir("launches/L1/t1", stage="prepare"))
+    op = asyncio.create_task(anchor.root.mkdir("launches/L1/t1", stage="prepare"))
     await clock.advance(SETTINGS.lost_after_s - clock.monotonic() - 0.001)
     assert not op.done()
     await clock.advance(0.002)
@@ -804,7 +804,7 @@ async def test_directory_op_in_flight_is_cancelled_on_deactivation(platform: Fak
         platform.inject_fault("renew", _transient())
     anchor = await _started(platform, clock)
     platform.set_latency("exec", 1000.0)
-    op = asyncio.create_task(anchor.mkdir("launches/L1/t1", stage="prepare"))
+    op = asyncio.create_task(anchor.root.mkdir("launches/L1/t1", stage="prepare"))
     await clock.advance(SETTINGS.grace_s)
     assert not op.done()  # an admitted op keeps running through the pause
     await clock.advance(SETTINGS.lost_after_s - clock.monotonic() + 0.001)
@@ -833,7 +833,7 @@ async def test_command_requests_are_bounded_by_concurrency(
             in_flight -= 1
 
     monkeypatch.setattr(platform, "exec", counted)
-    ops = [asyncio.create_task(anchor.mkdir(f"launches/L1/t{i}", stage="prepare")) for i in range(5)]
+    ops = [asyncio.create_task(anchor.root.mkdir(f"launches/L1/t{i}", stage="prepare")) for i in range(5)]
     await clock.run(asyncio.gather(*ops))
     assert peak == 2
 
@@ -861,8 +861,8 @@ async def test_named_input_roots_are_mounted_read_only_and_only_read(
         return ExecResult(exit_code=0, stdout=b"", stderr=b"")
 
     platform.set_exec_handler(handler)
-    assert anchor.path("releases/r", root="datasets") == "/flotilla-inputs/datasets/releases/r"
-    assert await anchor.exists("", stage="prepare", root="runtimes")
+    assert anchor.input_root("datasets").path("releases/r") == "/flotilla-inputs/datasets/releases/r"
+    assert await anchor.input_root("runtimes").exists("", stage="prepare")
     assert seen == [
         ("ls", "-d", "--", "/flotilla-inputs/runtimes"),
     ]
@@ -873,9 +873,9 @@ async def test_unconfigured_input_root_is_refused(platform: FakePlatform, clock:
     anchor = await _started(platform, clock)
     assert anchor.iid is not None
     assert [v.root for v in platform.spec_of(anchor.iid).volumes] == ["work"]
-    assert anchor.path("releases/r", root="work") == "/flotilla-root/releases/r"
+    assert anchor.root.path("releases/r") == "/flotilla-root/releases/r"
     with pytest.raises(ValueError, match="datasets"):
-        anchor.path("releases/r", root="datasets")
+        anchor.input_root("datasets")
 
 
 def test_management_mounts_must_not_overlap_the_inputs_mount() -> None:
@@ -915,9 +915,9 @@ async def _lose(
     _lose_commands(platform, _iid(anchor), count)
     for _ in range(count):
         operation = (
-            anchor.exists("launches/L1/t1", stage="run")
+            anchor.root.exists("launches/L1/t1", stage="run")
             if read_only
-            else anchor.mkdir("launches/L1/t1", stage="prepare")
+            else anchor.root.mkdir("launches/L1/t1", stage="prepare")
         )
         with pytest.raises(FlotillaError):
             await clock.run(operation)
@@ -935,7 +935,7 @@ async def test_anchor_that_loses_its_requests_is_replaced(
     assert anchor.iid != old and platform.iids() == [anchor.iid]
     [state] = await platform.list(labels.anchor_labels("L1"))
     assert state.iid == anchor.iid
-    await anchor.mkdir("launches/L1/t1", stage="prepare")  # the launch goes on
+    await anchor.root.mkdir("launches/L1/t1", stage="prepare")  # the launch goes on
     await clock.advance(SETTINGS.lost_after_s)  # on a replacement that is renewed as the anchor was
     anchor.ensure_alive("prepare")
 
@@ -1017,7 +1017,7 @@ async def test_answered_failures_do_not_count_towards_a_replacement(
             FlotillaError("refused", stage="run", category=category, retryable=category is ErrorCategory.RATE_LIMITED),
         )
         with pytest.raises(FlotillaError):
-            await clock.run(anchor.mkdir("launches/L1/t1", stage="prepare"))
+            await clock.run(anchor.root.mkdir("launches/L1/t1", stage="prepare"))
     await clock.advance(1.0)
     assert platform.calls["create"] == 1
 
@@ -1033,7 +1033,7 @@ async def test_a_replacement_that_cannot_start_is_retried_without_holding_back_t
     await _lose(anchor, platform, clock, 1)
     await clock.advance(1.0)
     assert platform.calls["create"] == 2 and len(platform.instances()) == 1
-    await anchor.mkdir("launches/L1/t1", stage="prepare")  # it answers again; nothing waits for the replacement
+    await anchor.root.mkdir("launches/L1/t1", stage="prepare")  # it answers again; nothing waits for the replacement
     assert anchor.iid == old
     await clock.advance(REPLACE_RETRY_S + 60.0)
     assert platform.calls["create"] == 3 and anchor.iid != old

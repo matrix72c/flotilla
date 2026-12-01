@@ -1,4 +1,4 @@
-"""Renewable launch ownership and confined shared-storage operations."""
+"""Renewable launch ownership, and the shared-storage roots of the anchor instance."""
 
 from __future__ import annotations
 
@@ -12,14 +12,12 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from flotilla.core import labels
-from flotilla.core.errors import at_stage
 from flotilla.core.waiting import Aborted, Backoff, Expired, step_towards, wait_running, within
 from flotilla.platform.base import (
     WORK_ROOT,
     Clock,
     ErrorCategory,
     ExecOutcomeUnknown,
-    ExecResult,
     ExternalPolicy,
     FlotillaError,
     InstanceHandle,
@@ -30,10 +28,11 @@ from flotilla.platform.base import (
     Resources,
     SharedVolume,
     Stage,
-    StorageRoot,
+    at_stage,
     check_root_name,
     overlaps,
 )
+from flotilla.platform.sandbox_root import SandboxRoot
 
 log = logging.getLogger(__name__)
 
@@ -56,16 +55,6 @@ SICK_MIN_FAILURES = 100
 REPLACE_ATTEMPTS = 5
 REPLACE_RETRY_S = 60.0
 REPLACE_MIN_INTERVAL_S = 300.0
-
-
-@dataclass(frozen=True)
-class FileStat:
-    """Metadata of one entry on shared storage (`Anchor.stat`)."""
-
-    mode: int
-    uid: int
-    gid: int
-    size: int
 
 
 @dataclass(frozen=True)
@@ -134,7 +123,11 @@ class AnchorSettings:
 
 
 class Anchor:
-    """A launch's anchor. Usable only after `start` returns: it can then run commands and appears in label listings."""
+    """A launch's anchor. Usable only after `start` returns: it can then run commands and appears in label listings.
+
+    It holds the launch's lease on shared storage and hands out the storage as `root` (and `input_root`), file
+    roots bound to the live instance; their requests go through this lease.
+    """
 
     def __init__(self, platform: Platform, clock: Clock, launch_id: str, settings: AnchorSettings) -> None:
         self.launch_id = launch_id
@@ -143,6 +136,8 @@ class Anchor:
         self._clock = clock
         self._settings = settings
         self._handle: InstanceHandle | None = None
+        self._root: SandboxRoot | None = None
+        self._input_roots: dict[str, SandboxRoot] = {}
         self.creation_uncertain = False
         self._last_renewed = 0.0  # t0: send time of the last successful renewal (monotonic)
         self._resumed = asyncio.Event()  # replaced after each successful renewal; wakes `admit` waiters
@@ -181,6 +176,7 @@ class Anchor:
                     retryable=True,
                 ) from exc
             raise
+        self._root = self._sandbox_root(self._settings.mount_path)
         self._ready = True
 
     async def close(self) -> None:
@@ -255,260 +251,51 @@ class Anchor:
         if self._replacing is not None:
             self._replacing.cancel()
 
-    async def mkdir(self, key: str, *, stage: Stage) -> None:
-        await self._run(("mkdir", "-p", "--", self._path(key)), stage)
-
-    async def remove(self, key: str, *, stage: Stage) -> None:
-        if not key:
-            raise ValueError("refusing to remove the shared root itself")
-        await self._run(("rm", "-rf", "--", self._path(key)), stage)
-
-    async def chown(self, key: str, uid: int, gid: int, *, stage: Stage) -> None:
-        """Change the directory's own owner to `uid:gid` (non-recursive; volumes without initial content use the
-        manifest owner)."""
-        await self._run(("chown", f"{uid}:{gid}", "--", self._path(key)), stage)
-
-    def path(self, key: str, *, root: StorageRoot = "work") -> str:
-        """Path in the trusted management instance, not a workload-visible path."""
-        return self._path(key, root)
-
-    async def execute(self, argv: tuple[str, ...], *, timeout_s: float, stage: Stage) -> ExecResult:
-        """Run a configured management tool with an explicit, bounded lifetime."""
-        return await self._run(argv, stage, timeout_s=timeout_s, env={**_ENV, **self._settings.management_env})
-
-    async def upload(self, key: str, data: bytes, *, mode: int, uid: int, gid: int, stage: Stage) -> None:
-        """Managed upload: write as root, then restore the target owner and mode. The parent must exist.
-
-        The platform uid/gid is the actual writer identity; the local owner cannot write into root-created staging.
-        chown may clear setuid/setgid, so chmod comes last.
-        """
-        await self.admit(stage)
-        assert self._handle is not None
-        try:
-            async with self._slots:
-                await self._request(
-                    lambda: self._platform.write_file(self._current(), self._path(key), data, mode=mode, uid=0, gid=0)
-                )
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
-        if (uid, gid) != (0, 0):
-            await self.chown(key, uid, gid, stage=stage)
-            await self.chmod(key, mode, stage=stage)
-
-    async def download(self, key: str, *, stage: Stage) -> bytes:
-        """Read back `key` from shared storage."""
-        self.ensure_alive(stage)
-        try:
-            async with self._slots:
-                return await self._request(lambda: self._platform.read_file(self._current(), self._path(key)))
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
-
-    async def read_image_file(self, path: str, *, stage: Stage) -> bytes:
-        """Read a file shipped in the Anchor image itself, never a path on a storage mount."""
-        s = self._settings
-        mounts = (s.mount_path, s.inputs_mount_path)
-        normalized = posixpath.normpath(path)
-        if (
-            normalized != path
-            or not posixpath.isabs(path)
-            or any(path == mount or path.startswith(mount.rstrip("/") + "/") for mount in mounts)
-        ):
-            raise ValueError(f"not an Anchor image path: {path!r}")
-        self.ensure_alive(stage)
-        try:
-            async with self._slots:
-                return await self._request(lambda: self._platform.read_file(self._current(), path))
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
-
-    async def rename(self, src_key: str, dest_key: str, *, stage: Stage) -> None:
-        """Atomic rename (staging -> final directory). Fails without overwriting if the target exists.
-
-        `mv -n` **silently succeeds** when the target exists (exit 0, nothing moved; verified on BusyBox 1.36), so the
-        exit code is not enough: check that the source is gone afterwards. Otherwise a concurrent second publisher
-        would think the rename succeeded and write its own digest to the manifest while the final directory holds
-        someone else's content.
-        """
-        if not src_key or not dest_key:
-            raise ValueError("neither end of rename may be the shared root itself")
-        # `mv -T` treats the target as a file, not "move into directory"; `-n` does not overwrite an existing target.
-        await self._run(("mv", "-Tn", "--", self._path(src_key), self._path(dest_key)), stage)
-        if await self.exists(src_key, stage=stage):
-            raise FlotillaError(
-                f"rename had no effect: {src_key} still exists (target {dest_key} already exists)",
-                stage=stage,
-                category=ErrorCategory.INVALID,
-                retryable=False,
-            )
-
-    async def exists(self, key: str, *, stage: Stage, root: StorageRoot = "work") -> bool:
-        """Whether `key` exists.
-
-        Uses `ls -d` (an applet in the anchor image) rather than `test`: the latter is not in the image, and 127 would
-        be misread as "missing". Only "command ran but reported No such file" counts as missing; any other non-zero
-        exit raises as a fault instead of being taken as an answer.
-        """
-        result = await self._run(("ls", "-d", "--", self._path(key, root)), stage, read_only=True, check=False)
-        if result.exit_code == 0:
-            return True
-        stderr = result.stderr.decode(errors="replace")
-        if "No such file" in stderr or ("not found" in stderr and self._path(key, root) in stderr):
-            return False
-        raise FlotillaError(
-            f"anchor ls -d {self._path(key, root)} exited {result.exit_code}: {stderr.strip()[-300:]}",
-            stage=stage,
-            category=ErrorCategory.TRANSIENT,
-            retryable=True,
-        )
-
-    async def open_permissions(self, key: str, *, stage: Stage) -> None:
-        """Make `key` and its contents readable and writable by every identity (`chmod -R a+rwX`).
-
-        Root of a privileged-runtime instance (sysbox user namespace) is not the storage owner of anchor-created
-        content, so default 755/644 content is read-only to it; the platform has no inheritable default ACL.
-        """
-        await self._run(("chmod", "-R", "a+rwX", "--", self._path(key)), stage)
-
-    async def chmod(self, key: str, mode: int, *, stage: Stage) -> None:
-        """Set the permission bits of `key` (restores mode after publishing)."""
-        await self._run(("chmod", f"{mode:04o}", "--", self._path(key)), stage)
-
-    async def stat(self, key: str, *, stage: Stage) -> FileStat:
-        """Read numeric metadata without losing special permission bits.
-
-        Retries the transport when the outcome is unknown or transiently failed: `stat` is side-effect-free, so
-        an unknown response can safely be repeated for this read (Runtime_API.md documents the cap: five
-        attempts, 0.5/1/2/4 second delays, 30-second retry-admission window). Command exit failures and
-        malformed output are not retried. Cancellation or anchor deactivation interrupts the recovery wait.
-        """
-        deadline = self._clock.monotonic() + 30.0
-        delays = (0.5, 1.0, 2.0, 4.0)
-        result: ExecResult | None = None
-        for attempt in range(5):
-            try:
-                result = await self._run(
-                    ("/.flotilla/bin/busybox", "stat", "-c", "%a %u %g %s", "--", self._path(key)),
-                    stage,
-                    read_only=True,
-                    check=False,
-                )
-            except FlotillaError as exc:
-                # `_run` restages the error (a copy when the stage differs) with the original as `__cause__`; an
-                # unknown command outcome is recognizable in either form.
-                unknown = isinstance(exc, ExecOutcomeUnknown) or isinstance(exc.__cause__, ExecOutcomeUnknown)
-                recoverable = unknown or (
-                    exc.retryable and exc.category in (ErrorCategory.TRANSIENT, ErrorCategory.RATE_LIMITED)
-                )
-                if not recoverable:
-                    raise
-                # This bounds retry admission, not the duration of an in-flight remote call.
-                if attempt < len(delays) and self._clock.monotonic() + delays[attempt] < deadline:
-                    try:
-                        await within(self._clock, None, self._clock.sleep(delays[attempt]), abort=(self.deactivated,))
-                    except Aborted:
-                        raise self.lost(stage) from None
-                    if self._clock.monotonic() < deadline:
-                        continue
-                exc.add_note(
-                    f"stat transport recovery exhausted after {attempt + 1} attempts (5 attempts / 30s admission limit)"
-                )
-                raise
-            else:
-                if attempt:
-                    log.warning("Anchor stat transport recovered after %d attempts", attempt + 1)
-                break
-        assert result is not None
-        if result.timed_out:
-            raise FlotillaError("anchor stat timed out", stage=stage, category=ErrorCategory.TRANSIENT, retryable=True)
-        if result.exit_code != 0:
-            stderr = result.stderr.decode(errors="replace").strip()[-300:]
-            raise FlotillaError(
-                f"anchor stat {self._path(key)} exited {result.exit_code}: {stderr}",
-                stage=stage,
-                category=ErrorCategory.TRANSIENT,
-                retryable=True,
-            )
-        try:
-            mode, uid, gid, size = result.stdout.decode("ascii").split()
-            values = FileStat(int(mode, 8), int(uid), int(gid), int(size))
-            if not 0 <= values.mode <= 0o7777 or min(values.uid, values.gid, values.size) < 0:
-                raise ValueError("invalid numeric metadata")
-            return values
-        except (UnicodeError, ValueError) as exc:
-            raise FlotillaError(
-                "anchor returned invalid stat metadata",
-                stage=stage,
-                category=ErrorCategory.TRANSIENT,
-                retryable=True,
-            ) from exc
-
-    async def listdir(self, key: str, *, stage: Stage) -> list[str]:
-        result = await self._run(("ls", "-1A", "--", self._path(key)), stage)
-        return result.stdout.decode().splitlines()
-
-    def _path(self, key: str, root: StorageRoot = "work") -> str:
-        """Volume key -> absolute path inside the anchor. Keys are relative to the shared root without `..`;
-        the empty string is the shared root. Only reads may address the read-only input root."""
-        parts = key.split("/") if key else []
-        if any(p in ("", ".", "..") for p in parts):
-            raise ValueError(f"invalid volume key: {key!r}")
-        s = self._settings
-        if root == WORK_ROOT:
-            return posixpath.join(s.mount_path, *parts)
-        if root not in s.inputs:
-            raise ValueError(f"the anchor does not mount storage root {root!r}")
-        return posixpath.join(s.inputs_mount_path, root, *parts)
-
-    async def _run(
-        self,
-        argv: tuple[str, ...],
-        stage: Stage,
-        *,
-        timeout_s: float | None = None,
-        env: dict[str, str] | None = None,
-        read_only: bool = False,
-        check: bool = True,
-    ) -> ExecResult:
-        """Run one anchor command once. `read_only` refuses (instead of waiting) while the launch is paused;
-        `check=False` returns a non-zero exit to the caller, which interprets the exit code itself (`stat`,
-        `exists`). Transport errors are staged and raised; only `stat` retries them."""
-        if read_only:
-            self.ensure_alive(stage)
-        else:
-            await self.admit(stage)
-        assert self._handle is not None
-        proc = ProcessSpec(
-            argv=argv,
-            uid=0,
-            gid=0,
-            cwd="/",
-            env=_ENV if env is None else env,
-            timeout_s=self._settings.exec_timeout_s if timeout_s is None else timeout_s,
-        )
-        try:
-            result = await within(self._clock, None, self._exec(proc), abort=(self.deactivated,))
-        except Aborted:
-            raise self.lost(stage) from None
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
-        if check and result.exit_code != 0:
-            stderr = result.stderr.decode(errors="replace").strip()[-500:]
-            raise FlotillaError(
-                f"anchor command {' '.join(argv)} exited {result.exit_code}: {stderr}",
-                stage=stage,
-                category=ErrorCategory.TRANSIENT,
-                retryable=True,
-            )
-        return result
-
-    async def _exec(self, proc: ProcessSpec) -> ExecResult:
-        async with self._slots:
-            return await self._request(lambda: self._platform.exec(self._current(), proc))
-
     def _current(self) -> InstanceHandle:
         assert self._handle is not None
         return self._handle
+
+    @property
+    def root(self) -> SandboxRoot:
+        """The work root as mounted in the current anchor instance. Usable only after `start` returns."""
+        if self._root is None:
+            raise RuntimeError("anchor has not finished starting")
+        return self._root
+
+    def input_root(self, name: str) -> SandboxRoot:
+        """Read-only input root `name` as mounted in the current anchor instance."""
+        if name not in self._settings.inputs:
+            raise ValueError(f"the anchor does not mount storage root {name!r}")
+        root = self._input_roots.get(name)
+        if root is None:
+            root = self._input_roots[name] = self._sandbox_root(posixpath.join(self._settings.inputs_mount_path, name))
+        return root
+
+    def _sandbox_root(self, prefix: str) -> SandboxRoot:
+        s = self._settings
+        others = tuple(m for m in (s.mount_path, s.inputs_mount_path) if m != prefix)
+        return SandboxRoot(
+            self._platform,
+            self._current(),
+            prefix,
+            clock=self._clock,
+            lease=self,
+            timeout_s=s.exec_timeout_s,
+            tool_env=s.management_env,
+            other_mounts=others,
+            label="anchor",
+        )
+
+    async def until_lost[T](self, aw: Awaitable[T], stage: Stage) -> T:
+        try:
+            return await within(self._clock, None, aw, abort=(self.deactivated,))
+        except Aborted:
+            raise self.lost(stage) from None
+
+    async def send[T](self, request: Callable[[], Awaitable[T]]) -> T:
+        """One request to the anchor, bounded by `concurrency`; a lost one counts towards replacing the anchor."""
+        async with self._slots:
+            return await self._request(request)
 
     async def _request[T](self, send: Callable[[], Awaitable[T]]) -> T:
         """One request to the anchor's command service; a lost one counts towards replacing the anchor."""
@@ -575,6 +362,9 @@ class Anchor:
         for renewer in renewers:
             renewer.cancel()
         self._handle, self._last_renewed = replacement._handle, replacement._last_renewed
+        for root in (self._root, *self._input_roots.values()):
+            if root is not None:
+                root.handle = self._current()
         self._pause_reported = False
         self._requests.clear()
         self._replaced_at = self._clock.monotonic()
