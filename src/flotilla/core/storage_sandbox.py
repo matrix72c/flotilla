@@ -1,26 +1,62 @@
-"""A trial's temporary storage sandbox: an ordinary instance, mounted on the trial's directory, that arranges a
-volume's ownership when no unit can."""
+"""Temporary storage sandboxes: ordinary instances of the storage sandbox image that mount a directory of shared
+storage, for the moments a process has to act on it directly."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import logging
+import posixpath
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 
-from flotilla.core import labels, volumes
-from flotilla.core.anchor import AnchorSettings
+from flotilla.core import volumes
+from flotilla.core.labels import LAUNCH, ROLE, ROLE_STORAGE, TRIAL
 from flotilla.core.reaper import Reaper
-from flotilla.core.waiting import wait_running
-from flotilla.platform.base import Clock, ExternalPolicy, InstanceSpec, Platform, SharedVolume
+from flotilla.core.waiting import Expired, wait_running, within
+from flotilla.platform.base import (
+    Clock,
+    ErrorCategory,
+    ExternalPolicy,
+    FlotillaError,
+    InstanceSpec,
+    Platform,
+    Resources,
+    SharedVolume,
+)
 from flotilla.platform.sandbox_root import SandboxRoot
 
+log = logging.getLogger(__name__)
 
-def spec(launch_id: str, trial_id: str, settings: AnchorSettings) -> InstanceSpec:
-    """An ordinary instance of the management image: no network, no unit or task label, the trial's directory
-    mounted writable where the anchor mounts the work root."""
+
+@dataclass(frozen=True)
+class StorageSandboxSettings:
+    """Image and limits of the temporary storage sandboxes (`[storage_sandbox]`)."""
+
+    image: str  # small flotilla-provided image (repo@sha256:...) with mkdir, rm, ls, chown, chmod and tar
+    # A sandbox mounts shared storage only; its resident command comes from the image. Tools the backend's per-exec
+    # wrapper needs (OpenSandbox: `env -i`) must also be in the image at the unit path (`/.flotilla/bin/busybox`):
+    # the wrapper path is deployment-wide config shared by all instances.
+    entrypoint: tuple[str, ...] = ("/bin/sleep", "2147483647")
+    mount_path: str = "/flotilla-root"  # mount point of the mounted directory inside the sandbox
+    resources: Resources = field(default_factory=lambda: Resources(cpu="0.5", memory="512Mi"))
+    ttl_s: int = 600  # platform TTL; a sandbox is deleted as soon as its caller is done with it
+    start_timeout_s: float = 600.0  # create, then wait until running
+    exec_timeout_s: float = 300.0  # per command
+
+    def __post_init__(self) -> None:
+        if self.ttl_s <= 0:
+            raise ValueError("ttl_s must be positive")
+        if not posixpath.isabs(self.mount_path):
+            raise ValueError(f"mount_path must be absolute: {self.mount_path!r}")
+
+
+def spec(launch_id: str, trial_id: str, settings: StorageSandboxSettings) -> InstanceSpec:
+    """An ordinary instance of the storage sandbox image: no network, no unit or task label, the trial's directory
+    mounted writable at the image's storage mount point."""
     return InstanceSpec(
         image=settings.image,
         entrypoint=settings.entrypoint,
-        labels={labels.LAUNCH: launch_id, labels.TRIAL: trial_id, labels.ROLE: labels.ROLE_STORAGE},
+        labels={LAUNCH: launch_id, TRIAL: trial_id, ROLE: ROLE_STORAGE},
         timeout_seconds=settings.ttl_s,
         resources=settings.resources,
         volumes=(
@@ -32,7 +68,7 @@ def spec(launch_id: str, trial_id: str, settings: AnchorSettings) -> InstanceSpe
 
 @asynccontextmanager
 async def storage_sandbox(
-    platform: Platform, clock: Clock, reaper: Reaper, settings: AnchorSettings, trial_id: str
+    platform: Platform, clock: Clock, reaper: Reaper, settings: StorageSandboxSettings, trial_id: str
 ) -> AsyncIterator[SandboxRoot]:
     """Yield the root of a storage sandbox of the trial, running; it is deleted on leaving, at the latest on
     release. A sandbox that cannot be created or started is an error for this trial only."""
@@ -42,3 +78,53 @@ async def storage_sandbox(
         yield SandboxRoot(platform, handle, settings.mount_path, clock=clock, label="storage sandbox")
     finally:
         reaper.discard(trial_id, handle.iid)
+
+
+@asynccontextmanager
+async def work_root(
+    platform: Platform,
+    clock: Clock,
+    settings: StorageSandboxSettings,
+    *,
+    labels: Mapping[str, str] | None = None,
+) -> AsyncIterator[SandboxRoot]:
+    """Yield the work root as a running storage sandbox mounts it, for a process outside a run (`flotilla gc`,
+    `flotilla probe`).
+
+    The sandbox belongs to no launch: it carries the storage role label and no launch label, so no listing of a
+    launch's units includes it. It is deleted on leaving; one that cannot be deleted expires by TTL.
+    """
+    handle = await platform.create(
+        InstanceSpec(
+            image=settings.image,
+            entrypoint=settings.entrypoint,
+            labels={ROLE: ROLE_STORAGE, **(labels or {})},
+            timeout_seconds=settings.ttl_s,
+            resources=settings.resources,
+            volumes=(SharedVolume(key="", mount_path=settings.mount_path, read_only=False),),
+            external=ExternalPolicy(mode="none"),
+        )
+    )
+    try:
+        try:
+            await within(clock, settings.start_timeout_s, wait_running(platform, clock, handle.iid, stage="prepare"))
+        except Expired as exc:
+            raise FlotillaError(
+                f"storage sandbox {handle.iid} not ready within {settings.start_timeout_s}s",
+                stage="prepare",
+                category=ErrorCategory.CAPACITY,
+                retryable=True,
+            ) from exc
+        yield SandboxRoot(
+            platform,
+            handle,
+            settings.mount_path,
+            clock=clock,
+            label="storage sandbox",
+            timeout_s=settings.exec_timeout_s,
+        )
+    finally:
+        try:
+            await platform.delete(handle.iid)
+        except FlotillaError as exc:
+            log.warning("Deleting storage sandbox %s failed, leaving it to the platform TTL: %s", handle.iid, exc)

@@ -13,14 +13,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from flotilla.capabilities import ExternalTarget
-from flotilla.core.anchor import EXPIRY_MARGIN_S, AnchorSettings
 from flotilla.models.platform import cpu, memory
-from flotilla.platform.base import RESERVED_MOUNTS, ExternalPolicy, InstanceProfile, Resources, SharedVolume, overlaps
+from flotilla.platform.base import RESERVED_MOUNTS, ExternalPolicy, Resources, overlaps
 from flotilla.platform.network import cluster_dns_address
 from flotilla.platform.opensandbox.storage import StorageSettings, check_claim_name, check_host_path, check_root_subpath
 
-#: Anchor renewal retry interval (`AnchorSettings.retry_interval_s`); the renew interval cannot be shorter.
-ANCHOR_RETRY_S = AnchorSettings(image="x").retry_interval_s
 PositiveFloat = Annotated[float, Field(gt=0)]
 PositiveInt = Annotated[int, Field(gt=0)]
 
@@ -142,7 +139,6 @@ class Limits(_Model):
     exec_rate: PositiveFloat = 500.0
     exec_timeout: PositiveFloat = 21600.0
     exec_concurrency: PositiveInt = 64
-    anchor_concurrency: PositiveInt = 16
     admission_timeout: PositiveFloat = 3600.0  # default wait for a trial_concurrency/instance_budget slot
 
 
@@ -170,7 +166,6 @@ class Timeouts(_Model):
     prepare: PositiveFloat = 600.0
     start_max: PositiveFloat = 1800.0
     close: PositiveFloat = 60.0
-    client_start: PositiveFloat = 300.0  # starting the client's anchor, once per client
 
     @model_validator(mode="after")
     def _create_request(self) -> Timeouts:
@@ -211,30 +206,10 @@ class Transfer(_Model):
 
 
 class Reaper(_Model):
-    anchor_image: str = ""  # anchor image (repo@sha256:..., ships /.flotilla/bin/busybox); required by provider
-    anchor_ttl: PositiveInt = 600
-    renew_interval: PositiveFloat = 30.0
-    grace: PositiveFloat = 90.0  # G
-    gc_window: PositiveFloat = 180.0  # W
+    gc_window: PositiveFloat = 180.0  # W: two observations this far apart, both without units, collect a launch
     renew_before_s: PositiveFloat = 600
     renew_margin_s: PositiveFloat = 120
     trial_ttl: PositiveInt = 1800  # platform TTL per instance; long trials renew
-
-    @model_validator(mode="after")
-    def _timing(self) -> Reaper:
-        # Renew interval well below G (two renewals). G + list_visibility_s < W needs [platform]: see below.
-        ok = (
-            self.renew_interval >= ANCHOR_RETRY_S
-            and self.renew_interval * 2 <= self.grace < self.anchor_ttl - EXPIRY_MARGIN_S
-        )
-        if not ok:
-            raise ValueError(
-                f"requires renew_interval >= {ANCHOR_RETRY_S} and "
-                f"renew_interval * 2 <= grace < anchor_ttl - {EXPIRY_MARGIN_S:g}"
-            )
-        if self.gc_window <= self.grace:
-            raise ValueError("gc_window (W) must be greater than grace (G)")
-        return self
 
 
 class Resource(_Model):
@@ -278,15 +253,12 @@ class ResourceDefaults(_Model):
         return {name: Resources(**self.effective(task, name, dict(values))) for name, values in declared.items()}
 
 
-class Prepare(_Model):
-    """Management profile, resources, network and mounts of the anchor a running client keeps."""
+class StorageSandbox(_Model):
+    """The image and TTL of the temporary storage sandboxes (`[storage_sandbox]`): ordinary instances that mount a
+    directory of shared storage for the moments a process has to act on it directly."""
 
-    management_profile: InstanceProfile = "default"
-    management_resources: Resource | None = None  # None preserves the lightweight anchor default.
-    management_network: Network = Field(default_factory=Network)
-    management_mounts: tuple[SharedVolume, ...] = ()
-    # Nonsecret connection settings only; credentials belong in explicit RO mounts.
-    management_env: dict[str, str] = Field(default_factory=dict)
+    image: str = ""  # storage sandbox image (repo@sha256:..., ships /.flotilla/bin/busybox); required by provider
+    ttl_s: PositiveInt = 600  # platform TTL; a sandbox is deleted as soon as its caller is done with it
 
 
 class ProbeTarget(_Model):

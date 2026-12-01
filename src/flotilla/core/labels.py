@@ -12,16 +12,10 @@ TASK = "flotilla/task"
 ROLE = "flotilla/role"
 
 ROLE_UNIT = "unit"
-ROLE_ANCHOR = "anchor"
-ROLE_STORAGE = "storage"  # a trial's temporary storage sandbox: not a unit, no task label
+ROLE_STORAGE = "storage"  # a temporary storage sandbox: not a unit, no task label
 
 _VALID = re.compile(r"(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]*[A-Za-z0-9])?)?")
 _INVALID_CHARS = re.compile(r"[^-A-Za-z0-9_.]+")
-
-
-def anchor_labels(launch_id: str) -> dict[str, str]:
-    """Labels of a launch's anchor; also the query used to list it."""
-    return {LAUNCH: launch_id, ROLE: ROLE_ANCHOR}
 
 
 def is_valid_value(value: str, limit: int) -> bool:

@@ -69,7 +69,6 @@ def _platform(
     create_fields: dict[str, object] | None = None,
     extensions: dict[str, object] | None = None,
     privileged_extensions: dict[str, object] | None = None,
-    management_extensions: dict[str, object] | None = None,
     group_extension: str | None = None,
     settings: NetworkSettings = SETTINGS,
     filesystem: FilesystemSettings = UPSTREAM_FILESYSTEM,
@@ -84,7 +83,6 @@ def _platform(
         caps=caps,
         extensions={"project": "p1"} if extensions is None else extensions,
         privileged_extensions=privileged_extensions,
-        management_extensions=management_extensions,
         create_fields=create_fields,
         group_extension=group_extension,
         volume_ownership=volume_ownership,
@@ -220,89 +218,15 @@ async def test_create_declares_volume_ownership_by_instance_class(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("classes", [("ordinary",), ("privileged",), ("ordinary", "privileged")])
-async def test_management_profile_never_declares_volume_ownership(
+async def test_a_mount_without_an_owner_declares_nothing_even_where_ownership_is_declared(
     clock: ManualClock, caps: Capabilities, classes: _Classes
 ) -> None:
-    for unit in ("task", "probe", "gc"):
-        spec = dataclasses.replace(_spec(unit), profile="management")
-        entry, handle = await _create_handle(
-            clock, caps, spec, volume_ownership=classes, management_extensions={"runtimeClassName": "kata"}
-        )
-        assert entry == _OWNED_MOUNT | _PLAIN, unit
-        assert handle == InstanceHandle(iid="x"), unit
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("unit", ["task", "probe", "gc"])
-@pytest.mark.parametrize("privileged", [False, True])
-async def test_management_extensions_do_not_change_other_requests(
-    clock: ManualClock, caps: Capabilities, unit: str, privileged: bool
-) -> None:
-    spec = dataclasses.replace(_spec(unit), privileged=privileged)
-    kwargs = {"privileged_extensions": {"runtimeClassName": "task-privileged", "task-only": "true"}}
-    baseline = await _create_body(clock, caps, spec, **kwargs)
-    configured = await _create_body(
-        clock, caps, spec, management_extensions={"runtimeClassName": "kata", "management-only": "true"}, **kwargs
+    # The storage sandbox mounts the work root itself: nothing may name an owner or a mode for it.
+    spec = dataclasses.replace(
+        _spec("gc"), volumes=(SharedVolume(key="", mount_path="/flotilla-root", read_only=False),)
     )
-    for body in (baseline, configured):
-        body.pop("env")  # Per-request random access token.
-        body["metadata"].pop("flotilla/create-id")
-    assert configured == baseline
-    assert configured["extensions"] == (
-        {"project": "p1", "runtimeClassName": "task-privileged", "task-only": "true"}
-        if privileged
-        else {"project": "p1"}
-    )
-
-
-@pytest.mark.asyncio
-async def test_management_profile_uses_only_its_configured_overrides(clock: ManualClock, caps: Capabilities) -> None:
-    spec = dataclasses.replace(_spec("anchor"), profile="management")
-    body = await _create_body(
-        clock,
-        dataclasses.replace(caps, privileged_runtime=False),
-        spec,
-        extensions={"project": "p1", "runtimeClassName": "ordinary"},
-        privileged_extensions={"runtimeClassName": "task-privileged", "task-only": "true"},
-        management_extensions={"runtimeClassName": "kata"},
-    )
-    assert not spec.privileged
-    assert body["extensions"] == {"project": "p1", "runtimeClassName": "kata"}
-    assert "profile" not in body and "privileged" not in body
-
-
-@pytest.mark.asyncio
-async def test_management_profile_without_extensions_fails_before_http(clock: ManualClock, caps: Capabilities) -> None:
-    def unexpected(request: httpx.Request) -> httpx.Response:
-        pytest.fail("management profile without configuration must not send a create request")
-
-    platform = _platform(unexpected, clock, caps=caps)
-    try:
-        with pytest.raises(FlotillaError, match="management_extensions") as failure:
-            await platform.create(dataclasses.replace(_spec("anchor"), profile="management"))
-        assert failure.value.category is ErrorCategory.INVALID and not failure.value.retryable
-        assert not platform._pending
-    finally:
-        await platform.aclose()
-
-
-def test_instance_profile_is_closed_and_not_task_privileged() -> None:
-    with pytest.raises(ValueError, match="profile"):
-        dataclasses.replace(_spec("task"), profile="kata")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="privileged"):
-        dataclasses.replace(_spec("anchor"), profile="management", privileged=True)
-
-
-@pytest.mark.parametrize("key", ["sandboxGroup", SHM_SIZE_EXTENSION])
-def test_management_extensions_cannot_override_managed_keys(clock: ManualClock, caps: Capabilities, key: str) -> None:
-    with pytest.raises(ValueError, match=key):
-        _platform(
-            lambda r: httpx.Response(200),
-            clock,
-            caps=caps,
-            group_extension="sandboxGroup",
-            management_extensions={key: "not-allowed"},
-        )
+    entry, _ = await _create_handle(clock, caps, spec, volume_ownership=classes)
+    assert entry == {"name": "v0", "host": {"path": "/mnt/shared"}, "mountPath": "/flotilla-root", "readOnly": False}
 
 
 @pytest.mark.asyncio
@@ -1365,7 +1289,7 @@ async def test_devices_are_per_instance_extensions_on_the_privileged_runtime(
     assert plain["extensions"] == {"project": "p1", "runtimeClassName": "sysbox-runc"}
 
 
-@pytest.mark.parametrize("field", ["extensions", "privileged_extensions", "management_extensions"])
+@pytest.mark.parametrize("field", ["extensions", "privileged_extensions"])
 @pytest.mark.parametrize("key", ["kvm", "tun"])
 def test_static_extensions_cannot_set_device_keys(clock: ManualClock, caps: Capabilities, field: str, key: str) -> None:
     kwargs: dict[str, Any] = {field: {key: "true"}}

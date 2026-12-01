@@ -9,9 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from flotilla.core import hosts, labels, network, process, volumes
-from flotilla.core.anchor import Anchor
 from flotilla.core.reaper import Reaper
-from flotilla.core.storage_sandbox import storage_sandbox
+from flotilla.core.storage_sandbox import StorageSandboxSettings, storage_sandbox
 from flotilla.core.waiting import Expired, run_all, wait_running, within
 from flotilla.models.plan import TrialPlan, TrialVolume
 from flotilla.platform.base import (
@@ -41,6 +40,7 @@ class TrialSettings:
     """`[timeouts]` and the deployment parameters used by a trial."""
 
     external: ExternalPolicy  # caller egress policy `[network] external`
+    storage: StorageSandboxSettings  # the trial's temporary storage sandbox `[storage_sandbox]`
     ttl_s: int = 6 * 3600  # platform TTL per instance; capped at the deployment max_ttl_seconds
     create_timeout_s: float = 600.0
     pending_timeout_s: float | None = None  # per instance: replace one still pending after this long
@@ -89,7 +89,7 @@ class Trial:
         self,
         platform: Platform,
         clock: Clock,
-        anchor: Anchor,
+        launch_id: str,
         reaper: Reaper,
         plan: TrialPlan,
         trial_id: str,
@@ -102,7 +102,7 @@ class Trial:
         self._ttl = min(settings.ttl_s, max_ttl) if max_ttl is not None else settings.ttl_s
         self._platform = platform
         self._clock = clock
-        self._anchor = anchor
+        self._launch_id = launch_id
         self._reaper = reaper
         self._plan = plan
         self._trial_id = trial_id
@@ -240,7 +240,7 @@ class Trial:
                 await self._populate(root, key, work)
                 return
         async with storage_sandbox(
-            self._platform, self._clock, self._reaper, self._anchor.settings, self._trial_id
+            self._platform, self._clock, self._reaper, self._settings.storage, self._trial_id
         ) as root:
             if work.owner is not None:
                 await root.chown(work.volume.key, *work.owner, stage="prepare")
@@ -301,8 +301,8 @@ class Trial:
                 return
             except FlotillaError as exc:
                 wait_s = next(delays, None)
-                # No recreation once the launch is deactivated (lost), nor for failures a new instance cannot fix.
-                if wait_s is None or not exc.retryable or exc.category is ErrorCategory.LOST:
+                # No recreation for failures a new instance cannot fix.
+                if wait_s is None or not exc.retryable:
                     raise
                 log.warning(
                     "trial %s unit %s create failed, deleting and recreating in %.0fs: %s",
@@ -335,7 +335,7 @@ class Trial:
             labels=self._labels(unit),
             timeout_seconds=self._ttl,
             resources=u.resources,
-            volumes=volumes.unit_volumes(self._plan, unit, launch_id=self._anchor.launch_id, trial_id=self._trial_id),
+            volumes=volumes.unit_volumes(self._plan, unit, launch_id=self._launch_id, trial_id=self._trial_id),
             external=network.external_policy(self._plan, unit, self._settings.external),
             privileged=u.privileged_runtime,
             devices=u.devices,
@@ -349,7 +349,7 @@ class Trial:
         """Instance labels; values used for listing are validated verbatim, the task label is sanitized."""
         limit = self._platform.caps.max_label_value_len
         return {
-            labels.LAUNCH: labels.require_value(labels.LAUNCH, self._anchor.launch_id, limit),
+            labels.LAUNCH: labels.require_value(labels.LAUNCH, self._launch_id, limit),
             labels.TRIAL: labels.require_value(labels.TRIAL, self._trial_id, limit),
             labels.UNIT: labels.require_value(labels.UNIT, unit, limit),
             labels.TASK: labels.sanitize_value(self._plan.task, limit),

@@ -100,7 +100,7 @@ class TaskHarness:
 
         async def execute(handle: InstanceHandle, proc: ProcessSpec, **kwargs: Any) -> ExecResult:
             spec = platform.spec_of(handle.iid)
-            if spec.labels.get(labels.ROLE) == labels.ROLE_ANCHOR:
+            if spec.labels.get(labels.ROLE) == labels.ROLE_STORAGE:
                 return await original_exec(handle, proc, **kwargs)
             return self._unit_exec(handle.iid, proc)
 

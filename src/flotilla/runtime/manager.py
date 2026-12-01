@@ -12,9 +12,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from flotilla.config import PlatformConfig
-from flotilla.core import labels
 from flotilla.core.admission import admission_errors
-from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper
 from flotilla.core.runtime import Monitor
@@ -91,22 +89,20 @@ class Manager:
             clock=self.clock, caps=cfg.platform_capabilities(), command_gate=command_rate.acquire
         )
         self.launch_id = f"run-{uuid.uuid4().hex[:16]}"
-        self.anchor = Anchor(self.platform, self.clock, self.launch_id, cfg.anchor_settings(runtime=True))
         self.deleter = Deleter(self.platform, self.clock, concurrency=cfg.limits.reap_concurrency)
-        self.reaper = Reaper(self.platform, self.clock, self.anchor, self.deleter, cfg.reaper_settings())
+        self.reaper = Reaper(self.platform, self.clock, self.launch_id, self.deleter, cfg.reaper_settings())
         self.runs: dict[str, Run] = {}
         self.active = 0
         self.reaping: dict[str, asyncio.Task[None]] = {}
         self.retries: dict[str, asyncio.Task[None]] = {}
         self.failed_runs: dict[str, Run] = {}
         self.cleaned = 0
-        self.reserved = 1  # anchor; each task reserves two instances per service for the startup retry
+        self.reserved = 0  # each task reserves two instances per service for the startup retry
         self.changed = asyncio.Condition()
         self.exec_slots = asyncio.Semaphore(cfg.limits.exec_concurrency)
         self.cancellations: set[asyncio.Task[None]] = set()
         self.closing = False
         self.started = False
-        self.launch_directory_attempted = False
         self.close_report: CleanupReport | None = None
         self.closing_task: asyncio.Task[CleanupReport] | None = None
 
@@ -131,15 +127,8 @@ class Manager:
         )
 
     async def start(self) -> None:
-        # The client owns shutdown even when preparation fails or is cancelled.
-        await self.anchor.start()
-        if not await self.anchor.root.exists("", stage="prepare"):
-            raise invalid("shared storage root does not exist")
-        for name in sorted(self.cfg.inputs):
-            if not await self.anchor.input_root(name).exists("", stage="prepare"):
-                raise invalid(f"input storage root {name!r} does not exist")
-        self.launch_directory_attempted = True
-        await self.anchor.root.mkdir(f"launches/{self.launch_id}", stage="prepare")
+        """Mark the manager started. It creates nothing: a client keeps no sandbox of its own, and the launch
+        directory appears on shared storage when the platform mounts the launch's first trial volume."""
         self.started = True
 
     def plan(self, request: RunRequest) -> TrialPlan:
@@ -164,8 +153,8 @@ class Manager:
         self.emit("queued", eid, request=request)
         plan = self.plan(request)
         reservation = len(plan.units) * ENVIRONMENT_RESERVATION_COPIES
-        if reservation + 1 > self.cfg.limits.instance_budget:
-            raise invalid("task exceeds instance_budget (includes startup retry reservations and anchor)")
+        if reservation > self.cfg.limits.instance_budget:
+            raise invalid("task exceeds instance_budget (includes startup retry reservations)")
         limits = self.cfg.limits
         try:
             try:
@@ -182,7 +171,6 @@ class Manager:
                         )
                         if self.closing:
                             raise RuntimeError("Flotilla is closing")
-                        self.anchor.ensure_alive("create")
                         # The startup budget starts at admission: queueing never consumes it.
                         run = Run(request, plan, time.monotonic() + startup_s, reservation)
                         run.opening = asyncio.current_task()
@@ -205,7 +193,7 @@ class Manager:
                 settings = replace(settings, ttl_s=max(settings.ttl_s, startup_ttl))
                 if request.disable_internet:
                     settings = replace(settings, external=ExternalPolicy(mode="none"))
-                trial = Trial(self.platform, self.clock, self.anchor, self.reaper, plan, eid, settings)
+                trial = Trial(self.platform, self.clock, self.launch_id, self.reaper, plan, eid, settings)
                 try:
                     run.ready = await trial.start()
                 finally:
@@ -216,7 +204,6 @@ class Manager:
                 run.monitor = Monitor(
                     self.platform,
                     self.clock,
-                    self.anchor,
                     plan,
                     run.ready.handles,
                     run.ready.pids,
@@ -257,7 +244,6 @@ class Manager:
         if time.monotonic() >= run.deadline:
             # The expiry timer is about to release the environment.
             raise released()
-        self.anchor.ensure_alive("run")
         if run.monitor and run.monitor.lost:
             raise run.monitor.lost
         return run
@@ -565,44 +551,23 @@ class Manager:
             self.changed.notify_all()
         for eid in tuple(self.runs):
             await self.release(eid)
-        anchor_id = self.anchor.iid
-        launch_dirs: tuple[str, ...] = ()
-        anchor_left: tuple[str, ...] = ()
         uncertain = False
-        anchor_cleanup = self.deleter.scope()
         try:
             async with asyncio.timeout(timeout):
                 await self.drain(timeout)
                 # A release may have left instances whose deletion was not confirmed.
-                # Retry retained ownership once before retiring the anchor, within
+                # Retry retained ownership once before closing the reaper, within
                 # the same close deadline. Persistent failures remain in the report.
                 for eid in tuple(self.failed_runs):
                     if eid not in self.reaping:
                         self._start_retry(eid)
                 await self.drain(timeout)
-                if self.launch_directory_attempted:
-                    clean = await self.reaper.close()
-                else:
-                    await self.anchor.close()
-                    clean = True
-                # Reaper's close deletes the anchor; confirm independently before claiming clean.
-                if anchor_id and not await self.deleter.delete(anchor_id):
-                    anchor_left = (anchor_id,)
-                if self.anchor.creation_uncertain:
-                    # Cancelled create may have taken effect without returning an ID.
-                    uncertain = not await anchor_cleanup.sweep(
-                        labels.anchor_labels(self.launch_id),
-                        until=self.clock.monotonic() + self.platform.caps.list_visibility_s,
-                    )
-                    anchor_left = tuple(sorted(set(anchor_left) | anchor_cleanup.pending()))
-                if not clean:
-                    launch_dirs = (f"launches/{self.launch_id}",)
+                # The launch directory stays on shared storage; `flotilla gc` collects it once no unit is left.
+                if not await self.reaper.close():
+                    uncertain = True
         except TimeoutError:
-            launch_dirs = (f"launches/{self.launch_id}",) if self.launch_directory_attempted else ()
-            anchor_left = tuple(sorted(({anchor_id} if anchor_id else set()) | anchor_cleanup.pending()))
             uncertain = True
         finally:
-            anchor_cleanup.cancel()
             for task in tuple(self.reaping.values()):
                 task.cancel()
             if self.reaping:
@@ -612,9 +577,7 @@ class Manager:
             if self.cancellations:
                 await asyncio.gather(*tuple(self.cancellations), return_exceptions=True)
             await self._close_platform()
-        self.close_report = replace(
-            self.report(), launch_directories=launch_dirs, anchor_instances=anchor_left, uncertain=uncertain
-        )
+        self.close_report = replace(self.report(), uncertain=uncertain)
         return self.close_report
 
     async def _close_platform(self) -> None:

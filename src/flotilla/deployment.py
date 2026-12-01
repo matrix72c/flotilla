@@ -11,9 +11,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
-import uuid
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -22,7 +20,6 @@ from typing import TYPE_CHECKING, Any
 
 from flotilla._io import owned_io
 from flotilla.config import PlatformConfig, platform_key
-from flotilla.core.anchor import Anchor
 from flotilla.models.plan import TrialPlan
 from flotilla.models.platform import memory
 from flotilla.platform.base import SharedVolume
@@ -174,26 +171,6 @@ class Deployment:
         options = options or OpenOptions()
         parameters = {**self._config.runtime_params, **options.parameters}
         return self.plan_environment(load_task(task_dir, compose_environment=parameters), task_dir, options)
-
-    @asynccontextmanager
-    async def management_anchor(self) -> AsyncIterator[Anchor]:
-        """A temporary Anchor for shared-storage work outside a run.
-
-        It is the only way to reach shared storage, because nothing else may write there, and it is
-        deliberately not a client: a bounded management anchor claims none of the capabilities a task
-        needs. It creates no `launches/<id>` directory, so it never becomes a gc candidate.
-        """
-        from flotilla.platform.clock import SystemClock
-
-        clock = SystemClock()
-        platform = self._config.build_platform(clock=clock, caps=self._config.management_capabilities())
-        anchor = Anchor(platform, clock, f"mgmt-{uuid.uuid4().hex[:12]}", self._config.anchor_settings())
-        try:
-            await anchor.start()
-            yield anchor
-        finally:
-            await anchor.close()
-            await platform.aclose()
 
     def run_timeout(self) -> float:
         """Upper bound for one run inside an opened environment."""

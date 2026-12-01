@@ -2,20 +2,32 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
+
 import pytest
 
 from flotilla import Flotilla
 from flotilla.config import PlatformConfig
-from flotilla.core.anchor import Anchor, AnchorSettings
 from flotilla.core.deletion import Deleter
+from flotilla.core.storage_sandbox import StorageSandboxSettings, work_root
 from flotilla.core.waiting import wait_running
 from flotilla.platform.base import ErrorCategory, FlotillaError
+from flotilla.platform.sandbox_root import SandboxRoot
+from flotilla.testing.environments import FixtureRequest, open_fixture
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 from flotilla.testing.runtime import deployment as deployment
+from flotilla.testing.runtime import task
+
+STORAGE = StorageSandboxSettings(image="storage@sha256:abc")
 
 
 def denied() -> FlotillaError:
     return FlotillaError("HTTP 401", stage="create", category=ErrorCategory.INVALID, retryable=False)
+
+
+async def _enter(cm: AbstractAsyncContextManager[SandboxRoot]) -> None:
+    async with cm:
+        pass
 
 
 @pytest.mark.asyncio
@@ -39,55 +51,38 @@ async def test_rejected_readiness_does_not_wait_for_startup_timeout(platform: Fa
 
 
 @pytest.mark.asyncio
-async def test_rejected_anchor_listing_releases_created_anchor(platform: FakePlatform, clock: ManualClock) -> None:
-    platform.inject_fault("list", denied())
-    anchor = Anchor(platform, clock, "owned", AnchorSettings(image="anchor@sha256:abc"))
-    with pytest.raises(FlotillaError, match="HTTP 401"):
-        await clock.run(anchor.start())
+async def test_storage_sandbox_with_rejected_readiness_is_released(platform: FakePlatform, clock: ManualClock) -> None:
+    platform.inject_fault("get", denied())
+    with pytest.raises(FlotillaError) as error:
+        await clock.run(_enter(work_root(platform, clock, STORAGE)))
+    assert error.value.category is ErrorCategory.INVALID and error.value.stage == "prepare"
     assert not platform.instances()
-    assert clock.monotonic() < platform.caps.list_visibility_s
+    assert clock.monotonic() == 0
 
 
 @pytest.mark.asyncio
-async def test_anchor_timeout_preserves_uncertain_create(platform: FakePlatform, clock: ManualClock) -> None:
-    platform.set_latency("create", 10, phase="after")
-    anchor = Anchor(platform, clock, "owned", AnchorSettings(image="anchor@sha256:abc", start_timeout_s=1))
-    with pytest.raises(FlotillaError):
-        await clock.run(anchor.start())
-    assert anchor.creation_uncertain
-    assert anchor.iid is None
-    assert len(platform.instances()) == 1
-
-
-@pytest.mark.asyncio
-async def test_public_rejected_create_needs_no_reconciliation(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], monkeypatch: pytest.MonkeyPatch
+async def test_storage_sandbox_with_a_lost_create_response_is_left_to_the_ttl(
+    platform: FakePlatform, clock: ManualClock
 ) -> None:
-    cfg, platform, _ = deployment
-    platform.inject_fault("create", denied())
-
-    async def unexpected_list(query: object) -> None:
-        pytest.fail("A definitively rejected create must not be reconciled")
-
-    monkeypatch.setattr(platform, "list", unexpected_list)
-    fleet = Flotilla(config=cfg)
-    with pytest.raises(FlotillaError, match="HTTP 401"):
-        await fleet.start()
-    assert (await fleet.close()).clean
-    assert not platform.instances()
-
-
-@pytest.mark.asyncio
-async def test_public_lost_create_response_still_requires_reconciliation(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-) -> None:
-    cfg, platform, _ = deployment
-    cfg = cfg.model_copy(update={"timeouts": cfg.timeouts.model_copy(update={"close": 5})})
     platform.inject_create_then_fail(
         FlotillaError("response lost", stage="create", category=ErrorCategory.TRANSIENT, retryable=True)
     )
-    fleet = Flotilla(config=cfg)
     with pytest.raises(FlotillaError, match="response lost"):
-        await fleet.start()
-    assert (await fleet.close()).clean
-    assert not platform.instances()
+        await clock.run(_enter(work_root(platform, clock, STORAGE)))
+    assert len(platform.instances()) == 1  # no handle to delete it by
+    assert clock.monotonic() == 0
+
+
+@pytest.mark.asyncio
+async def test_public_rejected_create_is_not_retried_and_cleans_up(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+) -> None:
+    """A rejected create is the platform's answer, not an unknown outcome: it surfaces once, is not reconciled as a
+    success, and the close has nothing of this launch left to delete."""
+    cfg, platform, _ = deployment
+    platform.inject_fault("create", denied())
+    async with Flotilla(config=cfg) as fleet:
+        with pytest.raises(FlotillaError, match="HTTP 401"):
+            await open_fixture(fleet, FixtureRequest(task(), "process"))
+    assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
+    assert platform.calls["create"] == 1 and not platform.instances()

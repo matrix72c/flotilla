@@ -42,7 +42,7 @@ def backend(handler: Callable[[httpx.Request], httpx.Response], clock: ManualClo
         clock=clock,
         settings=NetworkSettings(link="sandbox", ingress="sandbox"),
         storage=StorageSettings(host_path="/shared"),
-        caps=config().management_capabilities(),
+        caps=config().platform_capabilities(),
         filesystem=FilesystemSettings("sandbox-system-v1"),
         transport=httpx.MockTransport(handler),
     )

@@ -1,8 +1,8 @@
-"""Build the management Anchor image: one verified static BusyBox in a scratch rootfs.
+"""Build the storage sandbox image: one verified static BusyBox in a scratch rootfs.
 
 This is a CPU-side API, not part of task execution. No checkout, package index,
-Harbor extra, or Docker-in-Docker is used. The anchor runs no interpreter: every
-operation the framework asks of it is a BusyBox applet. The caller supplies Docker
+Harbor extra, or Docker-in-Docker is used. The image runs no interpreter: every
+operation the framework asks of a storage sandbox is a BusyBox applet. The caller supplies Docker
 access and (only for publishing) skopeo/registry auth.
 """
 
@@ -21,7 +21,7 @@ from flotilla.share.busybox import BUSYBOX_CONTROL, BUSYBOX_SHA256, BUSYBOX_URL
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 
-#: Applets reachable through PATH: the anchor's directory commands (mkdir, rm, chown,
+#: Applets reachable through PATH: a storage sandbox's directory commands (mkdir, rm, chown,
 #: cp, mv, chmod, ls, true), the resident entrypoint (/bin/sleep), and shell access.
 #: Everything else is invoked as `/.flotilla/bin/busybox <applet>`, which the multicall
 #: binary serves without a link.
@@ -29,7 +29,7 @@ _PATH_APPLETS = ("sh", "sleep", "mkdir", "rm", "ls", "chown", "chmod", "cp", "mv
 
 
 @dataclass(frozen=True)
-class AnchorBuildOptions:
+class StorageBuildOptions:
     """Build options; commands are argv prefixes, never shell command strings.
 
     ``busybox_url`` can select a mirror of the same pinned APK; its content hashes
@@ -47,15 +47,15 @@ class AnchorBuildOptions:
 
 
 @dataclass(frozen=True)
-class AnchorBuildResult:
+class StorageBuildResult:
     image: str
     image_id: str
     remote_digest: str | None
     published_image: str | None
 
     @property
-    def anchor_pin(self) -> str | None:
-        """What to put in the spec's `reaper.anchor_image`, or None if nothing was published.
+    def pin(self) -> str | None:
+        """What to put in the config's `storage_sandbox.image`, or None if nothing was published.
 
         A local image ID is not a pin: the platform pulls by remote digest, so only a published
         reference can appear in a deployment.
@@ -68,7 +68,7 @@ def _run(args: Sequence[str], *, cwd: Path) -> str:
     return result.stdout.strip()
 
 
-def _validate(options: AnchorBuildOptions) -> None:
+def _validate(options: StorageBuildOptions) -> None:
     # Require an explicit non-latest output tag, so publishing cannot move latest.
     image_repo, sep, tag = options.image.rpartition(":")
     if (
@@ -92,7 +92,7 @@ def _validate(options: AnchorBuildOptions) -> None:
         raise ValueError("authfile must be an existing file")
 
 
-def _stage_rootfs(context: Path, scripts: Path, downloads: Path, options: AnchorBuildOptions) -> None:
+def _stage_rootfs(context: Path, scripts: Path, downloads: Path, options: StorageBuildOptions) -> None:
     """Lay out the scratch-image rootfs: busybox, PATH links, passwd/group, license, self-check."""
     assets = Path(__file__).parent / "assets"
     rootfs = context / "rootfs"
@@ -106,7 +106,7 @@ def _stage_rootfs(context: Path, scripts: Path, downloads: Path, options: Anchor
         directory.mkdir(parents=True)
     (context / "Dockerfile").write_bytes((assets / "Dockerfile").read_bytes())
     # Identity files: execd resolves HOME through /etc/passwd, and ownership changes read
-    # /etc/group, in every sandbox including the anchor.
+    # /etc/group, in every sandbox including a storage sandbox.
     (rootfs / "etc/passwd").write_text("root:x:0:0:root:/:/bin/sh\n")
     (rootfs / "etc/group").write_text("root:x:0:\n")
     for name in ("passwd", "group"):
@@ -146,7 +146,7 @@ def _download(url: str, destination: Path) -> None:
             output.write(chunk)
 
 
-def build_anchor(options: AnchorBuildOptions) -> AnchorBuildResult:
+def build_storage_image(options: StorageBuildOptions) -> StorageBuildResult:
     """Build, verify offline in a fresh container, and optionally publish.
 
     Failures raise before publication. Local images are retained for diagnosis.
@@ -159,9 +159,9 @@ def build_anchor(options: AnchorBuildOptions) -> AnchorBuildResult:
     # Three sibling directories: downloaded archives cannot shadow Python imports
     # or plant Dockerfile/build assets. No interpreter runs inside downloads.
     with (
-        TemporaryDirectory(prefix="flotilla-anchor-context-") as context_dir,
-        TemporaryDirectory(prefix="flotilla-anchor-scripts-") as scripts_dir,
-        TemporaryDirectory(prefix="flotilla-anchor-download-") as download_dir,
+        TemporaryDirectory(prefix="flotilla-storage-context-") as context_dir,
+        TemporaryDirectory(prefix="flotilla-storage-scripts-") as scripts_dir,
+        TemporaryDirectory(prefix="flotilla-storage-download-") as download_dir,
     ):
         context, scripts, downloads = Path(context_dir), Path(scripts_dir), Path(download_dir)
         (scripts / "extract_busybox.py").write_bytes(
@@ -203,7 +203,7 @@ def build_anchor(options: AnchorBuildOptions) -> AnchorBuildResult:
         remote_digest = published = None
         if options.push:
             # Export by ID so a concurrent retag cannot publish an unchecked image.
-            archive_path = scripts / "anchor.tar"
+            archive_path = scripts / "storage.tar"
             _run([*options.docker, "save", "--output", str(archive_path), image_id], cwd=scripts)
             auth = ["--authfile", str(options.authfile.resolve())] if options.authfile else []
             digest_file = scripts / "remote-digest"
@@ -230,4 +230,4 @@ def build_anchor(options: AnchorBuildOptions) -> AnchorBuildResult:
             )
             if not _DIGEST.fullmatch(remote_digest) or remote_digest != copied_digest:
                 raise ValueError(f"registry did not return the published manifest digest: {remote_digest!r}")
-        return AnchorBuildResult(options.image, image_id, remote_digest, published)
+        return StorageBuildResult(options.image, image_id, remote_digest, published)

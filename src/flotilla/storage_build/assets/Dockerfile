@@ -1,4 +1,4 @@
-# The build context supplies a hash-verified static BusyBox in rootfs/; the anchor runs no
+# The build context supplies a hash-verified static BusyBox in rootfs/; a storage sandbox runs no
 # interpreter. Modes and symlinks come from the context: scratch has no shell to fix them up.
 FROM scratch
 COPY rootfs/ /

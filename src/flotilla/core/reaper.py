@@ -9,9 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from flotilla.core import labels
-from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter, DeleteScope
-from flotilla.core.volumes import launch_key
 from flotilla.core.waiting import Aborted, Backoff, RateLimiter, brief, retrieve, step_towards, wait_all, within
 from flotilla.platform.base import (
     Clock,
@@ -60,35 +58,35 @@ class _Trial:
 
 
 class Reaper:
-    """Reaper of a launch. `anchor` must be started; the reaper removes it on `close`. `deleter` may be shared (gc)."""
+    """Reaper of a launch: owns the creation and deletion of its trials' instances. `deleter` may be shared (gc)."""
 
     def __init__(
         self,
         platform: Platform,
         clock: Clock,
-        anchor: Anchor,
+        launch_id: str,
         deleter: Deleter,
         settings: ReaperSettings,
     ) -> None:
         self._platform = platform
         self._clock = clock
-        self._anchor = anchor
+        self._launch_id = launch_id
         self._deleter = deleter
         self._settings = settings
         self._create_slots = asyncio.Semaphore(settings.create_concurrency)
         self._create_rate = RateLimiter(clock, settings.create_rate)
         self._trials: dict[str, _Trial] = {}
         self._reaping: set[asyncio.Task[None]] = set()
-        self._closing = False
+        self._closed = asyncio.Event()  # set by `close`: nothing more is created, in flight or queued
         self.completed: dict[str, CleanupRecord] = {}
 
     @property
     def launch_id(self) -> str:
-        return self._anchor.launch_id
+        return self._launch_id
 
     def track(self, trial_id: str) -> None:
         """Start tracking `trial_id`. Must be followed by `release`."""
-        if self._closing:
+        if self._closed.is_set():
             raise RuntimeError("reaper is closed")
         if trial_id in self._trials:
             raise ValueError(f"trial {trial_id} is already tracked")
@@ -152,7 +150,7 @@ class Reaper:
 
     def retry(self, trial_id: str) -> None:
         """Retry a completed cleanup using only this launch's retained ownership record."""
-        if self._closing:
+        if self._closed.is_set():
             raise RuntimeError("reaper is closed")
         if trial_id in self._trials:
             return
@@ -206,28 +204,21 @@ class Reaper:
     async def close(self) -> bool:
         """Release all trials and wait for the reaping queue to drain (at most `close_timeout_s`).
 
-        If drained and all instances of this launch are confirmed deleted, remove `launches/<launch_id>` via the
-        anchor, then the anchor, and return True; otherwise cancel remaining reaping, remove only the anchor, leave
-        the rest to gc in other processes, and return False.
+        Returns whether all instances of this launch are confirmed deleted; otherwise cancels the remaining reaping
+        and leaves the rest to gc in other processes. The launch directory on shared storage is not touched: `flotilla
+        gc` collects it once no unit of the launch is left.
         """
-        self._closing = True
+        self._closed.set()
         for trial_id in list(self._trials):
             self.release(trial_id)
         drained = await wait_all(self._clock, set(self._reaping), self._settings.close_timeout_s)
-        clean = drained and not self.unresolved and not self._anchor.deactivated.is_set()
+        clean = drained and not self.unresolved
         if not drained:
             # Cancel in-flight creates too: the platform may have accepted them; leftovers carry launch labels for gc.
             leftover = set(self._reaping) | {t for trial in self._trials.values() for t in trial.inflight}
             for task in leftover:
                 task.cancel()
             await asyncio.wait(leftover)
-        if clean:
-            try:
-                await self._anchor.root.remove(launch_key(self.launch_id), stage="run")
-            except FlotillaError as exc:
-                log.warning("failed to remove launch directory, leaving it to gc: %s", exc)
-                clean = False
-        await self._anchor.close()
         return clean
 
     def _open(self, trial_id: str, stage: Stage) -> _Trial:
@@ -239,10 +230,8 @@ class Reaper:
         return trial
 
     def _not_sent(self, trial: _Trial, stage: Stage) -> FlotillaError:
-        """Error for a request abandoned before sending: `lost` if the launch is deactivated; retryable if the trial was
-        released (the caller no longer waits for it)."""
-        if self._anchor.deactivated.is_set():
-            return self._anchor.lost(stage)
+        """Error for a request abandoned before sending: retryable, since the trial was released or the reaper
+        closed and the caller no longer waits for it."""
         return FlotillaError(
             f"trial {trial.trial_id} was released, request not sent",
             stage=stage,
@@ -262,25 +251,23 @@ class Reaper:
     async def _create(self, trial: _Trial, unit: str, spec: InstanceSpec, *, reconcile: bool = True) -> InstanceHandle:
         """Admit, send and record one create. An unknown outcome is reconciled by labels unless `reconcile` is off."""
         try:
-            # A paused launch holds new creates until renewal succeeds (or the launch is lost).
-            await within(self._clock, None, self._anchor.admit("create"), abort=(trial.released,))
-            await within(self._clock, None, self._admit(), abort=(trial.released, self._anchor.deactivated))
+            await within(self._clock, None, self._admit(), abort=(trial.released, self._closed))
         except Aborted:
             raise self._not_sent(trial, "create") from None
         try:
-            if trial.released.is_set():
+            if trial.released.is_set() or self._closed.is_set():
                 raise self._not_sent(trial, "create")
-            self._anchor.ensure_alive("create")
             try:
                 handle = await within(
                     self._clock,
                     self._settings.create_request_timeout_s,
                     self._platform.create(spec),
-                    abort=(self._anchor.deactivated,),
+                    abort=(self._closed,),
                 )
             except Aborted:
+                # The platform may have accepted a create whose answer was cut off: the sweep on release removes it.
                 self._uncertain(trial)
-                raise self._anchor.lost("create") from None
+                raise self._not_sent(trial, "create") from None
             except asyncio.CancelledError:
                 self._uncertain(trial)
                 raise

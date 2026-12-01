@@ -43,7 +43,7 @@ def attach_local_files(platform: FakePlatform, root: Path) -> None:
         target.chmod(mode)
 
     def execute(iid: str, proc: ProcessSpec) -> ExecResult:
-        if platform.spec_of(iid).labels.get(labels.ROLE) == labels.ROLE_ANCHOR:
+        if platform.spec_of(iid).labels.get(labels.ROLE) == labels.ROLE_STORAGE:
             return original_exec(iid, proc)
         base = root / iid
         base.mkdir(parents=True, exist_ok=True)

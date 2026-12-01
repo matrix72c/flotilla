@@ -33,7 +33,7 @@ def test_reservation_uses_the_resources_its_plan_resolved_to(
     assert fleet.reservation(main).resources["main"]["cpu"] == "1"
     assert fleet.reservation(verifier).resources["main"] == {"cpu": "8", "memory": "16Gi"}
     assert fleet.reservation(verifier).instances == 2  # one active and one reserved generation
-    assert fleet.client_reservation().instances == 1
+    assert fleet.client_reservation().instances == 0
 
     overridden = cfg.model_copy(
         update={"resources": cfg.resources.model_copy(update={"services": {"main": Resource(cpu="3", memory="1Gi")}})}
@@ -43,23 +43,11 @@ def test_reservation_uses_the_resources_its_plan_resolved_to(
     assert Flotilla(config=overridden).reservation(planned).resources["main"]["cpu"] == "3"
 
 
-def test_client_reservation_uses_runtime_anchor_resources(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-) -> None:
+def test_client_reservation_is_empty(deployment: tuple[PlatformConfig, FakePlatform, SharedTree]) -> None:
+    """A client keeps no sandbox of its own: everything it reserves belongs to a plan."""
     cfg, _, _ = deployment
-    ordinary = Flotilla(config=cfg)
-    assert ordinary.client_reservation().resources == {"anchor": {"cpu": "0.5", "memory": "512Mi"}}
-    configured = cfg.model_copy(
-        update={"prepare": cfg.prepare.model_copy(update={"management_resources": Resource(cpu="2", memory="4Gi")})}
-    )
-    fleet = Flotilla(config=configured)
-    budget = fleet.client_reservation()
-    assert budget.instances == budget.copies == 1
-    resource = configured.anchor_settings(runtime=True).resources
-    assert budget.resources == {"anchor": {"cpu": resource.cpu, "memory": resource.memory}}
-    assert budget.resources == {"anchor": {"cpu": "2", "memory": "4Gi"}}
-    assert configured.anchor_settings().resources == cfg.anchor_settings().resources
-    assert fleet.reservation(task()) == ordinary.reservation(task())
+    reservation = Flotilla(config=cfg).client_reservation()
+    assert reservation.resources == {} and reservation.instances == 0
 
 
 @pytest.mark.asyncio

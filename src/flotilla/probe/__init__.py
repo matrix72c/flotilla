@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from contextlib import suppress
+from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 from flotilla.capabilities import Evidence, IsolationEvidence, ProbeSettings
 from flotilla.core import labels
-from flotilla.core.anchor import Anchor
+from flotilla.core.storage_sandbox import StorageSandboxSettings, work_root
 from flotilla.core.waiting import wait_running, within
 from flotilla.platform.base import (
     Clock,
@@ -41,7 +41,7 @@ from flotilla.platform.base import (
     Resources,
     SharedVolume,
 )
-from flotilla.platform.sandbox_root import install_busybox
+from flotilla.platform.sandbox_root import SandboxRoot, install_busybox
 
 PROBE_LABEL = "flotilla/probe"  # run id; with the launch and unit labels it identifies a probed instance
 _EXEC_TIMEOUT_S = 30.0
@@ -63,21 +63,24 @@ async def probe_deployment(config: PlatformConfig, *, image: str | None = None) 
     if image is not None:
         settings = replace(settings, image=image)
     clock = SystemClock()
-    platform = cfg.build_platform(clock=clock, caps=cfg.management_capabilities())
-    anchor = Anchor(platform, clock, f"probe-{uuid.uuid4().hex[:12]}", cfg.anchor_settings())
+    platform = cfg.build_platform(clock=clock, caps=cfg.platform_capabilities())
+    storage = cfg.storage_sandbox_settings()
+    launch_id = f"probe-{uuid.uuid4().hex[:12]}"
+    run_id = f"p{uuid.uuid4().hex[:10]}"
     evidence = IsolationEvidence()
     cleanup_errors: list[str] = []
-    directory = f"launches/{anchor.launch_id}"
+    directory = f"launches/{launch_id}"
     try:
-        await anchor.start()
-        await anchor.root.mkdir(directory, stage="prepare")
-        evidence = await probe(platform, clock, anchor, settings)
+        async with work_root(platform, clock, storage, labels={PROBE_LABEL: run_id}) as root:
+            await root.mkdir(directory, stage="prepare")
+        evidence = await probe(platform, clock, settings, launch_id=launch_id, storage=storage, run_id=run_id)
     finally:
 
         async def remove_launch() -> None:
-            await anchor.root.remove(directory, stage="run")
+            async with work_root(platform, clock, storage, labels={PROBE_LABEL: run_id}) as root:
+                await root.remove(directory, stage="run")
 
-        for operation in (remove_launch, anchor.close, platform.aclose):
+        for operation in (remove_launch, platform.aclose):
             try:
                 await operation()
             except Exception as exc:
@@ -85,17 +88,25 @@ async def probe_deployment(config: PlatformConfig, *, image: str | None = None) 
     if cleanup_errors:
         evidence = replace(
             evidence,
-            cleanup=Evidence(False, "anchor/storage cleanup unconfirmed: " + ", ".join(cleanup_errors)),
+            cleanup=Evidence(False, "storage sandbox cleanup unconfirmed: " + ", ".join(cleanup_errors)),
         )
     cfg.check_isolation(evidence)
     return evidence
 
 
-async def probe(platform: Platform, clock: Clock, anchor: Anchor, settings: ProbeSettings) -> IsolationEvidence:
+async def probe(
+    platform: Platform,
+    clock: Clock,
+    settings: ProbeSettings,
+    *,
+    launch_id: str,
+    storage: StorageSandboxSettings,
+    run_id: str | None = None,
+) -> IsolationEvidence:
     """Measure this deployment's isolation. Never import a historical or hand-written verdict."""
     from flotilla.probe.checks import measure
 
-    run = _Run(platform, clock, anchor, settings, run_id=f"p{uuid.uuid4().hex[:10]}")
+    run = _Run(platform, clock, settings, launch_id, storage, run_id or f"p{uuid.uuid4().hex[:10]}")
     evidence = IsolationEvidence()
     notes: list[str] = []
     cancelled = None
@@ -147,14 +158,19 @@ def _sh(
 class _Run:
     platform: Platform
     clock: Clock
-    anchor: Anchor
     settings: ProbeSettings
+    launch_id: str
+    storage: StorageSandboxSettings
     run_id: str
     privileged: bool = False
 
     def __post_init__(self) -> None:
         self._created: list[str] = []
         self._uncertain_create = False
+
+    def work_root(self) -> AbstractAsyncContextManager[SandboxRoot]:
+        """The work root as a storage sandbox of this run mounts it; the sandbox is deleted on leaving."""
+        return work_root(self.platform, self.clock, self.storage, labels={PROBE_LABEL: self.run_id})
 
     def _spec(
         self,
@@ -168,7 +184,7 @@ class _Run:
             image=self.settings.privileged_image if self.privileged else self.settings.image,
             privileged=self.privileged,
             entrypoint=("tail", "-f", "/dev/null"),
-            labels={labels.LAUNCH: self.anchor.launch_id, PROBE_LABEL: self.run_id, labels.UNIT: name},
+            labels={labels.LAUNCH: self.launch_id, PROBE_LABEL: self.run_id, labels.UNIT: name},
             timeout_seconds=self.settings.ttl_s,
             resources=Resources(cpu="1", memory=_MEMORY),
             volumes=volumes,
@@ -238,11 +254,6 @@ class _Run:
                 for iid in list(self._created):
                     with suppress(Exception):
                         await self._delete(iid, timeout_s=min(30.0, self.settings.cleanup_timeout_s))
-                if not self._created and not unresolved:
-                    try:
-                        await self.anchor.root.remove(f"launches/{self.anchor.launch_id}/{self.run_id}", stage="run")
-                    except Exception:
-                        unresolved.append(f"shared directory not confirmed removed for probe {self.run_id}")
         except TimeoutError:
             unresolved.append(f"cleanup timeout for {PROBE_LABEL}={self.run_id}")
         return [*self._created, *unresolved]

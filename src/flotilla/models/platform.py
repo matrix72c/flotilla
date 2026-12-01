@@ -155,8 +155,7 @@ def memory(value: object) -> str:
 
 
 #: Which configured storage root a volume key is relative to: `"work"` (the writable `[storage]` root: launches,
-#: share, anchor state) or the name of a read-only `[inputs.<name>]` root (published task releases, external
-#: read-only payloads).
+#: share) or the name of a read-only `[inputs.<name>]` root (published task releases, external read-only payloads).
 StorageRoot = str
 WORK_ROOT = "work"
 _ROOT_NAME = re.compile(r"[a-z][a-z0-9_-]{0,62}")
@@ -171,7 +170,7 @@ def check_root_name(name: str) -> None:
 class SharedVolume:
     """A subdirectory mount on shared storage."""
 
-    key: str  # path relative to the shared root, no ".."; the anchor key is "" (the shared root itself)
+    key: str  # path relative to the shared root, no ".."; a storage sandbox's key is "" (the shared root itself)
     mount_path: str
     read_only: bool
     root: StorageRoot = WORK_ROOT
@@ -194,8 +193,6 @@ class ExternalPolicy:
     cidrs: tuple[str, ...] = ()
 
 
-# Internal creation profile selected by trusted deployment wiring, never task data.
-InstanceProfile = Literal["default", "management"]
 #: A host device a deployment may expose to a sandbox.
 Device = Literal["fuse", "kvm", "tun"]
 #: Every one of them. A runtime that cannot host a device refuses the create request carrying its
@@ -236,14 +233,8 @@ class InstanceSpec:
     tmpfs_mounts: tuple[TmpfsMount, ...] = ()
     shm_size_bytes: int | None = None  # None keeps the platform's default `/dev/shm`
     devices: frozenset[TaskDevice] = frozenset()  # requires `privileged`
-    # Independent of task privileged permission; only the client's own anchor selects management.
-    profile: InstanceProfile = "default"
 
     def __post_init__(self) -> None:
-        if self.profile not in ("default", "management"):
-            raise ValueError("instance profile must be default or management")
-        if self.profile == "management" and self.privileged:
-            raise ValueError("management profile cannot be combined with task privileged permission")
         if not self.devices <= set(TASK_DEVICE_PATHS.values()):
             raise ValueError(f"unknown devices: {sorted(self.devices - set(TASK_DEVICE_PATHS.values()))}")
         if self.devices and not self.privileged:

@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Literal
 
 from flotilla.core import labels
-from flotilla.core.anchor import Anchor
 from flotilla.core.deletion import Deleter
 from flotilla.core.volumes import LAUNCHES, launch_key
 from flotilla.platform.base import Clock, ErrorCategory, FlotillaError, Platform
@@ -20,11 +19,11 @@ log = logging.getLogger(__name__)
 class GcReport:
     """Result of one gc round, for logs and CLI output."""
 
-    alive: frozenset[str]  # launches with an anchor
+    alive: frozenset[str]  # launches with units
     candidates: frozenset[str]  # candidates not yet past W
-    removed: frozenset[str]  # instances gone, directory removed (anchor mode)
+    removed: frozenset[str]  # instances gone, directory removed (storage mode)
     pending: frozenset[str]  # past W but not fully deleted; retried next round
-    mode: Literal["anchor", "platform"] = "anchor"
+    mode: Literal["storage", "platform"] = "storage"
     # Platform-only mode: launches whose instances are gone but whose `launches/<id>` was not removed.
     directories_skipped: frozenset[str] = frozenset()
 
@@ -32,45 +31,46 @@ class GcReport:
 class Gc:
     """Per-process gc state: candidates and when each was first observed. The operator explicitly calls `run_once`.
 
-    `anchor` is this process's anchor: its launch is never a candidate, and directory operations go to `root`,
-    the work root (by default the one the anchor mounts). With `anchor=None` (the anchor could not start) gc runs
-    platform-only: it finds launches by instance labels, deletes their instances, and reports their directories as
-    skipped. `window_s` is `W`.
+    A launch is alive while a listing shows its units. Every other launch is a candidate, and one that two
+    observations `window_s` (`W`) apart both find without units is collected: its instances are swept by label,
+    then `root` removes `launches/<id>`. `root` is where directory operations go: a local directory, or the work
+    root as a temporary storage sandbox mounts it (`core.storage_sandbox.work_root`); a process that starts one per
+    round assigns it to `root` before the round. With `root=None` (no storage sandbox could start) gc runs
+    platform-only: it sweeps what it can and reports the directories as skipped.
     """
 
     def __init__(
         self,
         platform: Platform,
         clock: Clock,
-        anchor: Anchor | None,
+        root: FileRoot | None,
         deleter: Deleter,
         *,
         window_s: float,
-        root: FileRoot | None = None,
     ) -> None:
         if window_s <= 0:
             raise ValueError("window_s must be > 0")
         self._platform = platform
         self._clock = clock
-        self._anchor = anchor
-        self._root = root if root is not None or anchor is None else anchor.root
         self._deleter = deleter
         self._window_s = window_s
         self._first_seen: dict[str, float] = {}
+        self.root = root
 
     async def run_once(self) -> GcReport:
-        """Run one gc round. Raises and abandons the round if listing anchors or directories fails: "cannot list"
-        must never be taken as "no anchor"."""
+        """Run one gc round. Raises and abandons the round if listing units or directories fails: "cannot list"
+        must never be taken as "no unit"."""
         observed = self._clock.monotonic()
-        alive = await self._alive_launches()
-        # A launch can have instances but no directory yet (it died before mkdir), or a directory but no instances.
-        found = await self._labelled_launches()
-        if self._root is not None:
-            found |= set(await self._root.list(LAUNCHES, stage="run"))
-        own = {self._anchor.launch_id} if self._anchor is not None else set()
-        orphans = found - alive - own
+        alive = await self._launches_with_units()
+        # A launch can have units but no directory yet (it died before its first mount), or a directory but no units.
+        found = set(alive)
+        if self.root is not None:
+            found |= set(await self.root.list(LAUNCHES, stage="run"))
+        # Tracked candidates stay tracked when this round cannot see directories (platform-only). A launch whose
+        # unit appeared is alive, and one whose directory vanished is no longer listed.
+        tracked = set(self._first_seen) if self.root is None else set()
+        orphans = (tracked | found) - alive
 
-        # Stop tracking candidates that revived (anchor reappeared) or whose directory vanished; record new ones.
         for launch in list(self._first_seen):
             if launch not in orphans:
                 del self._first_seen[launch]
@@ -86,10 +86,10 @@ class Gc:
         report = GcReport(
             alive=frozenset(alive),
             candidates=frozenset(orphans - due),
-            removed=frozenset(removed) if self._root is not None else frozenset(),
+            removed=frozenset(removed) if self.root is not None else frozenset(),
             pending=frozenset(due - removed),
-            mode="anchor" if self._root is not None else "platform",
-            directories_skipped=frozenset(removed) if self._root is None else frozenset(),
+            mode="storage" if self.root is not None else "platform",
+            directories_skipped=frozenset(removed) if self.root is None else frozenset(),
         )
         if report.removed or report.pending:
             log.info("gc: removed %s, pending %s", sorted(report.removed), sorted(report.pending))
@@ -98,27 +98,20 @@ class Gc:
     async def collect(self, launch: str) -> bool:
         """CLI `flotilla gc --launch <id>`: handle only the given launch, skipping the two-observation wait.
 
-        The operator confirms the launch's process has exited; refused while its anchor is still listed (an anchor
-        expires within one anchor TTL after its process exits). Without two observations, creates sent before the
-        process exited may not be listed yet: repeatedly list by label and delete until a listing after
-        `list_visibility_s` is empty. Returns whether all are gone.
+        The operator confirms the launch's process has exited; refused while a unit of the launch is listed. Without
+        two observations, creates sent before the process exited may not be listed yet: repeatedly list by label and
+        delete until a listing after `list_visibility_s` is empty. Returns whether everything is gone.
         """
-        if self._anchor is not None and launch == self._anchor.launch_id:
-            raise ValueError("cannot collect this process's own launch")
-        if launch in await self._alive_launches():
+        if launch in await self._launches_with_units():
             raise FlotillaError(
-                f"launch {launch} still has an anchor; refusing to collect (process may be alive; retry later)",
+                f"launch {launch} still has units; refusing to collect (process may be alive; retry later)",
                 stage="run",
                 category=ErrorCategory.INVALID,
                 retryable=False,
             )
         return await self._remove_launch(launch, until=self._clock.monotonic() + self._platform.caps.list_visibility_s)
 
-    async def _alive_launches(self) -> set[str]:
-        anchors = await self._platform.list({labels.ROLE: labels.ROLE_ANCHOR})
-        return {st.labels[labels.LAUNCH] for st in anchors if labels.LAUNCH in st.labels}
-
-    async def _labelled_launches(self) -> set[str]:
+    async def _launches_with_units(self) -> set[str]:
         units = await self._platform.list({labels.ROLE: labels.ROLE_UNIT})
         return {st.labels[labels.LAUNCH] for st in units if labels.LAUNCH in st.labels}
 
@@ -135,8 +128,8 @@ class Gc:
             if not await scope.sweep({labels.LAUNCH: launch}, until=deadline):
                 log.warning("gc: instances of launch %s not fully deleted; keeping directory", launch)
                 return False
-            if self._root is not None:
-                await self._root.remove(launch_key(launch), stage="run")
+            if self.root is not None:
+                await self.root.remove(launch_key(launch), stage="run")
         except FlotillaError as exc:
             log.warning("gc: collecting launch %s failed, retrying next round: %s", launch, exc)
             return False

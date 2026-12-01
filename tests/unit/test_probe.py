@@ -14,7 +14,7 @@ from dataclasses import replace
 import pytest
 
 from flotilla.capabilities import Evidence, IsolationEvidence, ProbeSettings
-from flotilla.core.anchor import Anchor, AnchorSettings
+from flotilla.core.storage_sandbox import StorageSandboxSettings
 from flotilla.probe import PROBE_LABEL, _mounted_subdir, _Run, probe
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
@@ -22,6 +22,7 @@ SETTINGS = ProbeSettings(
     image="reg/unit@sha256:" + "b" * 64,
     endpoint="http://os.test",
 )
+STORAGE = StorageSandboxSettings(image="storage@sha256:abc")
 
 
 @pytest.mark.asyncio
@@ -31,24 +32,22 @@ async def test_an_unmeasured_restriction_is_never_evidence_that_it_holds(
     """The fake platform answers no isolation check, so every property must come back not held."""
     from flotilla.probe import checks
 
-    anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor@sha256:abc"))
-    await clock.run(anchor.start())
     SharedTree(platform)
-    await anchor.root.mkdir("launches/Lp", stage="prepare")
 
     async def nothing(run: _Run) -> IsolationEvidence:
-        # The run's own directory, which cleanup confirms it removed again.
-        await run.anchor.root.mkdir(f"launches/Lp/{run.run_id}", stage="prepare")
+        # The run's own directory, made through a storage sandbox; nothing confirms it was removed again.
+        async with run.work_root() as root:
+            await root.mkdir(f"launches/{run.launch_id}/{run.run_id}", stage="prepare")
         return IsolationEvidence()
 
     monkeypatch.setattr(checks, "measure", nothing)
-    evidence = await clock.run(probe(platform, clock, anchor, SETTINGS))
+    evidence = await clock.run(probe(platform, clock, SETTINGS, launch_id="Lp", storage=STORAGE))
     assert evidence.gaps() == list(evidence.gaps())  # every property, in declaration order
     assert len(evidence.gaps()) == 7
     assert not evidence.privileged_isolated()
     # Cleanup is the one thing this run did establish.
     assert evidence.cleanup.held
-    await anchor.close()
+    assert not platform.iids()  # the storage sandbox included
 
 
 @pytest.mark.asyncio
@@ -72,18 +71,14 @@ async def test_cleanup_on_cancellation(
 ) -> None:
     from flotilla.probe import checks
 
-    anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor"))
-    await clock.run(anchor.start())
-
     async def cancelled(run: _Run) -> IsolationEvidence:
         await run._create(run._spec("pending"))
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(checks, "measure", cancelled)
     with pytest.raises(asyncio.CancelledError):
-        await clock.run(probe(platform, clock, anchor, SETTINGS))
+        await clock.run(probe(platform, clock, SETTINGS, launch_id="Lp", storage=STORAGE))
     assert [iid for iid in platform.iids() if PROBE_LABEL in platform.spec_of(iid).labels] == []
-    await anchor.close()
 
 
 @pytest.mark.asyncio
@@ -92,8 +87,6 @@ async def test_unconfirmed_deletion_fails_cleanup_without_echoing_the_remote_mes
 ) -> None:
     from flotilla.probe import checks
 
-    anchor = Anchor(platform, clock, "Lp", AnchorSettings(image="anchor"))
-    await clock.run(anchor.start())
     real_delete = platform.delete
 
     async def create(run: _Run) -> IsolationEvidence:
@@ -106,12 +99,11 @@ async def test_unconfirmed_deletion_fails_cleanup_without_echoing_the_remote_mes
         return IsolationEvidence()
 
     monkeypatch.setattr(checks, "measure", create)
-    evidence = await clock.run(probe(platform, clock, anchor, SETTINGS))
+    evidence = await clock.run(probe(platform, clock, SETTINGS, launch_id="Lp", storage=STORAGE))
     assert not evidence.cleanup.held
     assert "not confirmed deleted" in evidence.cleanup.observed
     assert "private response" not in evidence.cleanup.observed
     monkeypatch.setattr(platform, "delete", real_delete)
-    await anchor.close()
 
 
 def test_probe_settings_require_a_pinned_image() -> None:

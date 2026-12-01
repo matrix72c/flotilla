@@ -1,4 +1,4 @@
-"""Opt-in real backend contract. Creates 1 or 3 x (0.5 CPU, 512 MiB) and one anchor.
+"""Opt-in real backend contract. Creates 1 or 3 x (0.5 CPU, 512 MiB) and one temporary storage sandbox.
 
 Only this process's new launch is released. Credentials come from the deployment's
 credential_env. A non-clean close is a failing result with owned resource IDs.
@@ -11,7 +11,6 @@ import asyncio
 import contextlib
 import json
 import time
-import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -19,13 +18,13 @@ from typing import Any
 from flotilla import Flotilla
 from flotilla.config import Network, PlatformConfig
 from flotilla.core import labels
-from flotilla.core.anchor import Anchor
-from flotilla.core.deletion import Deleter
+from flotilla.core.storage_sandbox import work_root
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.models.plan import Network as PlanNetwork
 from flotilla.platform.base import ErrorCategory, FlotillaError, Resources
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.opensandbox import build
+from flotilla.platform.sandbox_root import SandboxRoot
 from flotilla.testing.environments import FixtureRequest as RunRequest
 from flotilla.testing.environments import open_fixture
 
@@ -189,9 +188,6 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
         if soak_seconds:
             instance_id = result["environment"]["services"][0]["instance_id"]
             before = await observer.get(instance_id)
-            anchors = await observer.list(labels.anchor_labels(before.labels[labels.LAUNCH]))
-            check("soak_anchor_identified", len(anchors) == 1)
-            anchor_before = anchors[0]
             identity = await env.agent.exec([w, "id", "-u"], uid=12345, gid=23456)
             check("numeric_exec_identity", identity.exit_code == 0 and identity.stdout.strip() == b"12345")
             until = time.monotonic() + soak_seconds
@@ -209,17 +205,10 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
                 save()
                 await asyncio.sleep(min(5, max(0, until - time.monotonic())))
             after = await observer.get(instance_id)
-            anchor_after = await observer.get(anchor_before.iid)
             check("concurrent_execution_soak", result["soak_batches"] > 0)
             check(
                 "service_renewal_observed",
                 before.expires_at is not None and after.expires_at is not None and after.expires_at > before.expires_at,
-            )
-            check(
-                "anchor_renewal_observed",
-                anchor_before.expires_at is not None
-                and anchor_after.expires_at is not None
-                and anchor_after.expires_at > anchor_before.expires_at,
             )
         await asyncio.gather(env.agent.terminate(), env.agent.terminate())
         await env.check()
@@ -251,22 +240,17 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
         try:
             remaining = await observer.list({labels.LAUNCH: cleanup.launch_id})
             result["independent_instances_absent"] = not remaining
-            audit = Anchor(observer, SystemClock(), "audit-" + uuid.uuid4().hex[:16], cfg.anchor_settings())
-            try:
-                await audit.start()
-                result["independent_directory_absent"] = not await audit.root.exists(
-                    f"launches/{cleanup.launch_id}", stage="run"
-                )
-                if not result["independent_directory_absent"]:
-                    result["clean"] = False
-            finally:
-                await audit.close()
-                result["audit_anchor_absent"] = audit.iid is None or await Deleter(
-                    observer, SystemClock(), retry_deadline_s=30
-                ).delete(audit.iid)
-                if not result["audit_anchor_absent"]:
-                    result["clean"] = False
-            if remaining:
+            # The launch directory stays on shared storage for `flotilla gc`: collect it here, as gc would.
+            directory = f"launches/{cleanup.launch_id}"
+
+            async def collect(root: SandboxRoot) -> None:
+                if await root.exists(directory, stage="run"):
+                    await root.remove(directory, stage="run")
+                result["independent_directory_absent"] = not await root.exists(directory, stage="run")
+
+            async with work_root(observer, SystemClock(), cfg.storage_sandbox_settings()) as root:
+                await collect(root)
+            if not (result["independent_directory_absent"] and not remaining):
                 result["clean"] = False
         except Exception as error:
             result["clean"] = False

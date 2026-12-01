@@ -12,7 +12,6 @@ import os
 import re
 import tomllib
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -27,7 +26,6 @@ from flotilla.config.sections import (
     Limits,
     Network,
     PlatformFacts,
-    Prepare,
     Probe,
     ProbeTarget,
     Process,
@@ -39,14 +37,15 @@ from flotilla.config.sections import (
     RuntimeLayerBinding,
     Security,
     Storage,
+    StorageSandbox,
     TaskResources,
     Timeouts,
     Transfer,
     _Model,
 )
-from flotilla.core.anchor import AnchorSettings
 from flotilla.core.reaper import ReaperSettings
 from flotilla.core.runtime import MonitorSettings
+from flotilla.core.storage_sandbox import StorageSandboxSettings
 from flotilla.core.trial import TrialSettings
 from flotilla.models.paths import RESERVED, relative_path
 from flotilla.platform.base import (
@@ -54,9 +53,7 @@ from flotilla.platform.base import (
     WORK_ROOT,
     Capabilities,
     Clock,
-    ExternalPolicy,
     Platform,
-    Resources,
     check_root_name,
 )
 from flotilla.platform.opensandbox import ExecdSettings, NetworkSettings, StorageSettings
@@ -90,7 +87,7 @@ class PlatformConfig(_Model):
     inputs: dict[str, Storage] = Field(default_factory=dict)
     # Typed agent runtime layer bindings (see AgentRuntime); never interpreted beyond shape and roots.
     agent_runtime: AgentRuntime | None = None
-    prepare: Prepare = Prepare()
+    storage_sandbox: StorageSandbox = StorageSandbox()
     platform: PlatformFacts = PlatformFacts()
     probe: Probe = Probe()
     registry: Registry = Registry()
@@ -127,17 +124,16 @@ class PlatformConfig(_Model):
 
     @model_validator(mode="after")
     def _timing_against_platform(self) -> PlatformConfig:
-        """Reaper timing has to fit the platform's own numbers, which `[platform]` states."""
+        """Gc and storage sandbox timing has to fit the platform's own numbers, which `[platform]` states."""
         problems = []
         visibility = self.platform.list_visibility_s
-        if not self.reaper.grace + visibility < self.reaper.gc_window:
+        if not visibility < self.reaper.gc_window:
             problems.append(
-                f"requires reaper.grace + platform.list_visibility_s < reaper.gc_window ({self.reaper.grace} + "
-                f"{visibility} >= {self.reaper.gc_window})"
+                f"requires platform.list_visibility_s < reaper.gc_window ({visibility} >= {self.reaper.gc_window})"
             )
         max_ttl = self.platform.max_ttl_s
-        if max_ttl is not None and self.reaper.anchor_ttl > max_ttl:
-            problems.append(f"reaper.anchor_ttl {self.reaper.anchor_ttl} exceeds platform.max_ttl_s {max_ttl}")
+        if max_ttl is not None and self.storage_sandbox.ttl_s > max_ttl:
+            problems.append(f"storage_sandbox.ttl_s {self.storage_sandbox.ttl_s} exceeds platform.max_ttl_s {max_ttl}")
         if problems:
             raise ValueError("; ".join(problems))
         return self
@@ -307,25 +303,7 @@ class PlatformConfig(_Model):
         )
         return backend_of(self.backend).capabilities(self.backend_settings, self, caps)
 
-    def management_capabilities(self) -> Capabilities:
-        """A bounded management client, NOT a capability report usable by normal tasks."""
-        return Capabilities(
-            max_label_value_len=63,
-            list_visibility_s=self.platform.list_visibility_s,
-            max_ttl_seconds=None,
-            link=False,
-            link_udp=False,
-            link_max_members=1,
-            inbound_isolation=False,
-            external_forms=frozenset(),
-            implicit_egress=(),
-            shared_volume=False,
-            privileged_runtime=False,
-            devices=frozenset(),
-        )
-
     def probe_settings(self) -> ProbeSettings:
-
         if not self.probe.image:
             raise ConfigError(["probe.image must be a pinned image reference"])
         return ProbeSettings(
@@ -334,7 +312,6 @@ class PlatformConfig(_Model):
             endpoint=self.backend_settings.endpoint,
             create_timeout_s=self.timeouts.create,
             ttl_s=self.reaper.trial_ttl,
-            anchor_ttl_s=self.reaper.anchor_ttl,
             list_visibility_s=self.platform.list_visibility_s,
             test_external_any=self.network.external == "any",
         )
@@ -389,28 +366,11 @@ class PlatformConfig(_Model):
         if problems:
             raise ConfigError(problems)
 
-    def anchor_settings(self, *, runtime: bool = False) -> AnchorSettings:
-        """The anchor a client keeps while it runs (`runtime=True`), or the bare temporary one.
-
-        `flotilla probe`, `flotilla gc` and `Deployment.management_anchor()` start their own and pass nothing.
-        """
-        if not self.reaper.anchor_image:
-            raise ConfigError(["reaper.anchor_image is not set"])
-        settings = AnchorSettings(
-            image=self.reaper.anchor_image,
-            ttl_s=self.reaper.anchor_ttl,
-            renew_interval_s=self.reaper.renew_interval,
-            grace_s=self.reaper.grace,
-            external=self.prepare.management_network.policy() if runtime else ExternalPolicy(mode="none"),
-            management_mounts=self.prepare.management_mounts if runtime else (),
-            management_env=dict(self.prepare.management_env) if runtime else {},
-            profile=self.prepare.management_profile if runtime else "default",
-            inputs=tuple(sorted(self.inputs)),
-            concurrency=self.limits.anchor_concurrency,
-        )
-        if runtime and self.prepare.management_resources is not None:
-            settings = replace(settings, resources=Resources(**self.prepare.management_resources.model_dump()))
-        return settings
+    def storage_sandbox_settings(self) -> StorageSandboxSettings:
+        """The temporary storage sandboxes: a trial's, and the ones `flotilla probe` and `flotilla gc` start."""
+        if not self.storage_sandbox.image:
+            raise ConfigError(["storage_sandbox.image is not set"])
+        return StorageSandboxSettings(image=self.storage_sandbox.image, ttl_s=self.storage_sandbox.ttl_s)
 
     def reaper_settings(self) -> ReaperSettings:
         return ReaperSettings(
@@ -424,6 +384,7 @@ class PlatformConfig(_Model):
         t = self.timeouts
         return TrialSettings(
             external=self.network.policy(),
+            storage=self.storage_sandbox_settings(),
             ttl_s=self.reaper.trial_ttl,
             create_timeout_s=t.create,
             pending_timeout_s=t.pending,
@@ -535,7 +496,6 @@ __all__ = [
     "OpenSandboxNetwork",
     "PlatformConfig",
     "PlatformFacts",
-    "Prepare",
     "Probe",
     "ProbeTarget",
     "Process",
@@ -547,6 +507,7 @@ __all__ = [
     "RuntimeLayerBinding",
     "Security",
     "Storage",
+    "StorageSandbox",
     "TaskResources",
     "Timeouts",
     "Transfer",

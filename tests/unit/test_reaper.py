@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
 
 import pytest
-import pytest_asyncio
 
 from flotilla.core import labels
-from flotilla.core.anchor import Anchor, AnchorSettings
 from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper, ReaperSettings
 from flotilla.platform.base import (
@@ -23,7 +20,7 @@ from flotilla.platform.base import (
 )
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
-ANCHOR = AnchorSettings(image="anchor@sha256:abc")
+LAUNCH = "L1"
 SETTINGS = ReaperSettings()
 VIS = 30.0  # list_visibility_s from the conftest capability report
 
@@ -41,9 +38,9 @@ def _spec(trial: str, unit: str, launch: str = "L1") -> InstanceSpec:
 
 
 def _storage_spec(trial: str, launch: str = "L1") -> InstanceSpec:
-    """The trial's storage sandbox: the management image, the trial's directory mounted writable, no network."""
+    """The trial's storage sandbox: the storage sandbox image, the trial's directory mounted writable, no network."""
     return InstanceSpec(
-        image="anchor@sha256:abc",
+        image="storage@sha256:abc",
         entrypoint=("/bin/sleep", "2147483647"),
         labels={labels.LAUNCH: launch, labels.TRIAL: trial, labels.ROLE: labels.ROLE_STORAGE},
         timeout_seconds=600,
@@ -57,29 +54,16 @@ def _err(category: ErrorCategory) -> FlotillaError:
     return FlotillaError(category.value, stage="run", category=category, retryable=True)
 
 
-def _fail_deletes_except(monkeypatch: pytest.MonkeyPatch, platform: FakePlatform, keep: str | None) -> None:
-    """Make every delete fail except for `keep` (usually the anchor)."""
-    original = platform.delete
-
+def _fail_deletes(monkeypatch: pytest.MonkeyPatch, platform: FakePlatform) -> None:
     async def delete(iid: str) -> None:
-        if iid != keep:
-            raise _err(ErrorCategory.TRANSIENT)
-        await original(iid)
+        raise _err(ErrorCategory.TRANSIENT)
 
     monkeypatch.setattr(platform, "delete", delete)
 
 
-@pytest_asyncio.fixture
-async def anchor(platform: FakePlatform, clock: ManualClock) -> AsyncIterator[Anchor]:
-    a = Anchor(platform, clock, "L1", ANCHOR)
-    await clock.run(a.start())
-    yield a
-    await a.close()
-
-
 @pytest.fixture
-def reaper(platform: FakePlatform, clock: ManualClock, anchor: Anchor) -> Reaper:
-    return Reaper(platform, clock, anchor, Deleter(platform, clock), SETTINGS)
+def reaper(platform: FakePlatform, clock: ManualClock) -> Reaper:
+    return Reaper(platform, clock, LAUNCH, Deleter(platform, clock), SETTINGS)
 
 
 def _units(platform: FakePlatform, role: str = labels.ROLE_UNIT) -> list[str]:
@@ -204,7 +188,7 @@ async def test_no_create_after_release(platform: FakePlatform, clock: ManualCloc
     with pytest.raises(FlotillaError):
         await reaper.create("t1", "web", _spec("t1", "web"))
     await _drain(clock, reaper, "t1")
-    assert platform.calls["create"] == 1  # only the anchor
+    assert platform.calls["create"] == 0
 
 
 @pytest.mark.asyncio
@@ -212,9 +196,7 @@ async def test_release_drops_queued_creates_immediately(platform: FakePlatform, 
     SharedTree(platform)
     # When create slots are taken by another trial, queued creates of a released trial give up immediately and its
     # deletes do not wait for the global backlog.
-    a = Anchor(platform, clock, "L1", ANCHOR)
-    await clock.run(a.start())
-    reaper = Reaper(platform, clock, a, Deleter(platform, clock), ReaperSettings(create_concurrency=1))
+    reaper = Reaper(platform, clock, LAUNCH, Deleter(platform, clock), ReaperSettings(create_concurrency=1))
     reaper.track("busy")
     reaper.track("t1")
     first = await clock.run(reaper.create("t1", "a", _spec("t1", "a")))
@@ -236,84 +218,6 @@ async def test_release_drops_queued_creates_immediately(platform: FakePlatform, 
     with pytest.raises(FlotillaError):  # hog's own request times out (latency 1000s > 600s), unrelated to this test
         await clock.run(hog)
     assert platform.calls["create"] == creates  # queued was never sent
-    await clock.run(reaper.close())
-
-
-@pytest.mark.asyncio
-async def test_queued_create_after_deactivation_reports_lost(platform: FakePlatform, clock: ManualClock) -> None:
-    a = Anchor(platform, clock, "L1", ANCHOR)
-    await clock.run(a.start())
-    settings = ReaperSettings(create_concurrency=1, create_request_timeout_s=10_000.0)  # still in flight at the loss
-    reaper = Reaper(platform, clock, a, Deleter(platform, clock), settings)
-    reaper.track("t1")
-    platform.set_latency("create", 10_000.0)
-    hog = asyncio.create_task(reaper.create("t1", "x", _spec("t1", "x")))
-    queued = asyncio.create_task(reaper.create("t1", "y", _spec("t1", "y")))
-    for _ in range(1000):
-        platform.inject_fault("renew", _err(ErrorCategory.TRANSIENT))
-    await clock.advance(ANCHOR.lost_after_s)
-    assert a.deactivated.is_set()
-    for task in (hog, queued):
-        with pytest.raises(FlotillaError) as exc:
-            await task
-        assert exc.value.category is ErrorCategory.LOST  # in-flight cancelled, queued never sent: both report lost
-    await clock.run(reaper.close())
-
-
-@pytest.mark.asyncio
-async def test_no_create_request_after_loss(platform: FakePlatform, clock: ManualClock) -> None:
-    # no create request reaches the platform once the launch is lost. If the backend queues / backs off inside the call,
-    # deactivation cancels it.
-    for _ in range(1000):  # renewal never succeeds: t0 is when the anchor create was sent (0), loss at ttl - margin
-        platform.inject_fault("renew", _err(ErrorCategory.TRANSIENT))
-    a = Anchor(platform, clock, "L1", ANCHOR)
-    await clock.run(a.start())
-    reaper = Reaper(platform, clock, a, Deleter(platform, clock), SETTINGS)
-    reaper.track("t1")
-    await clock.advance(ANCHOR.lost_after_s - 5.0 - clock.monotonic())  # 5s before the launch is lost
-    platform.set_latency("create", 20.0)  # the request reaches the platform only after 20s
-    with pytest.raises(FlotillaError) as exc:
-        await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
-    assert exc.value.category is ErrorCategory.LOST
-    await clock.advance(60.0)
-    assert _units(platform) == []  # the request did not arrive after the loss
-    await clock.run(reaper.close())
-
-
-@pytest.mark.asyncio
-async def test_create_refused_after_launch_deactivated(
-    platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper
-) -> None:
-    reaper.track("t1")
-    for _ in range(1000):
-        platform.inject_fault("renew", _err(ErrorCategory.TRANSIENT))
-    await clock.advance(ANCHOR.lost_after_s)
-    creates = platform.calls["create"]
-    with pytest.raises(FlotillaError) as exc:
-        await reaper.create("t1", "web", _spec("t1", "web"))
-    assert exc.value.category is ErrorCategory.LOST
-    assert platform.calls["create"] == creates
-
-
-@pytest.mark.asyncio
-async def test_create_waits_while_paused_then_proceeds(
-    platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper
-) -> None:
-    SharedTree(platform)  # close removes the launch directory through the anchor
-    reaper.track("t1")
-    for _ in range(1000):
-        platform.inject_fault("renew", _err(ErrorCategory.TRANSIENT))
-    await clock.advance(ANCHOR.grace_s)
-    assert anchor.paused
-    creates = platform.calls["create"]
-    task = asyncio.create_task(reaper.create("t1", "web", _spec("t1", "web")))
-    await clock.advance(60.0)
-    assert not task.done()
-    assert platform.calls["create"] == creates  # held while paused
-    platform.clear_faults()
-    await clock.advance(ANCHOR.retry_interval_s)
-    await clock.run(task)
-    assert platform.calls["create"] == creates + 1
     await clock.run(reaper.close())
 
 
@@ -426,6 +330,7 @@ async def test_reconcile_and_sweep_scoped_to_launch(platform: FakePlatform, cloc
     # Another launch happens to use the same trial name: this reaper neither claims its instance as a create result nor
     # deletes it.
     foreign = await platform.create(_spec("t1", "web", launch="L0"))
+    assert reaper.launch_id == LAUNCH
     await clock.advance(VIS)
     reaper.track("t1")
     platform.inject_fault("create", _err(ErrorCategory.TRANSIENT))  # not created
@@ -551,48 +456,56 @@ async def test_discard_deletes_before_release(platform: FakePlatform, clock: Man
 
 
 @pytest.mark.asyncio
-async def test_close_clean_removes_launch_dir_then_anchor(
-    platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper
+async def test_close_deletes_every_instance_and_leaves_the_launch_directory(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper
 ) -> None:
+    """Closing is the client's exit: instances go, the launch directory on shared storage stays for `flotilla gc`."""
     tree = SharedTree(platform)
     reaper.track("t1")
     await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
-    clean = await clock.run(reaper.close())
-    assert clean
-    assert tree.events == ["rm launches/L1"]
-    assert platform.instances() == []  # instances and anchor both deleted
+    assert await clock.run(reaper.close())
+    assert tree.events == []
+    assert platform.instances() == []
 
 
 @pytest.mark.asyncio
-async def test_close_timeout_leaves_launch_dir_for_gc(
+async def test_close_timeout_leaves_instances_for_gc(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    a = Anchor(platform, clock, "L1", ANCHOR)
-    await clock.run(a.start())
-    reaper = Reaper(platform, clock, a, Deleter(platform, clock), ReaperSettings(close_timeout_s=20.0))
+    reaper = Reaper(platform, clock, LAUNCH, Deleter(platform, clock), ReaperSettings(close_timeout_s=20.0))
     tree = SharedTree(platform)
     reaper.track("t1")
     await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
-    _fail_deletes_except(monkeypatch, platform, keep=a.iid)
+    _fail_deletes(monkeypatch, platform)
     start = clock.monotonic()
     clean = await clock.run(reaper.close())
     assert not clean
     assert clock.monotonic() - start <= 20.0 + 1e-9
-    assert tree.events == []  # launch directory left for gc
-    assert a.iid not in {s.iid for s in platform.instances()}  # anchor deleted
-    assert len(_units(platform)) == 1  # instance left for gc / TTL
+    assert tree.events == []
+    assert len(_units(platform)) == 1  # left for gc / platform TTL
 
 
 @pytest.mark.asyncio
-async def test_close_after_deactivation_is_not_clean(
-    platform: FakePlatform, clock: ManualClock, anchor: Anchor, reaper: Reaper
-) -> None:
-    tree = SharedTree(platform)
-    for _ in range(1000):
-        platform.inject_fault("renew", _err(ErrorCategory.TRANSIENT))
-    await clock.advance(ANCHOR.lost_after_s)
-    assert not await clock.run(reaper.close())
-    assert tree.events == []
+async def test_closed_reaper_refuses_creates_retryably(platform: FakePlatform, clock: ManualClock) -> None:
+    """Closing is the reaper's own stop. A request in flight is cut off, a queued one is never sent, and both get
+    a retryable error: nobody waits for them any more."""
+    settings = ReaperSettings(create_concurrency=1, create_request_timeout_s=10_000.0)  # in flight at close
+    reaper = Reaper(platform, clock, LAUNCH, Deleter(platform, clock), settings)
+    reaper.track("t1")
+    await clock.run(reaper.create("t1", "a", _spec("t1", "a")))
+    platform.set_latency("create", 10_000.0)
+    hog = asyncio.create_task(reaper.create("t1", "b", _spec("t1", "b")))
+    queued = asyncio.create_task(reaper.create("t1", "c", _spec("t1", "c")))
+    await clock.advance(1.0)
+    creates = platform.calls["create"]
+    await clock.run(reaper.close())
+    for task in (hog, queued):
+        with pytest.raises(FlotillaError) as exc:
+            await task
+        assert (exc.value.stage, exc.value.retryable) == ("create", True)
+    assert platform.calls["create"] == creates
+    with pytest.raises(RuntimeError, match="closed"):
+        reaper.track("t2")
 
 
 @pytest.mark.asyncio
