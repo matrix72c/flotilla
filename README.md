@@ -172,7 +172,7 @@ Then pick a path:
 
 - [Deployment guide](docs/Deployment.md): one-time setup of the anchor and share release, the isolation probe, and feature enablement.
 - [Configuration reference](docs/Configuration.md): every field of a deployment spec.
-- [OpenSandbox backend](docs/backends/opensandbox.md): execd protocols, storage/network mapping, and read-only rootfs, tmpfs and shared memory.
+- [OpenSandbox backend](docs/backends/opensandbox.md): the execd protocol, storage/network mapping, and read-only rootfs, tmpfs and shared memory.
 
 **Extending Flotilla**
 
@@ -183,7 +183,7 @@ Then pick a path:
 
 ## Status
 
-Flotilla is alpha software. The supported targets are Linux x86_64, Python 3.12, the OpenSandbox `current` and `legacy` execd protocols, and released Harbor (`harbor>=0.26.0,<0.27`) for harbor-driven trials. APIs and configuration may change between minor versions before 1.0; see the [changelog](CHANGELOG.md).
+Flotilla is alpha software. The supported targets are Linux x86_64, Python 3.12, the OpenSandbox backend with execd release 1.1.1 or later, and released Harbor (`harbor>=0.26.0,<0.27`) for harbor-driven trials. APIs and configuration may change between minor versions before 1.0; see the [changelog](CHANGELOG.md).
 
 ## Contributing
 

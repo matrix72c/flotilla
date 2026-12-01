@@ -14,7 +14,7 @@ Before writing code, check that the platform can do the following. Flotilla does
 | Run a command with an explicit argv, uid/gid, cwd, and a complete environment; stream or return its output and exit code | All execution, health checks, anchor file operations |
 | Run a command in the background, query its status, and interrupt that exact command | Background processes, confirmed timeouts and cancellation |
 | Read and write a file with numeric owner and mode | `/etc/hosts`, file transfer |
-| Mount subdirectories of one shared storage root, read-only or read-write | Share release at `/.flotilla`, task files, shared volumes, the anchor |
+| Mount subdirectories of one shared storage root, read-only or read-write | Share release at `/.flotilla`, trial volumes, read-only input roots, the anchor |
 | A per-instance egress policy: none, an allowlist, or any | Network isolation |
 | A way for instances of one environment to reach each other by address | Multi-service tasks (optional: single-service tasks work without it) |
 
@@ -131,7 +131,7 @@ class MyCloudBackend:
 |---|---|
 | `build` | Return a new `Platform`. The caller owns it and calls `aclose()`. Await `command_gate` (when given) before each user command request; it is the client's `limits.exec_rate` limiter |
 | `check` | Cross-field checks between your table and the rest of the config, run at load time. Return messages; Flotilla raises them together |
-| `capabilities` | Adjust the report's capabilities for what this configuration enforces or cannot provide; return them unchanged when nothing applies. OpenSandbox uses it to turn off read-only rootfs and tmpfs unless an extension protocol is selected |
+| `capabilities` | Adjust the report's capabilities for what this configuration enforces or cannot provide; return them unchanged when nothing applies. OpenSandbox uses it to turn off read-only rootfs, tmpfs and `shm_size` unless `filesystem_protocol = "sandbox-system-v1"` is selected |
 | `image_configs` | Return where compose reads each image's `Entrypoint`, `Cmd`, `WorkingDir` and `User` from: the built-in backend returns `flotilla.registry.ImageConfigs`, configured by `[registry]`; a backend with its own image store returns its own reader. Called once per planning client, runtime client and CLI command, each of which calls the reader's `close()` when done; a reader of your own implements `close()` too |
 
 `build` is called once per runtime client and once per CLI command (`probe`, `gc`). The same factory serves all of them, so a setting cannot apply to the runtime and silently not apply to the probe.
@@ -148,6 +148,8 @@ The core calls only these methods. Each docstring in `base.py` is the authoritat
 | `RATE_LIMITED`, `CAPACITY` | Rejected before acting; may be retried later |
 | `IMAGE` | The image cannot be pulled or run |
 | `INVALID`, `NOT_FOUND` | Definite rejection |
+
+The enum also has `LOST` and `SERVICE`, decided by the core itself and never raised by a backend: an infrastructure failure after the environment reached readiness, and a task's own service failing to start, failing its health check, or exiting where its restart policy would restart it.
 
 Never include raw response bodies, credentials, environment values, or command output in messages.
 
@@ -171,7 +173,7 @@ Never include raw response bodies, credentials, environment values, or command o
 
 **Files.** `write_file` creates the file with the given numeric `uid`, `gid`, and `mode`, and `read_file` returns raw bytes. Both are binary-safe.
 
-**Storage.** `spec.volumes` is a tuple of `SharedVolume(key, mount_path, read_only, root)`. `key` is a path relative to the shared root (`""` means the root itself, used only by the anchor). `root` is `"work"` (`[storage]`) or the name of an `[inputs.<name>]` root; input volumes are always read-only. Compile each volume against its root's settings and reject unknown names. Mount exactly these and nothing else: anything extra is a `no_auto_mount` security gap.
+**Storage.** `spec.volumes` is a tuple of `SharedVolume(key, mount_path, read_only, root, owner)`. `key` is a path relative to the shared root (`""` means the root itself, used only by the anchor). `root` is `"work"` (`[storage]`) or the name of an `[inputs.<name>]` root; input volumes are always read-only. `owner` is the `(uid, gid)` the core wants a writable volume's mount point owned by, `None` on read-only mounts. Honor it when your platform can declare a volume entry's owner, as OpenSandbox does under its `volume_ownership` setting; otherwise the mount point keeps the platform's default. Compile each volume against its root's settings and reject unknown names. Mount exactly these and nothing else: anything extra is a `no_auto_mount` security gap.
 
 **Network.**
 

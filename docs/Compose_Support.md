@@ -81,9 +81,9 @@ A field marked `mixed` spans categories: some of its values belong in one, some 
 | `environment` | Supported, including names Docker accepts that are not shell identifiers (`discovery.type`). A key without a value (inherit from host) is rejected: there is no host environment |
 | `env_file` | A path or list of paths inside `environment/`, in short or long (`path`, `required`) form. Paths must be literal and stay inside the task. `environment` entries win |
 | `working_dir` | Supported as an absolute literal path. Relative paths, a leading `~`, and `$` are rejected: the exec channel would expand or resolve them for its own daemon, not the sandbox |
-| `user` | Supported; resolved to numeric uid/gid from the image |
+| `user` | Supported as a numeric `uid[:gid]`. A named user or group is rejected rather than looked up inside the image: a lookup would mean creating a container from it, which would make planning need a Docker daemon. The image's own `USER` must be root (the exec daemon is the sandbox entrypoint); declare the application identity here |
 | `depends_on` | List or map. Conditions `service_started`, `service_healthy`, `service_completed_successfully`, and `required` are supported; `restart` is equivalent (services are never restarted) |
-| `healthcheck` | `test`, `interval`, `timeout`, `retries`, `start_period`, `start_interval`, `disable`. `test` must be given (inheriting the image's test is rejected); `["NONE"]` or `disable: true` turns the image's healthcheck off |
+| `healthcheck` | `test`, `interval`, `timeout`, `retries`, `start_period`, `start_interval`, `disable`. A declared healthcheck must give `test`: overriding timings while inheriting the image's test is rejected. A service that declares no healthcheck inherits the image's `HEALTHCHECK`; `["NONE"]` or `disable: true` turns it off |
 | `volumes` | See [Volumes and bind mounts](#volumes-and-bind-mounts) |
 | `secrets`, `configs` | See [Secrets and configs](#secrets-and-configs) |
 | `tmpfs`, `type: tmpfs` | Native memory mounts; requires verified `native_tmpfs`. Short syntax supports size/mode/uid/gid; long syntax supports size/mode. No directory emulation |
