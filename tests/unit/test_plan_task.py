@@ -85,6 +85,44 @@ def test_a_read_only_bind_is_an_upload(tmp_path: Path) -> None:
     assert result.units["main"].uploads == (Upload(Path("environment/conf"), "/etc/app"),)
 
 
+def test_secrets_and_configs_are_per_sandbox_uploads(tmp_path: Path) -> None:
+    """The file form lands as one file per referencing sandbox, at the Compose default paths."""
+    path = task_dir(
+        tmp_path,
+        compose=f"""services:
+  main:
+    secrets:
+      - db_password
+  peer:
+    image: {PEER}
+    command: ["/bin/true"]
+    configs:
+      - source: nginx
+        target: /etc/nginx/nginx.conf
+secrets:
+  db_password:
+    file: ./pass.txt
+configs:
+  nginx:
+    file: nginx.conf
+""",
+        files={"environment/pass.txt": "pw\n", "environment/nginx.conf": "conf\n"},
+    )
+    result = plan(path)
+    assert result.volumes == ()
+    assert result.units["main"].uploads == (Upload(Path("environment/pass.txt"), "/run/secrets/db_password"),)
+    assert result.units["peer"].uploads == (Upload(Path("environment/nginx.conf"), "/etc/nginx/nginx.conf"),)
+
+
+def test_a_missing_secret_file_is_a_rejection_not_a_silent_empty_mount(tmp_path: Path) -> None:
+    path = task_dir(
+        tmp_path,
+        compose="services:\n  main:\n    secrets: [db_password]\nsecrets:\n  db_password:\n    file: ./pass.txt\n",
+    )
+    with pytest.raises(PlanError, match="not a file or directory"):
+        plan(path)
+
+
 def test_a_writable_bind_one_reference_is_an_upload(tmp_path: Path) -> None:
     """A single writer needs no shared storage either: the unit gets its own uploaded copy."""
     path = task_dir(
