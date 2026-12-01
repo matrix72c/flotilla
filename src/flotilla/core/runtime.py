@@ -25,6 +25,7 @@ from flotilla.platform.base import (
     ProcessStatus,
     refused_before_effect,
 )
+from flotilla.platform.sandbox_root import BUSYBOX
 
 log = logging.getLogger(__name__)
 
@@ -251,7 +252,7 @@ class Monitor:
         refused = False
         try:
             noop = await self._platform.exec(
-                handle, process.own_spec((process.BUSYBOX, "true"), timeout_s=NOOP_PROBE_TIMEOUT_S), attempt=attempt
+                handle, process.own_spec((BUSYBOX, "true"), timeout_s=NOOP_PROBE_TIMEOUT_S), attempt=attempt
             )
             pid = self._pids.get(unit)
             main = await self._platform.process_status(handle, pid) if pid is not None else None

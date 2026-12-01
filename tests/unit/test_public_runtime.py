@@ -211,11 +211,11 @@ async def test_close_during_anchor_creation_reconciles_unknown_instance(
 
 
 @pytest.mark.asyncio
-async def test_failed_share_verification_reclaims_anchor(
+async def test_failed_startup_check_reclaims_anchor(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
-    cfg, platform, _ = deployment
-    cfg = cfg.model_copy(update={"share": cfg.share.model_copy(update={"release_sha256": "f" * 64})})
+    cfg, platform, tree = deployment
+    tree.dirs.discard("")  # the shared storage root is missing
     fleet = Flotilla(config=cfg)
     with pytest.raises(FlotillaError):
         await fleet.start()
@@ -697,7 +697,7 @@ async def test_queueing_does_not_consume_the_startup_budget(
 
 
 @pytest.mark.asyncio
-async def test_client_start_downloads_only_the_release_manifest(
+async def test_client_start_downloads_nothing(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
@@ -711,7 +711,7 @@ async def test_client_start_downloads_only_the_release_manifest(
     platform.read_file = read_file  # type: ignore[method-assign]
     async with Flotilla(config=cfg) as fleet:
         await fleet.start()
-    assert len(downloads) == 1 and downloads[0].endswith("/RELEASE.json")
+    assert downloads == []
 
 
 @pytest.mark.asyncio

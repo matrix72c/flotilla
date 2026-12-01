@@ -1,10 +1,9 @@
 """The three things a deployment needs from outside the process that runs it.
 
 `inspect` checks a dataset before anything is created, `probe` measures isolation, and `gc` cleans
-up after a launch that died. Everything else a deployment needs -- building an Anchor, publishing a
-share release -- is a function someone calls from their own code (`flotilla.anchor_build`,
-`flotilla.share.release`), because the caller already holds the platform config there and does not
-need a command to load it again.
+up after a launch that died. Everything else a deployment needs -- building an Anchor -- is a function
+someone calls from their own code (`flotilla.anchor_build`), because the caller already holds the
+platform config there and does not need a command to load it again.
 """
 
 from __future__ import annotations
@@ -54,12 +53,6 @@ def _build_parser() -> argparse.ArgumentParser:
     g.add_argument("--config", required=True, type=Path, help=CONFIG_HELP)
     g.add_argument(
         "--launch", help="collect only this launch, skipping the two-observation wait (operator confirms it has exited)"
-    )
-    g.add_argument(
-        "--staging-age",
-        type=float,
-        default=24 * 3600,
-        help="remove share/staging entries older than this many seconds",
     )
     p = sub.add_parser("probe", help="measure a deployment's isolation; nonzero exit means it was not demonstrated")
     p.add_argument("--config", required=True, type=Path, help=CONFIG_HELP)
@@ -179,10 +172,6 @@ async def _gc(args: argparse.Namespace) -> int:
         _print_gc(second)
         if anchor is None:
             return 1  # directories were not collected
-        staging = await gc.collect_staging(args.staging_age)
-        print(f"  staging removed {list(staging.removed)}")
-        if staging.unrecognized:
-            print(f"  staging entries without a timestamp, not removed: {list(staging.unrecognized)}")
         return 1 if second.pending else 0
     finally:
         if anchor is not None:

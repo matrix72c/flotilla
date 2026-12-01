@@ -29,7 +29,7 @@ from flotilla.platform.base import (
 from flotilla.platform.execution import confirm_stopped
 from flotilla.platform.opensandbox.http import Http
 
-BUSYBOX = "/.flotilla/bin/busybox"  # static busybox from the share; applets sh, env, id, awk, ip, chown, chmod, base64
+BUSYBOX = "/.flotilla/bin/busybox"  # static busybox written into each unit; applets sh, env, ip, chown, chmod, base64
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # variable names referenceable as "$K" in sh
 #: Other names (Docker allows `discovery.type`) travel in `envs` under this prefix plus an index; the wrapper
 #: restores the original name for `env -i`, which clears the alias.
@@ -446,6 +446,16 @@ class Execd:
             path, stage="run", params={"cursor": max(0, total - nbytes)}, max_bytes=LOGS_PAGE_BYTES
         )
         return body
+
+    async def make_dir(self, path: str, *, mode: int, uid: int, gid: int) -> None:
+        """`/v1/filesystem/{uid}/{gid}/directories`: `mkdir -p` as the route's identity, with the requested mode."""
+        await self._http.request(
+            "POST",
+            f"{identity_prefix(uid, gid)}/directories",
+            stage="run",
+            idempotent=True,
+            json={path: {"mode": _octal_mode(mode)}},
+        )
 
     async def write_file(self, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
         """Fixed-length multipart upload, overwriting with `O_TRUNC`. Not retried.

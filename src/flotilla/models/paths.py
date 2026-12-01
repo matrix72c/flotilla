@@ -17,4 +17,4 @@ def relative_path(value: str) -> str:
 
 #: Names reserved at the top of the storage roots on shared storage: the runtime's own
 #: directories, so no platform root may claim them.
-RESERVED = frozenset({"launches", "share"})
+RESERVED = frozenset({"launches"})

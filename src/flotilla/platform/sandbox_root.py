@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import importlib.resources
 import logging
 import posixpath
 import uuid
@@ -28,10 +30,25 @@ from flotilla.platform.fileroot import FileStat, key_parts, pack_dir, pack_file,
 
 log = logging.getLogger(__name__)
 
-BUSYBOX = "/.flotilla/bin/busybox"
+BUSYBOX_DIR = "/.flotilla/bin"
+BUSYBOX = f"{BUSYBOX_DIR}/busybox"
 
 # Environment for root commands: just enough to find the image's tools (process env is exactly ProcessSpec.env).
 _ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
+
+
+@functools.cache
+def busybox_binary() -> bytes:
+    """The pinned static BusyBox, shipped as package data at `flotilla/share/bin/busybox`."""
+    return importlib.resources.files("flotilla.share").joinpath("bin", "busybox").read_bytes()
+
+
+async def install_busybox(platform: Platform, handle: InstanceHandle) -> None:
+    """Write the packaged BusyBox to `BUSYBOX` as root, mode 0755: two file-interface requests, no command, since
+    every command the instance runs goes through BusyBox."""
+    data = await owned_io(busybox_binary)
+    await platform.make_dir(handle, BUSYBOX_DIR, mode=0o755, uid=0, gid=0)
+    await platform.write_file(handle, BUSYBOX, data, mode=0o755, uid=0, gid=0)
 
 
 class Lease(Protocol):
@@ -59,7 +76,7 @@ class SandboxRoot:
     mounted into it.
 
     Without a `lease` every request goes straight to the platform. With one, writes wait for admission, reads
-    refuse rather than wait, and each request goes through the lease. Ownership and permission changes, renames
+    refuse rather than wait, and each request goes through the lease. Ownership and permission changes
     and existence checks run as root commands with `timeout_s` each; `tool_env` is added to the environment of
     `execute`; `label` names the sandbox in error messages. `handle` is the instance requests go to; whoever owns
     the lease may point it at a new instance.
@@ -75,7 +92,6 @@ class SandboxRoot:
         lease: Lease | None = None,
         timeout_s: float = 300.0,
         tool_env: Mapping[str, str] | None = None,
-        other_mounts: tuple[str, ...] = (),
         label: str = "sandbox",
     ) -> None:
         if not posixpath.isabs(prefix):
@@ -87,7 +103,6 @@ class SandboxRoot:
         self._lease = lease
         self._timeout_s = timeout_s
         self._tool_env = dict(tool_env or {})
-        self._mounts = (prefix, *other_mounts)
         self._label = label
 
     def path(self, key: str) -> str:
@@ -135,41 +150,6 @@ class SandboxRoot:
         except FlotillaError as exc:
             raise at_stage(exc, stage) from exc
 
-    async def read_image_file(self, path: str, *, stage: Stage) -> bytes:
-        """Read a file shipped in the sandbox's image itself, never a path on a storage mount."""
-        normalized = posixpath.normpath(path)
-        if (
-            normalized != path
-            or not posixpath.isabs(path)
-            or any(path == mount or path.startswith(mount.rstrip("/") + "/") for mount in self._mounts)
-        ):
-            raise ValueError(f"not an Anchor image path: {path!r}")
-        self._ensure_alive(stage)
-        try:
-            return await self._send(lambda: self._platform.read_file(self.handle, path))
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
-
-    async def rename(self, src_key: str, dest_key: str, *, stage: Stage) -> None:
-        """Atomic rename (staging -> final directory). Fails without overwriting if the target exists.
-
-        `mv -n` **silently succeeds** when the target exists (exit 0, nothing moved; verified on BusyBox 1.36), so the
-        exit code is not enough: check that the source is gone afterwards. Otherwise a concurrent second publisher
-        would think the rename succeeded and write its own digest to the manifest while the final directory holds
-        someone else's content.
-        """
-        if not src_key or not dest_key:
-            raise ValueError("neither end of rename may be the shared root itself")
-        # `mv -T` treats the target as a file, not "move into directory"; `-n` does not overwrite an existing target.
-        await self._run(("mv", "-Tn", "--", self.path(src_key), self.path(dest_key)), stage)
-        if await self.exists(src_key, stage=stage):
-            raise FlotillaError(
-                f"rename had no effect: {src_key} still exists (target {dest_key} already exists)",
-                stage=stage,
-                category=ErrorCategory.INVALID,
-                retryable=False,
-            )
-
     async def exists(self, key: str, *, stage: Stage) -> bool:
         """Whether `key` exists.
 
@@ -200,7 +180,7 @@ class SandboxRoot:
         await self._run(("chmod", "-R", "a+rwX", "--", self.path(key)), stage)
 
     async def chmod(self, key: str, mode: int, *, stage: Stage) -> None:
-        """Set the permission bits of `key` (restores mode after publishing)."""
+        """Set the permission bits of `key` (restores mode after a non-root write)."""
         await self._run(("chmod", f"{mode:04o}", "--", self.path(key)), stage)
 
     async def stat(self, key: str, *, stage: Stage) -> FileStat:

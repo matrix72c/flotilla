@@ -17,8 +17,6 @@ from flotilla.config import PlatformConfig
 from flotilla.testing.config import toml_file
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
-SHA = "0" * 64
-
 
 def _deployment(tmp_path: Path, **extra: Any) -> Path:
     """A minimal working platform file, named the way `flotilla gc` takes one."""
@@ -31,7 +29,6 @@ def _deployment(tmp_path: Path, **extra: Any) -> Path:
                     "network": {"sandbox_cidrs": ["10.0.0.0/16"], "platform_cidrs": ["169.254.169.254/32"]},
                 },
                 "storage": {"volumes": "host", "host_path": "/srv/flotilla"},
-                "share": {"release": "2026-10-07.1", "release_sha256": SHA},
                 "reaper": {"anchor_image": "reg/flotilla@sha256:" + "a" * 64},
                 **extra,
             }
@@ -81,7 +78,6 @@ def test_parser_exposes_gc_flags() -> None:
     parser = _build_parser()
     gc = parser.parse_args(["gc", "--config", "platform.toml", "--launch", "L1"])
     assert gc.launch == "L1" and gc.command == "gc"
-    assert parser.parse_args(["gc", "--config", "platform.toml"]).staging_age == 24 * 3600
 
 
 @pytest.mark.asyncio

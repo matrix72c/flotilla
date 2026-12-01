@@ -38,7 +38,6 @@ from flotilla.config.sections import (
     Runtime,
     RuntimeLayerBinding,
     Security,
-    Share,
     Storage,
     TaskResources,
     Timeouts,
@@ -86,15 +85,14 @@ class PlatformConfig(_Model):
     backends: dict[str, dict[str, Any]] = Field(default_factory=dict)
     storage: Storage
     # Named read-only roots for external read-only payloads (e.g. an owner's storage shared
-    # read-only with this deployment, or the agent runtime layers). Launch, trial and share
-    # state always stay on `storage`.
+    # read-only with this deployment, or the agent runtime layers). Launch and trial state always
+    # stay on `storage`.
     inputs: dict[str, Storage] = Field(default_factory=dict)
     # Typed agent runtime layer bindings (see AgentRuntime); never interpreted beyond shape and roots.
     agent_runtime: AgentRuntime | None = None
     prepare: Prepare = Prepare()
     platform: PlatformFacts = PlatformFacts()
     probe: Probe = Probe()
-    share: Share = Share()
     registry: Registry = Registry()
     network: Network = Network()
     security: Security = Security()
@@ -333,7 +331,6 @@ class PlatformConfig(_Model):
         return ProbeSettings(
             **self.probe.model_dump(exclude={"external_targets"}),
             external_targets=tuple(ExternalTarget(**t.model_dump()) for t in self.probe.external_targets),
-            share_release=self.share.release,
             endpoint=self.backend_settings.endpoint,
             create_timeout_s=self.timeouts.create,
             ttl_s=self.reaper.trial_ttl,
@@ -426,7 +423,6 @@ class PlatformConfig(_Model):
     def trial_settings(self) -> TrialSettings:
         t = self.timeouts
         return TrialSettings(
-            share_release=self.share.release,
             external=self.network.policy(),
             ttl_s=self.reaper.trial_ttl,
             create_timeout_s=t.create,
@@ -509,7 +505,7 @@ def platform_key(value: str, storage: StorageSettings) -> str:
         raise ValueError("PVC storage requires an explicit pvc:<claim>/<subpath>/... platform root")
     key = relative_path(key)
     if key.split("/")[0] in RESERVED:
-        raise ValueError("a platform root cannot overlap runtime or shared-tools storage")
+        raise ValueError("a platform root cannot overlap the runtime's own storage")
     return key
 
 
@@ -551,7 +547,6 @@ __all__ = [
     "Runtime",
     "RuntimeLayerBinding",
     "Security",
-    "Share",
     "Storage",
     "TaskResources",
     "Timeouts",

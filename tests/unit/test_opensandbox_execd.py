@@ -509,6 +509,18 @@ async def test_process_logs_read_is_retried(clock: ManualClock) -> None:
 
 
 @pytest.mark.asyncio
+async def test_make_dir_posts_the_octal_mode_to_the_identity_route(clock: ManualClock) -> None:
+    captured: list[tuple[str, str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(200)
+
+    await clock.run(_execd(handler, clock).make_dir("/.flotilla/bin", mode=0o755, uid=0, gid=0))
+    assert captured == [("POST", f"{identity_prefix(0, 0)}/directories", {"/.flotilla/bin": {"mode": 755}})]
+
+
+@pytest.mark.asyncio
 async def test_write_file_fixed_length_multipart_to_identity_route(clock: ManualClock) -> None:
     captured: dict[str, object] = {}
 

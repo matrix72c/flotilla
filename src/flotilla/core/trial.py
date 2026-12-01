@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from flotilla._io import owned_io
 from flotilla.core import hosts, labels, network, process, volumes
@@ -14,7 +14,6 @@ from flotilla.core.reaper import Reaper
 from flotilla.core.waiting import Expired, run_all, wait_running, within
 from flotilla.models.plan import TrialPlan, TrialVolume
 from flotilla.platform.base import (
-    RUNTIME_MOUNT,
     Clock,
     ErrorCategory,
     ExternalPolicy,
@@ -22,16 +21,15 @@ from flotilla.platform.base import (
     InstanceHandle,
     InstanceSpec,
     Platform,
-    SharedVolume,
     Stage,
     at_stage,
 )
 from flotilla.platform.fileroot import pack_dir
-from flotilla.platform.sandbox_root import SandboxRoot
+from flotilla.platform.sandbox_root import BUSYBOX, SandboxRoot, install_busybox
 
 log = logging.getLogger(__name__)
 
-ENTRYPOINT = (process.BUSYBOX, "sleep", "2147483647")  # placeholder entrypoint
+ENTRYPOINT = ("tail", "-f", "/dev/null")  # placeholder entrypoint, the image's own `tail`
 HOSTS_PATH = "/etc/hosts"
 # Waits before each recreation of a unit whose create failed. Platform trouble comes in windows of minutes, and a
 # retry that waits for nothing lands in the same one.
@@ -42,7 +40,6 @@ RECREATE_DELAYS_S = (30.0, 60.0, 120.0, 240.0)
 class TrialSettings:
     """`[timeouts]` and the deployment parameters used by a trial."""
 
-    share_release: str  # pinned share release
     external: ExternalPolicy  # caller egress policy `[network] external`
     ttl_s: int = 6 * 3600  # platform TTL per instance; capped at the deployment max_ttl_seconds
     create_timeout_s: float = 600.0
@@ -51,7 +48,7 @@ class TrialSettings:
     wire_timeout_s: float = 60.0
     hosts_timeout_s: float = 30.0
     upload_timeout_s: float = 300.0
-    scratch_dir: str = "/tmp"  # in-sandbox transfer scratch; a read-only root uses the runtime mount
+    scratch_dir: str = "/tmp"  # in-sandbox transfer scratch; a read-only root uses its /.flotilla tmpfs
     prepare_timeout_s: float = 600.0
     start_slack_s: float = 120.0
     start_max_s: float = 1800.0
@@ -114,7 +111,7 @@ class Trial:
 
     async def start(self) -> Ready:
         s = self._settings
-        if self._plan.volumes or any(u.readonly_rootfs for u in self._plan.units.values()):
+        if self._plan.volumes:
             await self._stage("prepare", s.prepare_timeout_s, self._prepare)
         await self._stage("create", s.create_timeout_s, self._create_all)
         # A single-unit trial has no peer to look up: skip the address round-trip and the hosts
@@ -202,7 +199,7 @@ class Trial:
         await self._anchor.root.write(staging, data, mode=0o644, uid=0, gid=0, stage="prepare")
         try:
             result = await self._anchor.root.execute(
-                (process.BUSYBOX, "tar", "-xf", self._anchor.root.path(staging), "-C", self._anchor.root.path(key)),
+                (BUSYBOX, "tar", "-xf", self._anchor.root.path(staging), "-C", self._anchor.root.path(key)),
                 timeout_s=self._settings.prepare_timeout_s,
                 stage="prepare",
             )
@@ -225,7 +222,7 @@ class Trial:
         if not spec.uploads:
             return
         unit_root = SandboxRoot(self._platform, self._handles[unit], "/", clock=self._clock)
-        scratch_dir = RUNTIME_MOUNT if spec.readonly_rootfs else self._settings.scratch_dir
+        scratch_dir = volumes.scratch_dir(spec, self._settings.scratch_dir)
         # Within a unit the plan's order holds: an outer target is uploaded before a nested one.
         for upload in spec.uploads:
             source = None if upload.source is None else self._plan.task_dir / upload.source
@@ -266,21 +263,14 @@ class Trial:
                 await self._clock.sleep(wait_s)
 
     async def _create_once(self, unit: str) -> None:
-        spec = self._specs[unit]
-        if spec.readonly_rootfs:
-            # A fresh directory per create attempt prevents a still-deleting predecessor
-            # from sharing framework files with its replacement. The trial owns cleanup.
-            base = volumes.trial_key(self._anchor.launch_id, self._trial_id)
-            key = f"{base}/_runtime/{uuid.uuid4().hex}"
-            await self._anchor.root.mkdir(key, stage="create")
-            ctx = self._plan.units[unit].context
-            await self._anchor.root.chown(key, ctx.uid, ctx.gid, stage="create")
-            spec = replace(spec, volumes=(*spec.volumes, SharedVolume(key, RUNTIME_MOUNT, False)))
-        handle = await self._reaper.create(self._trial_id, unit, spec)
+        """Create the unit, wait until it runs, and write BusyBox into it: the image does not ship one, and every
+        command the unit runs goes through it."""
+        handle = await self._reaper.create(self._trial_id, unit, self._specs[unit])
         self._handles[unit] = handle
         await wait_running(
             self._platform, self._clock, handle.iid, stage="create", pending_limit_s=self._settings.pending_timeout_s
         )
+        await install_busybox(self._platform, handle)
 
     def _spec(self, unit: str) -> InstanceSpec:
         u = self._plan.units[unit]
@@ -290,18 +280,12 @@ class Trial:
             labels=self._labels(unit),
             timeout_seconds=self._ttl,
             resources=u.resources,
-            volumes=volumes.unit_volumes(
-                self._plan,
-                unit,
-                share_release=self._settings.share_release,
-                launch_id=self._anchor.launch_id,
-                trial_id=self._trial_id,
-            ),
+            volumes=volumes.unit_volumes(self._plan, unit, launch_id=self._anchor.launch_id, trial_id=self._trial_id),
             external=network.external_policy(self._plan, unit, self._settings.external),
             privileged=u.privileged_runtime,
             devices=u.devices,
             readonly_rootfs=u.readonly_rootfs,
-            tmpfs_mounts=u.tmpfs_mounts,
+            tmpfs_mounts=(*u.tmpfs_mounts, *volumes.framework_tmpfs(u)),
             shm_size_bytes=u.shm_size_bytes,
             group=self._group if unit in self._grouped else None,
         )

@@ -273,7 +273,6 @@ class Anchor:
 
     def _sandbox_root(self, prefix: str) -> SandboxRoot:
         s = self._settings
-        others = tuple(m for m in (s.mount_path, s.inputs_mount_path) if m != prefix)
         return SandboxRoot(
             self._platform,
             self._current(),
@@ -282,7 +281,6 @@ class Anchor:
             lease=self,
             timeout_s=s.exec_timeout_s,
             tool_env=s.management_env,
-            other_mounts=others,
             label="anchor",
         )
 

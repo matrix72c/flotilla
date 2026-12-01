@@ -43,7 +43,6 @@ from flotilla.runtime.types import (
     ServiceInfo,
     require_timeout,
 )
-from flotilla.share.release import ReleaseError, check_release, ensure_builtin_release
 
 
 def invalid(message: str) -> FlotillaError:
@@ -139,12 +138,6 @@ class Manager:
         for name in sorted(self.cfg.inputs):
             if not await self.anchor.input_root(name).exists("", stage="prepare"):
                 raise invalid(f"input storage root {name!r} does not exist")
-        try:
-            if self.cfg.share.builtin:
-                await ensure_builtin_release(self.anchor.root)
-            await check_release(self.anchor.root, self.cfg.share.release, expected_sha256=self.cfg.share.release_sha256)
-        except ReleaseError as exc:
-            raise invalid(f"pinned share release failed its startup check: {exc}") from exc
         self.launch_directory_attempted = True
         await self.anchor.root.mkdir(f"launches/{self.launch_id}", stage="prepare")
         self.started = True

@@ -20,7 +20,6 @@ from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 SETTINGS = ProbeSettings(
     image="reg/unit@sha256:" + "b" * 64,
-    share_release="r1",
     endpoint="http://os.test",
 )
 

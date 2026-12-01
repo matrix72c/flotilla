@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import logging
-import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal
 
 from flotilla.core import labels
@@ -28,17 +27,6 @@ class GcReport:
     mode: Literal["anchor", "platform"] = "anchor"
     # Platform-only mode: launches whose instances are gone but whose `launches/<id>` was not removed.
     directories_skipped: frozenset[str] = frozenset()
-
-
-# Staging names end in `.<unix seconds>.<12 hex>`; anything else is listed, never deleted.
-_STAGED = re.compile(r"\.(\d{9,11})\.[0-9a-f]{12}$")
-STAGING_DIRS = ("share/staging",)
-
-
-@dataclass(frozen=True)
-class StagingReport:
-    removed: tuple[str, ...] = ()
-    unrecognized: tuple[str, ...] = field(default=())  # no timestamp in the name: may belong to another tool
 
 
 class Gc:
@@ -133,26 +121,6 @@ class Gc:
     async def _labelled_launches(self) -> set[str]:
         units = await self._platform.list({labels.ROLE: labels.ROLE_UNIT})
         return {st.labels[labels.LAUNCH] for st in units if labels.LAUNCH in st.labels}
-
-    async def collect_staging(self, max_age_s: float) -> StagingReport:
-        """Remove staging entries older than `max_age_s` (by the timestamp in their names). Anchor mode."""
-        if self._root is None:
-            raise ValueError("staging collection needs an anchor")
-        now = self._clock.now().timestamp()
-        removed: list[str] = []
-        unrecognized: list[str] = []
-        for directory in STAGING_DIRS:
-            if not await self._root.exists(directory, stage="run"):
-                continue
-            for name in sorted(await self._root.list(directory, stage="run")):
-                key = f"{directory}/{name}"
-                match = _STAGED.search(name)
-                if match is None:
-                    unrecognized.append(key)
-                elif now - int(match.group(1)) >= max_age_s:
-                    await self._root.remove(key, stage="run")
-                    removed.append(key)
-        return StagingReport(tuple(removed), tuple(unrecognized))
 
     async def _remove_launch(self, launch: str, *, until: float | None = None) -> bool:
         """Delete all of the launch's instances (empty listing after `until`), then its directory.

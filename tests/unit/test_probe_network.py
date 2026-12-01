@@ -25,7 +25,6 @@ from flotilla.testing.platform import FakePlatform, ManualClock
 
 SETTINGS = ProbeSettings(
     image="r/probe@sha256:" + "1" * 64,
-    share_release="r1",
     endpoint="http://os.test",
 )
 

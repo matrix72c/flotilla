@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from flotilla.core import network
+from flotilla.core import network, volumes
 from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import Capabilities
 
@@ -27,9 +27,8 @@ def admission_errors(plan: TrialPlan, caps: Capabilities, *, disable_internet: b
                 volume_paths=tuple(m.target for m in unit.mounts)
                 + tuple(m.mount_path for m in plan.external_mounts.get(name, ())),
                 shm_size_bytes=unit.shm_size_bytes,
+                framework_tmpfs=volumes.framework_tmpfs(unit),
             )
-            if unit.readonly_rootfs and not caps.shared_volume:
-                raise ValueError("readonly_rootfs requires shared storage for framework scratch space")
         except ValueError as exc:
             yield f"{name}: {exc}"
         if unit.mounts and not caps.shared_volume:

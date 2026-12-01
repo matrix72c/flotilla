@@ -117,7 +117,7 @@ async def no_auto_mount(run: _Run, mounted: InstanceHandle, privileged: bool) ->
     backing = set()
     for line in before.splitlines():
         fields = line.split()
-        if len(fields) > 6 and fields[4] in ("/.flotilla", "/probe") and "-" in fields:
+        if len(fields) > 6 and fields[4] == "/probe" and "-" in fields:
             backing.add(fields[fields.index("-") + 2])
     if not backing:
         return Evidence(False, "shared mount backing could not be identified")

@@ -376,32 +376,6 @@ async def test_failed_command_is_transient_at_stage(platform: FakePlatform, cloc
 
 
 @pytest.mark.asyncio
-async def test_rename_reports_conflict_when_target_exists(
-    platform: FakePlatform, clock: ManualClock, tree: SharedTree
-) -> None:
-    """`mv -n` exits 0 silently when the target exists, so a concurrent conflict is detected by "source still present".
-
-    Verified on real BusyBox 1.36: `mv -Tn src dest` returns 0 and moves nothing when dest already exists.
-    """
-    anchor = await _started(platform, clock)
-    tree.dirs.update({"share", "share/staging", "share/staging/a", "share/releases", "share/releases/a"})
-    with pytest.raises(FlotillaError) as exc:
-        await anchor.root.rename("share/staging/a", "share/releases/a", stage="prepare")
-    assert exc.value.category is ErrorCategory.INVALID and not exc.value.retryable
-    assert "rename had no effect" in str(exc.value)
-    assert "share/staging/a" in tree.dirs  # source was not moved
-    assert "mv share/staging/a share/releases/a" not in tree.events
-
-
-@pytest.mark.asyncio
-async def test_rename_moves_when_target_absent(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -> None:
-    anchor = await _started(platform, clock)
-    tree.dirs.update({"share/staging/a", "share/releases"})
-    await anchor.root.rename("share/staging/a", "share/releases/a", stage="prepare")
-    assert "share/releases/a" in tree.dirs and "share/staging/a" not in tree.dirs
-
-
-@pytest.mark.asyncio
 async def test_stat_reads_mode_owner_and_size(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -> None:
     """mode/uid/gid/size parsed from `ls -ln -d`."""
     anchor = await _started(platform, clock)
@@ -621,7 +595,6 @@ async def test_stat_retry_wait_stops_on_cancellation_or_deactivation(
         "list",
         "chmod",
         "chown",
-        "rename",
         "exists",
     ],
 )
@@ -640,7 +613,6 @@ async def test_non_stat_operations_never_replay_transport_failures(
         "list": ("source",),
         "chmod": ("dest", 0o755),
         "chown": ("dest", 1, 1),
-        "rename": ("source", "dest"),
         "exists": ("source",),
     }[operation]
     kwargs = {"timeout_s": 10} if operation == "execute" else {}

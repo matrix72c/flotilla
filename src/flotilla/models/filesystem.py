@@ -8,8 +8,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 
-RUNTIME_MOUNT = "/.flotilla-runtime"
-RESERVED_MOUNTS = ("/.flotilla", RUNTIME_MOUNT)
+#: The framework's own directory in every unit (BusyBox, and a read-only-root unit's transfer scratch).
+RESERVED_MOUNTS = ("/.flotilla",)
 
 
 def memory_bytes(value: str) -> int:
@@ -101,10 +101,12 @@ def validate_mounts(
     limits: FilesystemLimits = NO_FILESYSTEM_LIMITS,
     memory: str | None = None,
     shm_size_bytes: int | None = None,
+    framework: tuple[TmpfsMount, ...] = (),
 ) -> None:
-    """`shm_size_bytes` (an explicit `/dev/shm` size) shares the tmpfs memory budget."""
+    """`shm_size_bytes` (an explicit `/dev/shm` size) shares the tmpfs memory budget. `framework` are the
+    framework's own tmpfs mounts on reserved paths: they count toward the mount limit and the memory budget."""
     validate_shm_size(shm_size_bytes)
-    if limits.max_tmpfs_mounts is not None and len(mounts) > limits.max_tmpfs_mounts:
+    if limits.max_tmpfs_mounts is not None and len(mounts) + len(framework) > limits.max_tmpfs_mounts:
         raise ValueError(f"tmpfs mount count exceeds deployment limit {limits.max_tmpfs_mounts}")
     paths = tuple(volume_paths)
     for i, mount in enumerate(mounts):
@@ -115,7 +117,9 @@ def validate_mounts(
             raise ValueError(f"tmpfs path {path} duplicates or overlaps another tmpfs mount")
         if any(overlaps(path, other) for other in paths):
             raise ValueError(f"tmpfs path {path} conflicts with a volume mount")
-    if (mounts or shm_size_bytes) and limits.memory_budget and memory is not None:
-        tmpfs = sum(m.size_bytes if m.size_bytes is not None else unsized_tmpfs_bytes(memory) for m in mounts)
+    if (mounts or framework or shm_size_bytes) and limits.memory_budget and memory is not None:
+        tmpfs = sum(
+            m.size_bytes if m.size_bytes is not None else unsized_tmpfs_bytes(memory) for m in (*mounts, *framework)
+        )
         if tmpfs + (shm_size_bytes or 0) > memory_bytes(memory):
             raise ValueError("tmpfs and shm_size capacities exceed the sandbox requested memory")

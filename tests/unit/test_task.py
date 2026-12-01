@@ -177,7 +177,6 @@ def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
                     "network": {"sandbox_cidrs": ["10.0.0.0/16"]},
                 },
                 "storage": {"host_path": "/mnt/shared"},
-                "share": {"release": "test", "release_sha256": "a" * 64},
             }
         ),
         tmp_path / "platform.toml",

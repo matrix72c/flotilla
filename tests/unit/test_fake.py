@@ -24,6 +24,7 @@ from flotilla.platform.base import (
     ProcessSpec,
     Resources,
     SharedVolume,
+    TmpfsMount,
     Topology,
 )
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
@@ -32,7 +33,7 @@ from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 def _spec(*, labels: dict[str, str] | None = None, timeout: int = 3600) -> InstanceSpec:
     return InstanceSpec(
         image="repo@sha256:abc",
-        entrypoint=("/.flotilla/bin/busybox", "sleep", "2147483647"),
+        entrypoint=("tail", "-f", "/dev/null"),
         labels=labels or {"flotilla/trial": "t1"},
         timeout_seconds=timeout,
         resources=Resources(cpu="1", memory="2Gi"),
@@ -360,6 +361,29 @@ async def test_unit_busybox_reaches_its_mounted_volume(platform: FakePlatform) -
     # Off shared storage the tree is not consulted: the default handler refuses unknown commands.
     with pytest.raises(AssertionError, match="unconfigured fake execution"):
         await platform.exec(unit, _proc((busybox, "rm", "-f", "/tmp/x.tar")))
+
+
+@pytest.mark.asyncio
+async def test_a_unit_runs_busybox_only_once_it_is_written(platform: FakePlatform) -> None:
+    """A unit's image ships no BusyBox: commands naming it fail until it is written; the directory comes first."""
+    unit = await platform.create(_spec(labels={"flotilla/role": "unit"}))
+    busybox = "/.flotilla/bin/busybox"
+    assert (await platform.exec(unit, _proc((busybox, "true")))).exit_code == 127
+    pid = await platform.start_process(unit, _proc((busybox, "sh")))
+    status = await platform.process_status(unit, pid)
+    assert not status.running and status.exit_code == 255 and status.error
+    await platform.make_dir(unit, "/.flotilla/bin", mode=0o755, uid=0, gid=0)
+    await platform.write_file(unit, busybox, b"bb", mode=0o755, uid=0, gid=0)
+    assert (await platform.exec(unit, _proc((busybox, "true")))).exit_code == 0
+    assert platform.calls["make_dir"] == 1
+
+
+@pytest.mark.asyncio
+async def test_make_dir_on_a_read_only_root_lands_only_on_tmpfs(platform: FakePlatform) -> None:
+    unit = await platform.create(replace(_spec(), readonly_rootfs=True, tmpfs_mounts=(TmpfsMount("/.flotilla", 1024),)))
+    await platform.make_dir(unit, "/.flotilla/bin", mode=0o755, uid=0, gid=0)
+    with pytest.raises(FlotillaError, match="read-only"):
+        await platform.make_dir(unit, "/opt/x", mode=0o755, uid=0, gid=0)
 
 
 @pytest.mark.asyncio

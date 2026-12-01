@@ -1,4 +1,4 @@
-"""The pinned BusyBox build: the Anchor image ships it and the built-in share republishes it."""
+"""The pinned BusyBox build: the package ships it as `bin/busybox` and the Anchor image is built with it."""
 
 from __future__ import annotations
 

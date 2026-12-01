@@ -112,6 +112,7 @@ async def test_readonly_directory_transfers_use_scratch_and_preserve_environment
                 unit,
                 readonly_rootfs=True,
                 tmpfs_mounts=(TmpfsMount("/tmp", 1024**2),),
+                resources=Resources(cpu="1", memory="1Gi"),  # room for the framework's /.flotilla tmpfs
                 context=replace(unit.context, uid=1000, gid=1001),
             )
         },
@@ -129,7 +130,7 @@ async def test_readonly_directory_transfers_use_scratch_and_preserve_environment
         if len(proc.argv) > 3 and proc.argv[1] == "tar":
             calls.append(proc)
             path = proc.argv[3]
-            assert path.startswith("/.flotilla-runtime/flotilla-")
+            assert path.startswith("/.flotilla/flotilla-")
             assert proc.uid == 1000 and proc.gid == 1001
             assert "TMPDIR" not in proc.env
             if proc.argv[2] == "-cf":
