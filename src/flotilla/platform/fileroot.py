@@ -14,7 +14,7 @@ from typing import Protocol, runtime_checkable
 from flotilla._io import owned_io
 from flotilla.models.platform import ErrorCategory, FlotillaError, Stage
 
-MAX_TRANSFER_BYTES = 512 * 1024 * 1024
+MAX_TRANSFER_BYTES = 512 * 1024 * 1024  # one file put through the file interface, or one archive fetched
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,47 @@ class FileStat:
     uid: int
     gid: int
     size: int
+
+
+@dataclass(frozen=True)
+class TreeEntry:
+    """One entry of a local tree put into a file root: its path below the tree's root and its permission bits."""
+
+    parts: tuple[str, ...]
+    mode: int
+    is_dir: bool
+
+
+def scan_tree(source: Path) -> tuple[TreeEntry, ...]:
+    """The local file or directory `source` and everything below it, parents before children.
+
+    The first entry is `source` itself (`parts == ()`). Links and special files are refused, and so is any one
+    file over `MAX_TRANSFER_BYTES`; a directory may be any size.
+    """
+    info = source.lstat()
+    if stat.S_ISREG(info.st_mode):
+        if info.st_size > MAX_TRANSFER_BYTES:
+            raise ValueError("file exceeds transfer limit")
+        return (TreeEntry((), info.st_mode & 0o7777, False),)
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError("directory transfer requires a real directory or a regular file")
+    entries = [TreeEntry((), info.st_mode & 0o7777, True)]
+    for current, dirs, files in os.walk(source, followlinks=False):
+        for name in sorted(dirs):
+            path = Path(current) / name
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("directory transfers reject links and special files")
+            entries.append(TreeEntry(path.relative_to(source).parts, info.st_mode & 0o7777, True))
+        for name in sorted(files):
+            path = Path(current) / name
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("directory transfers reject links and special files")
+            if info.st_size > MAX_TRANSFER_BYTES:
+                raise ValueError("file exceeds transfer limit")
+            entries.append(TreeEntry(path.relative_to(source).parts, info.st_mode & 0o7777, False))
+    return tuple(entries)
 
 
 def key_parts(key: str) -> list[str]:
@@ -62,12 +103,11 @@ class FileRoot(Protocol):
         """Content of one file."""
         ...
 
-    async def put_tree(
-        self, source: Path | None, key: str, *, uid: int, gid: int, stage: Stage, scratch_dir: str = "/tmp"
-    ) -> None:
-        """Place a local directory into directory `key`, or a local file at `key` itself, written as `uid:gid`.
+    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int, stage: Stage) -> None:
+        """Place a local file or directory into the root, written as `uid:gid`: a directory source into directory
+        `key`, a file source at `key` itself. `source=None` only creates the empty directory `key`.
 
-        `source=None` only creates the empty directory. `scratch_dir` is where a sandbox root stages the archive.
+        Entries keep their permission bits; links and special files are refused.
         """
         ...
 
@@ -107,24 +147,10 @@ def pack_dir(root: Path) -> bytes:
 
 
 def _neutral_owner(info: tarfile.TarInfo) -> tarfile.TarInfo:
-    # Client-side uids are meaningless on the platform; extraction under a unit identity sets the
-    # real owner anyway, and the anchor's root extraction would otherwise honor them.
+    # Client-side uids are meaningless on the platform; extraction under a unit identity sets the real owner.
     info.uid = 0
     info.gid = 0
     return info
-
-
-def pack_file(path: Path, name: str) -> bytes:
-    """One regular file as a single-member archive, which extracts to `name` in a target parent."""
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("file transfer requires a real file")
-    info = path.stat()
-    if info.st_size > MAX_TRANSFER_BYTES:
-        raise ValueError("file exceeds transfer limit")
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as archive:
-        archive.add(path, arcname=name, recursive=False, filter=_neutral_owner)
-    return buf.getvalue()
 
 
 def unpack_dir(data: bytes, root: Path) -> None:
@@ -181,34 +207,28 @@ class LocalRoot:
         await owned_io(path.mkdir, parents=True, exist_ok=True)
 
     async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int, stage: Stage) -> None:
-        path = self._local(key)
-
-        def write() -> None:
-            path.write_bytes(data)
-            info = path.stat()
-            if (info.st_uid, info.st_gid) != (uid, gid):
-                os.chown(path, uid, gid)
-            path.chmod(mode)  # last: chown may clear setuid/setgid
-
-        await owned_io(write)
+        await owned_io(_put_file, self._local(key), data, mode, uid, gid)
 
     async def read(self, key: str, *, stage: Stage) -> bytes:
         path = self._local(key)
         return await owned_io(path.read_bytes)
 
-    async def put_tree(
-        self, source: Path | None, key: str, *, uid: int, gid: int, stage: Stage, scratch_dir: str = "/tmp"
-    ) -> None:
+    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int, stage: Stage) -> None:
         target = self._local(key)
 
         def put() -> None:
             if source is None:
-                target.mkdir(parents=True, exist_ok=True)
+                _make_dir(target, 0o755, uid, gid)
             elif source.is_file():
-                data = pack_file(source, target.name)
-                unpack_dir(data, target.parent)
+                _make_dir(target.parent, 0o755, uid, gid)
+                _put_file(target, source.read_bytes(), scan_tree(source)[0].mode, uid, gid)
             else:
-                unpack_dir(pack_dir(source), target)
+                for entry in scan_tree(source):
+                    path = target.joinpath(*entry.parts)
+                    if entry.is_dir:
+                        _make_dir(path, entry.mode, uid, gid)
+                    else:
+                        _put_file(path, source.joinpath(*entry.parts).read_bytes(), entry.mode, uid, gid)
 
         await owned_io(put)
 
@@ -233,3 +253,20 @@ class LocalRoot:
     async def list(self, key: str, *, stage: Stage) -> list[str]:
         path = self._local(key)
         return sorted(await owned_io(os.listdir, path))
+
+
+def _put_file(path: Path, data: bytes, mode: int, uid: int, gid: int) -> None:
+    path.write_bytes(data)
+    info = path.stat()
+    if (info.st_uid, info.st_gid) != (uid, gid):
+        os.chown(path, uid, gid)
+    path.chmod(mode)  # last: chown may clear setuid/setgid
+
+
+def _make_dir(path: Path, mode: int, uid: int, gid: int) -> None:
+    """Like `mkdir -p` done for `uid:gid`: a directory that exists already keeps its mode and owner."""
+    created = not path.exists()
+    path.mkdir(parents=True, exist_ok=True)
+    if created:
+        os.chown(path, uid, gid)
+        path.chmod(mode)

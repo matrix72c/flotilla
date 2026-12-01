@@ -476,7 +476,7 @@ def test_unit_volumes_follow_mount_order() -> None:
                 ),
             )
         },
-        volumes=(TrialVolume("static", owner=(33, 33)), TrialVolume("binds/0", copy_from="binds/0")),
+        volumes=(TrialVolume("static"), TrialVolume("binds/0", copy_from="binds/0")),
     )
     plan.validate()
     vols = volumes.unit_volumes(plan, "app", launch_id="L1", trial_id="t1")

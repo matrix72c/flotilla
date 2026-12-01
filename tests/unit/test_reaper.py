@@ -19,6 +19,7 @@ from flotilla.platform.base import (
     InstanceSpec,
     InstanceStatus,
     Resources,
+    SharedVolume,
 )
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
@@ -35,6 +36,19 @@ def _spec(trial: str, unit: str, launch: str = "L1") -> InstanceSpec:
         timeout_seconds=3600,
         resources=Resources(cpu="1", memory="2Gi"),
         volumes=(),
+        external=ExternalPolicy(mode="none"),
+    )
+
+
+def _storage_spec(trial: str, launch: str = "L1") -> InstanceSpec:
+    """The trial's storage sandbox: the management image, the trial's directory mounted writable, no network."""
+    return InstanceSpec(
+        image="anchor@sha256:abc",
+        entrypoint=("/bin/sleep", "2147483647"),
+        labels={labels.LAUNCH: launch, labels.TRIAL: trial, labels.ROLE: labels.ROLE_STORAGE},
+        timeout_seconds=600,
+        resources=Resources(cpu="0.5", memory="512Mi"),
+        volumes=(SharedVolume(key=f"launches/{launch}/{trial}", mount_path="/flotilla-root", read_only=False),),
         external=ExternalPolicy(mode="none"),
     )
 
@@ -68,8 +82,12 @@ def reaper(platform: FakePlatform, clock: ManualClock, anchor: Anchor) -> Reaper
     return Reaper(platform, clock, anchor, Deleter(platform, clock), SETTINGS)
 
 
-def _units(platform: FakePlatform) -> list[str]:
-    return sorted(s.iid for s in platform.instances() if s.labels.get(labels.ROLE) == labels.ROLE_UNIT)
+def _units(platform: FakePlatform, role: str = labels.ROLE_UNIT) -> list[str]:
+    return sorted(s.iid for s in platform.instances() if s.labels.get(labels.ROLE) == role)
+
+
+def _storage(platform: FakePlatform) -> list[str]:
+    return _units(platform, labels.ROLE_STORAGE)
 
 
 async def _drain(clock: ManualClock, reaper: Reaper, trial: str) -> None:
@@ -392,7 +410,6 @@ async def test_failed_create_with_instance_is_swept(
     # the instance exists. No reconciliation, but release must sweep.
     tree = SharedTree(platform)
     reaper.track("t1")
-    reaper.add_dir("t1", "launches/L1/t1")
     platform.inject_create_then_fail(_err(category))
     with pytest.raises(FlotillaError) as exc:
         await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
@@ -401,7 +418,7 @@ async def test_failed_create_with_instance_is_swept(
     reaper.release("t1")
     await _drain(clock, reaper, "t1")
     assert orphan not in _units(platform)
-    assert tree.events == ["rm launches/L1/t1"]  # directory removed only after everything is deleted
+    assert tree.events == []  # a trial's directories on shared storage are `flotilla gc`'s, never the reaper's
 
 
 @pytest.mark.asyncio
@@ -472,47 +489,39 @@ async def test_delete_not_confirmed_while_still_visible(
 
 
 @pytest.mark.asyncio
-async def test_dirs_removed_only_after_instances_gone(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, monkeypatch: pytest.MonkeyPatch
+async def test_storage_sandbox_needs_its_own_labels_and_is_deleted_on_release(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper
 ) -> None:
-    tree = SharedTree(platform)
-    events = tree.events
     reaper.track("t1")
-    reaper.add_dir("t1", "launches/L1/t1")
-    a = await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
-    b = await clock.run(reaper.create("t1", "db", _spec("t1", "db")))
-    original = platform.delete
-
-    async def logged_delete(iid: str) -> None:
-        await original(iid)
-        events.append(f"delete {iid}")
-
-    monkeypatch.setattr(platform, "delete", logged_delete)
+    with pytest.raises(ValueError):
+        await clock.run(reaper.create_storage("t1", _spec("t1", "web")))  # a unit's labels, not a storage sandbox's
+    assert not _units(platform) and not _storage(platform)
+    handle = await clock.run(reaper.create_storage("t1", _storage_spec("t1")))
+    assert _storage(platform) == [handle.iid] and not _units(platform)
     reaper.release("t1")
     await _drain(clock, reaper, "t1")
-    assert sorted(events[:2]) == sorted([f"delete {a.iid}", f"delete {b.iid}"])
-    assert events[2:] == ["rm launches/L1/t1"]
+    assert not _storage(platform)
+    assert reaper.completed["t1"].clean
 
 
 @pytest.mark.asyncio
-async def test_dirs_kept_when_instances_not_confirmed(
-    platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+async def test_storage_sandbox_of_unknown_create_outcome_is_not_reconciled_but_swept(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper
 ) -> None:
-    a = Anchor(platform, clock, "L1", ANCHOR)
-    await clock.run(a.start())
-    reaper = Reaper(platform, clock, a, Deleter(platform, clock, retry_deadline_s=60.0), SETTINGS)
-    tree = SharedTree(platform)
+    """Nothing waits for a lost response to a create that only a moment's work needs; the sweep on release
+    still removes what the platform may have made."""
     reaper.track("t1")
-    reaper.add_dir("t1", "launches/L1/t1")
-    await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
-    _fail_deletes_except(monkeypatch, platform, keep=a.iid)
+    lists = platform.calls["list"]
+    platform.inject_create_then_fail(_err(ErrorCategory.TRANSIENT))
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(reaper.create_storage("t1", _storage_spec("t1")))
+    assert exc.value.stage == "create" and exc.value.retryable
+    assert platform.calls["list"] == lists
+    [orphan] = _storage(platform)
     reaper.release("t1")
     await _drain(clock, reaper, "t1")
-    assert tree.events == []  # instances not fully deleted, directory untouched
-    record = reaper.completed["t1"]
-    assert record.reason == "delete_unconfirmed" and record.error  # the last deletion error explains it
-    assert len(record.error) <= 300
-    assert not await clock.run(reaper.close())  # leftovers, not a clean exit
+    assert orphan not in _storage(platform)
+    assert reaper.completed["t1"].clean
 
 
 @pytest.mark.asyncio

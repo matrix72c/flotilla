@@ -12,7 +12,7 @@ import dataclasses
 import ipaddress
 import json
 from collections.abc import Callable, Coroutine
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -73,7 +73,7 @@ def _platform(
     group_extension: str | None = None,
     settings: NetworkSettings = SETTINGS,
     filesystem: FilesystemSettings = UPSTREAM_FILESYSTEM,
-    volume_ownership: bool = False,
+    volume_ownership: tuple[Literal["ordinary", "privileged"], ...] = (),
 ) -> OpenSandboxPlatform:
     return build(
         endpoint="http://os.test",
@@ -139,6 +139,7 @@ async def test_create_builds_request_body(clock: ManualClock, caps: Capabilities
 
     handle = await clock.run(_platform(handler, clock, caps=caps).create(_spec("db")))
     assert handle == InstanceHandle(iid="sb-1")
+    assert handle.mount_ownership_declared is False
     (request,) = requests
     assert request.url.path == "/v1/sandboxes"
     assert request.headers.get("OPEN-SANDBOX-API-KEY") == "ak:secret"
@@ -169,52 +170,66 @@ async def test_create_builds_request_body(clock: ManualClock, caps: Capabilities
     assert "ports" not in body  # only added via the deployment's create_fields
 
 
-@pytest.mark.asyncio
-async def test_create_declares_volume_ownership_when_enabled(clock: ManualClock, caps: Capabilities) -> None:
-    spec = dataclasses.replace(
-        _spec("db"),
-        volumes=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, owner=(33, 33)),),
-    )
-    body = await _create_body(clock, caps, spec, volume_ownership=True)
-    assert body["volumes"] == [
-        {
-            "name": "v0",
-            "host": {"path": "/mnt/shared"},
-            "mountPath": "/srv",
-            "readOnly": False,
-            "subPath": "launches/L/t/data",
-            "uid": 33,
-            "gid": 33,
-            "mode": "0755",
-        }
-    ]
+_Classes = tuple[Literal["ordinary", "privileged"], ...]
+_OWNED_MOUNT = {"name": "v0", "host": {"path": "/mnt/shared"}, "mountPath": "/srv", "readOnly": False}
+_DECLARED = {"subPath": "launches/L/t/data", "uid": 33, "gid": 33, "mode": "0755"}
+_PLAIN = {"subPath": "launches/L/t/data"}
+
+
+async def _create_handle(
+    clock: ManualClock, caps: Capabilities, spec: InstanceSpec, **platform_kwargs: Any
+) -> tuple[dict[str, Any], InstanceHandle]:
+    """The first volume entry of one create and the handle it returned."""
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "x"})
+
+    handle = await clock.run(_platform(handler, clock, caps=caps, **platform_kwargs).create(spec))
+    (body,) = bodies
+    return body["volumes"][0], handle
 
 
 @pytest.mark.asyncio
-async def test_create_skips_volume_ownership_on_sysbox_runtimes(clock: ManualClock, caps: Capabilities) -> None:
-    """The create API refuses the declaration under sysbox; the runtime an instance actually gets
-    decides, so a privileged kata instance still declares."""
+@pytest.mark.parametrize(
+    ("privileged", "classes", "declared"),
+    [
+        (False, ("ordinary",), True),
+        (False, ("privileged",), False),
+        (True, ("ordinary",), False),
+        (True, ("privileged",), True),
+        (True, ("ordinary", "privileged"), True),
+        (False, (), False),
+    ],
+)
+async def test_create_declares_volume_ownership_by_instance_class(
+    clock: ManualClock, caps: Capabilities, privileged: bool, classes: _Classes, declared: bool
+) -> None:
+    """The deployment names the classes whose create declares; which runtime the platform then gives an instance
+    is not something flotilla reads."""
     spec = dataclasses.replace(
         _spec("db"),
-        privileged=True,
+        privileged=privileged,
         volumes=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, owner=(33, 33)),),
     )
-    sysbox = await _create_body(
-        clock, caps, spec, volume_ownership=True, privileged_extensions={"runtimeClassName": "sysbox-runc"}
-    )
-    assert sysbox["volumes"] == [
-        {
-            "name": "v0",
-            "host": {"path": "/mnt/shared"},
-            "mountPath": "/srv",
-            "readOnly": False,
-            "subPath": "launches/L/t/data",
-        }
-    ]
-    kata = await _create_body(
-        clock, caps, spec, volume_ownership=True, privileged_extensions={"runtimeClassName": "kata"}
-    )
-    assert kata["volumes"][0]["uid"] == 33 and kata["volumes"][0]["mode"] == "0755"
+    entry, handle = await _create_handle(clock, caps, spec, volume_ownership=classes)
+    assert entry == _OWNED_MOUNT | (_DECLARED if declared else _PLAIN)
+    assert handle == InstanceHandle(iid="x", mount_ownership_declared=declared)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("classes", [("ordinary",), ("privileged",), ("ordinary", "privileged")])
+async def test_management_profile_never_declares_volume_ownership(
+    clock: ManualClock, caps: Capabilities, classes: _Classes
+) -> None:
+    for unit in ("task", "probe", "gc"):
+        spec = dataclasses.replace(_spec(unit), profile="management")
+        entry, handle = await _create_handle(
+            clock, caps, spec, volume_ownership=classes, management_extensions={"runtimeClassName": "kata"}
+        )
+        assert entry == _OWNED_MOUNT | _PLAIN, unit
+        assert handle == InstanceHandle(iid="x"), unit
 
 
 @pytest.mark.asyncio

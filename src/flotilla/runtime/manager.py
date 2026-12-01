@@ -467,7 +467,6 @@ class Manager:
             await asyncio.gather(*run.terminations.values(), return_exceptions=True)
         record = await self.reaper.wait(eid)
         if not record.instances and not record.uncertain and not run.reservation_returned:
-            # Directories left behind hold no instance budget: the reservation goes back with the instances.
             run.reservation_returned = True
             self.reserved -= run.reservation
         if record.clean:
@@ -574,7 +573,7 @@ class Manager:
         try:
             async with asyncio.timeout(timeout):
                 await self.drain(timeout)
-                # A release may have failed while NFS handles were still open.
+                # A release may have left instances whose deletion was not confirmed.
                 # Retry retained ownership once before retiring the anchor, within
                 # the same close deadline. Persistent failures remain in the report.
                 for eid in tuple(self.failed_runs):

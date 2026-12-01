@@ -431,7 +431,6 @@ class PlatformConfig(_Model):
             wire_timeout_s=t.wire,
             hosts_timeout_s=t.hosts,
             upload_timeout_s=t.upload,
-            scratch_dir=self.transfer.scratch_dir,
             prepare_timeout_s=t.prepare,
             start_max_s=t.start_max,
             process_poll_s=self.process.poll_interval,

@@ -140,35 +140,6 @@ async def test_cleanup_failure_preserves_budget_and_reports_instances(
 
 
 @pytest.mark.asyncio
-async def test_directory_cleanup_failure_is_not_success(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-) -> None:
-    from flotilla.runtime.types import CleanupError
-
-    cfg, platform, _ = deployment
-    original_exec = platform.exec_handler
-
-    def fail_remove(iid: str, proc: ProcessSpec) -> ExecResult:
-        if proc.argv[0] == "rm" and "owned-directory" in proc.argv[-1]:
-            return ExecResult(1, b"", b"permission denied")
-        return original_exec(iid, proc)
-
-    fleet = Flotilla(config=cfg)
-    with pytest.raises(CleanupError) as failed:
-        async with fleet:
-            env = await open_fixture(fleet, RunRequest(task(), "dir-failure"))
-
-            async def add_directory(manager: Manager) -> None:
-                manager.reaper.add_dir(env.id, f"launches/{manager.launch_id}/owned-directory")
-
-            await fleet._call(add_directory)
-            platform.set_exec_handler(fail_remove)
-            await env.release()
-            assert not (await fleet.drain(2)).clean
-    assert failed.value.report.remaining[0].directories
-
-
-@pytest.mark.asyncio
 async def test_cancel_during_ready_delivery_does_not_orphan(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,

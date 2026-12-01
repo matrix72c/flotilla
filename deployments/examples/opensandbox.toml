@@ -13,6 +13,10 @@ credential_env = "FLOTILLA_OPENSANDBOX_CREDENTIAL"
 # Optional deployment extension: enable only when the backend supports sandboxGroup. It keeps
 # each multi-service trial in one cluster (one generated UUID per trial, not a node pin).
 # group_extension = "sandboxGroup"
+# Classes of instance whose writable volumes declare the service's uid/gid/mode, so the platform creates the
+# mount point owned by the service: "ordinary" and/or "privileged". Enable only what the platform accepts; a
+# class left out has its volumes' owner arranged by the trial itself.
+# volume_ownership = ["ordinary"]
 
 [opensandbox.network]
 # Default. For a deployment whose IP rules apply only to external addresses, explicitly set

@@ -54,22 +54,32 @@ training configuration.
 
 ## How task files reach a sandbox
 
-Bind sources under `environment/` — directories or single files — are uploaded by the client into
-each sandbox that references them, before that sandbox's services start:
+Bind sources under `environment/` — directories or single files — are written by the client into
+each sandbox that references them, before that sandbox's services start. Each file is one request on
+the platform's file interface, written as that sandbox's application identity with the permission
+bits it has in the task directory; links and special files are refused.
 
 - A bind group every reference reads, or exactly one service references, is uploaded per sandbox —
   the same bytes everywhere, owned by that sandbox's application identity. A source that is a
   single file always takes this shape, however many references it has. A target nested inside a
-  writable volume mount uploads into the live mount, as Docker mounts a bind over a volume.
+  writable volume mount is written into the live mount, as Docker mounts a bind over a volume.
 - A bind group with a writer referenced by two or more services keeps live sharing: it becomes
-  trial-owned shared storage, seeded by the client through the Anchor, and mounted into each
-  referencing sandbox.
+  trial-owned shared storage, copied in from the task directory, and mounted into each referencing
+  sandbox.
 - A named volume referenced by one service is an empty directory inside that sandbox; referenced by
   several, it is trial-owned shared storage.
 
-Only the second and third shapes touch platform storage, under `launches/<launch>/<trial>/`, and the
-trial deletes what it created. Transfers run as the sandbox's own identity, through the platform's
-exec channel; the transfer scratch directory is `[transfer].scratch_dir` (`/tmp` by default).
+Only the second and third shapes touch platform storage, under `launches/<launch>/<trial>/`. The
+platform creates such a directory with the first sandbox that mounts it. The trial then gives it an
+owner its writers can use — the first service that mounts it writable — and opens its contents to
+every identity when the writers' identities differ or one of them runs on the privileged runtime.
+When the platform declared the mount point's ownership for every writer
+(`[opensandbox].volume_ownership`) and the writers share one identity on the ordinary runtime,
+prepare runs no command at all. Content is copied in through a sandbox that mounts the volume: a
+unit's own root, or a temporary storage sandbox of the management image when no unit's root can do it
+or no unit mounts the volume writable. The directory goes with the launch directory when the client
+closes, after every sandbox of the launch is confirmed deleted; what a crashed client leaves is
+`flotilla gc`'s.
 
 ## Running one
 

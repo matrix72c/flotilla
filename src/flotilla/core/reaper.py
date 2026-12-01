@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Coroutine, Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from flotilla.core import labels
 from flotilla.core.anchor import Anchor
@@ -50,10 +51,9 @@ class _Trial:
     # After a create with unknown outcome: the time (monotonic) after which label listing shows no new instances;
     # None means all creates had definite outcomes.
     list_until: float | None = None
-    dirs: list[str] = field(default_factory=list)  # volume keys of shared volume directories
     reconciled: bool = False
     done: asyncio.Event = field(default_factory=asyncio.Event)
-    error: str | None = None  # last directory-removal or reaping error
+    error: str | None = None  # last reaping error
 
     def labels(self, launch_id: str) -> dict[str, str]:
         return {labels.LAUNCH: launch_id, labels.TRIAL: self.trial_id}
@@ -94,17 +94,30 @@ class Reaper:
             raise ValueError(f"trial {trial_id} is already tracked")
         self._trials[trial_id] = _Trial(trial_id, self._deleter.scope())
 
-    def add_dir(self, trial_id: str, key: str) -> None:
-        """Register a trial shared volume dir. Register **before** `mkdir` so half-created dirs get removed too."""
-        self._open(trial_id, "prepare").dirs.append(key)
-
     async def create(self, trial_id: str, unit: str, spec: InstanceSpec) -> InstanceHandle:
         """Create an instance for the trial's `unit` (see module docs). `spec.labels` needs launch/trial/unit labels."""
         trial = self._open(trial_id, "create")
         expected = {labels.LAUNCH: self.launch_id, labels.TRIAL: trial_id, labels.UNIT: unit}
+        self._require_labels(spec, expected)
+        return await self._await_created(trial, self._create(trial, unit, spec))
+
+    async def create_storage(self, trial_id: str, spec: InstanceSpec) -> InstanceHandle:
+        """Create the trial's temporary storage sandbox: an ordinary instance with launch/trial/storage labels
+        instead of a unit's. It is deleted like any other instance of the trial, on release or through `discard`.
+        A create of unknown outcome is not reconciled: the error stands and the sweep on release removes it."""
+        trial = self._open(trial_id, "prepare")
+        self._require_labels(
+            spec, {labels.LAUNCH: self.launch_id, labels.TRIAL: trial_id, labels.ROLE: labels.ROLE_STORAGE}
+        )
+        return await self._await_created(trial, self._create(trial, "storage", spec, reconcile=False))
+
+    @staticmethod
+    def _require_labels(spec: InstanceSpec, expected: Mapping[str, str]) -> None:
         if any(spec.labels.get(k) != v for k, v in expected.items()):
             raise ValueError(f"spec.labels must contain {expected}, got {dict(spec.labels)}")
-        task = asyncio.create_task(self._create(trial, unit, spec))
+
+    async def _await_created(self, trial: _Trial, create: Coroutine[Any, Any, InstanceHandle]) -> InstanceHandle:
+        task = asyncio.create_task(create)
         trial.inflight.add(task)
         task.add_done_callback(retrieve)
         task.add_done_callback(trial.inflight.discard)
@@ -148,7 +161,6 @@ class Reaper:
             return
         trial = _Trial(trial_id, self._deleter.scope())
         trial.known.update(record.instances)
-        trial.dirs.extend(record.directories)
         if record.uncertain:
             trial.list_until = self._clock.monotonic() + self._platform.caps.list_visibility_s
         self._trials[trial_id] = trial
@@ -179,15 +191,12 @@ class Reaper:
             reason = "delete_unconfirmed"
         elif unknown:
             reason = "create_outcome_unknown"
-        elif trial.dirs:
-            reason = "anchor_deactivated" if self._anchor.deactivated.is_set() else "directory_remove_failed"
         else:
             reason = None
         error = trial.cleanup.last_error() if reason == "delete_unconfirmed" else trial.error
         return CleanupRecord(
             trial.trial_id,
             tuple(sorted(pending)),
-            tuple(trial.dirs),
             bool(trial.inflight) or unknown,
             finished,
             reason,
@@ -250,7 +259,8 @@ class Reaper:
             self._create_slots.release()
             raise
 
-    async def _create(self, trial: _Trial, unit: str, spec: InstanceSpec) -> InstanceHandle:
+    async def _create(self, trial: _Trial, unit: str, spec: InstanceSpec, *, reconcile: bool = True) -> InstanceHandle:
+        """Admit, send and record one create. An unknown outcome is reconciled by labels unless `reconcile` is off."""
         try:
             # A paused launch holds new creates until renewal succeeds (or the launch is lost).
             await within(self._clock, None, self._anchor.admit("create"), abort=(trial.released,))
@@ -296,6 +306,8 @@ class Reaper:
         finally:
             self._create_slots.release()
         # Reconciliation does not hold a create slot.
+        if not reconcile:
+            raise failure
         found = await self._reconcile(trial, unit, deadline=ended)
         if found is None:
             raise failure
@@ -347,8 +359,6 @@ class Reaper:
                 log.error(
                     "trial %s has instances not confirmed deleted, leaving them to gc and platform TTL", trial.trial_id
                 )
-            elif trial.dirs:
-                await self._remove_dirs(trial)
             if complete:
                 self._platform.forget_creates(trial.labels(self.launch_id))
         except asyncio.CancelledError:
@@ -363,38 +373,24 @@ class Reaper:
             self._trials.pop(trial.trial_id, None)
             trial.done.set()
 
-    async def _remove_dirs(self, trial: _Trial) -> None:
-        """Once instances are gone, remove the trial's volume dirs via the anchor. Refused if deactivated (gc)."""
-        for key in tuple(trial.dirs):
-            try:
-                await self._anchor.root.remove(key, stage="run")
-                trial.dirs.remove(key)
-            except FlotillaError as exc:
-                trial.error = brief(exc)
-                log.warning("failed to remove trial %s directory %s, leaving it to gc: %s", trial.trial_id, key, exc)
-                return
-
 
 CleanupReason = Literal[
     "in_progress",
     "create_in_flight",
     "create_outcome_unknown",
     "delete_unconfirmed",
-    "directory_remove_failed",
-    "anchor_deactivated",
 ]
 
 
 @dataclass(frozen=True)
 class CleanupRecord:
-    """A conservative deletion snapshot. Unknown creations and directories count as leftovers.
+    """A conservative deletion snapshot. Unknown creations count as leftovers.
 
     `reason` names the first thing still unconfirmed (None when clean); `error` is the last related error, if any.
     """
 
     environment_id: str
     instances: tuple[str, ...] = ()
-    directories: tuple[str, ...] = ()
     uncertain: bool = False
     finished: bool = False
     reason: CleanupReason | None = None
@@ -402,4 +398,4 @@ class CleanupRecord:
 
     @property
     def clean(self) -> bool:
-        return self.finished and not (self.instances or self.directories or self.uncertain)
+        return self.finished and not (self.instances or self.uncertain)
