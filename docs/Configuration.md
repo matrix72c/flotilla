@@ -56,13 +56,13 @@ Filesystem checks run when the explicitly selected backend protocol can express 
 | `claim_name` | `""` | Volume claim for `volumes = "pvc"` |
 | `root_subpath` | `""` | Subdirectory of the host path or claim used as the shared root; every mount, including the Anchor's, stays inside it |
 
-`[storage]` is the writable work root: launch and trial state, the shared-tools release (`[share]`), Anchor operations and GC.
+`[storage]` is the writable work root: launch and trial state, Anchor operations and GC.
 
 ### `[inputs.<name>]` (optional)
 
 Same keys as `[storage]`. Each section declares a named read-only root for external read-only payloads such as an Agent runtime, for example an owner's storage shared read-only with this deployment. Names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters; `work` is reserved for `[storage]`. A runtime layer binding selects its root with `input`; other consumers name the root on their mounts. Task instances mount files from an input root read-only when a caller passes layer mounts. Nothing is written, cleaned or garbage-collected there, and Flotilla checks at startup that each input root exists.
 
-`publish_release` always writes the work root of the deployment it is given; release and runtime upload is outside Flotilla. Run `flotilla probe` again after changing these sections.
+Runtime upload is outside Flotilla. Run `flotilla probe` again after changing these sections.
 
 ### `[agent_runtime]` (optional)
 
@@ -75,15 +75,6 @@ Typed, layer-agnostic bindings for a consumer's agent runtime. Flotilla validate
 | `layers.<name>.platform_root` | Layer location on its root, same forms as a release's `platform_root` |
 
 Agent identity, runtime mount paths and timeouts belong to the consumer's recipe, not to this section. Secrets must not be embedded here or in task definitions.
-
-### `[share]` (optional)
-
-Omitted means the built-in release `busybox-1.36.1-r31`, published from the Anchor image's pinned BusyBox into the work root at probe/runtime start when missing. Set it only for a custom release.
-
-| Key | Meaning |
-|---|---|
-| `release` | Share release name (letters, digits, `.`, `_`, `-`) |
-| `release_sha256` | SHA-256 of the release's `RELEASE.json`, returned by `flotilla.share.release.publish_release` |
 
 ### `[network]`
 
@@ -167,7 +158,7 @@ Per-stage startup deadlines. The whole startup, from admission to ready, is also
 | `upload` | `300` | Uploading a unit's declared task files into its sandbox |
 | `start_max` | `1800` | Upper bound for starting services and waiting for health gates |
 | `close` | `60` | Default timeout for `fleet.drain()` and `fleet.close()` |
-| `client_start` | `300` | Starting the client's anchor and checking the pinned share release, once per client before its first open. The check downloads `RELEASE.json`, compares its sha256 and confirms `bin/busybox` |
+| `client_start` | `300` | Starting the client's anchor and checking the storage roots, once per client before its first open |
 
 `[process].poll_interval` (default `2`) sets how often background process status is polled.
 
@@ -177,7 +168,7 @@ Client-side transfer settings.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `scratch_dir` | `"/tmp"` | Scratch directory inside a sandbox for directory transfers in both directions: a canonical absolute path that overlaps no reserved mount. A read-only-root sandbox ignores it and keeps its scratch on the runtime mount, the one writable directory it has |
+| `scratch_dir` | `"/tmp"` | Scratch directory inside a sandbox for directory transfers in both directions: a canonical absolute path that overlaps no reserved mount. A read-only-root sandbox ignores it and keeps its scratch in its `/.flotilla` tmpfs, the one writable directory it is sure to have |
 
 ### `[resources]`
 

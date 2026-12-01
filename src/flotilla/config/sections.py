@@ -194,8 +194,8 @@ class Process(_Model):
 class Transfer(_Model):
     """Client-side transfer settings: where a sandbox keeps its transfer scratch.
 
-    A read-only-root sandbox ignores `scratch_dir` and keeps its scratch on the runtime mount,
-    the one writable directory it has.
+    A read-only-root sandbox ignores `scratch_dir` and keeps its scratch in its `/.flotilla` tmpfs,
+    the one writable directory it is sure to have.
     """
 
     scratch_dir: str = "/tmp"

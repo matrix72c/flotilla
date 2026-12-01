@@ -174,7 +174,7 @@ Nothing here declares what the platform can do: every capability is assumed unti
 
 ## 5. Measure the platform's isolation
 
-Every sandbox mounts a small, immutable directory of helper tools at `/.flotilla`. The file sets no `[share]`, so the first probe publishes the built-in release from the anchor image's BusyBox.
+Flotilla writes its pinned BusyBox into every sandbox at `/.flotilla/bin/busybox` once the sandbox runs; nothing needs to be published first.
 
 Commands outside your own process load the same file:
 

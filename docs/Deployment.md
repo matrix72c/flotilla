@@ -2,7 +2,7 @@
 
 This page is for whoever operates the sandbox platform: what a deployment must provide, how to build the images and measure isolation, and how each optional feature is enabled and verified. Field details are in [Configuration](Configuration.md).
 
-A deployment provides a sandbox endpoint, an image registry, shared storage and the native Anchor/shared tools. Users receive the platform's TOML file and its credentials through a separate channel. Isolation is measured by running `flotilla probe` against the deployment, which writes nothing.
+A deployment provides a sandbox endpoint, an image registry, shared storage and the native Anchor image. Users receive the platform's TOML file and its credentials through a separate channel. Isolation is measured by running `flotilla probe` against the deployment, which writes nothing.
 
 ## What the deployment has to provide
 
@@ -14,7 +14,7 @@ Required on every deployment:
 - **Exec daemon.** One exec daemon per sandbox, reachable through the platform's sandbox proxy route (declare an explicit port in `opensandbox.create_fields` when required). It runs as root to initialize the sandbox and apply each command's numeric identity, and must be release 1.1.1 or later (argv requests and identity file routes). See [OpenSandbox backend](backends/opensandbox.md).
 - **Shared storage.** One shared root visible consistently to every sandbox worker and the Anchor: a host path backed by the same storage on each worker, or an existing RWX PVC with a subpath root. Instances receive only their declared mounts; undeclared volumes must not be auto-mounted.
 - **Image registry.** Reachable from the sandbox workers, with digest-pinned pulls and linux/amd64 selection. Flotilla reads registries and never writes to them, so client credentials need pull access only.
-- **Share release and anchor.** Flotilla publishes an immutable BusyBox share under the shared root and mounts it read-only at `/.flotilla`, so the binary is at `/.flotilla/bin/busybox`. The digest-pinned anchor image runs BusyBox for directory management, numeric metadata, renewal, and cleanup audits.
+- **BusyBox and anchor.** The pinned static BusyBox ships inside the Flotilla package; Flotilla writes it into each sandbox at `/.flotilla/bin/busybox` through the exec daemon's file routes once the sandbox runs, so it needs nothing on shared storage. Sandboxes start with the placeholder entrypoint `tail -f /dev/null`, so every service image must provide `tail`. The digest-pinned anchor image ships its own BusyBox for directory management, numeric metadata, renewal, and cleanup audits.
 - **Quotas and labels.** Bounded-length sandbox labels for ownership and reconciliation; instance/TTL quotas at least matching the client's `[limits]` and `[reaper]` budgets, including the anchor instance and startup replacement capacity.
 
 ## 1. Build the Anchor image
@@ -38,24 +38,11 @@ print(result.anchor_pin)   # None unless push succeeded
 
 BusyBox is downloaded from a fixed source and verified against pinned hashes, and a fresh container exercises the applets without network or source mounts. Publishing uses configurable Docker/Skopeo commands and manifest format (`v2s2` by default for the current internal registry); no `latest` tag is changed. `anchor_pin` is the **remote manifest digest** to put in `reaper.anchor_image`, and is `None` when nothing was published — a local Docker image ID is not something the platform can pull.
 
-## 2. Provision shared tools and storage
+## 2. Provision storage
 
 Copy the [platform template](../deployments/examples/opensandbox.toml) into your project, replacing endpoint, image, network and storage values; keep credentials outside Git. The variable named by `opensandbox.credential_env` supplies runtime API credentials.
 
-Use one shared root visible consistently to all workers and the Anchor. Without `[share]`, the deployment uses the built-in release `busybox-1.36.1-r31`: probe and runtime start publish it into the work root from the Anchor image's own pinned BusyBox when missing, with no network access. A custom release is optional; assemble a directory with the controlled `bin/busybox`, retain its license/source information, and publish it:
-
-```python
-from pathlib import Path
-
-from flotilla.deployment import Deployment
-from flotilla.share.release import publish_release
-
-async with Deployment.from_toml("myproject/platform.toml").management_anchor() as anchor:
-    result = await publish_release(anchor, "initial", Path("share-root"), components={"busybox": "1.36.1"})
-print(result.release, result.release_sha256)
-```
-
-Put the release name and the returned `release_sha256` in `[share]`. Shared-tools releases are immutable and are separate from any agent runtime.
+Use one shared root visible consistently to all workers and the Anchor.
 
 ## 3. Declare `[platform]` and measure isolation
 
@@ -148,4 +135,4 @@ Use real native tasks covering multi-service networking, separate verifier roles
 flotilla gc --config myproject/platform.toml
 ```
 
-GC is explicit, not a background schedule. Use `gc --launch ID` only after confirming that owner has exited. Releases under `share/releases/` that no deployment pins can be removed through `Deployment.management_anchor()` like any other shared-storage work. Native releases and historical runs are not automatically migrated or deleted; old jobs retain their original code, images and evidence. See [RELEASING.md](../RELEASING.md) for the release gates.
+GC is explicit, not a background schedule. Use `gc --launch ID` only after confirming that owner has exited. Native releases and historical runs are not automatically migrated or deleted; old jobs retain their original code, images and evidence. See [RELEASING.md](../RELEASING.md) for the release gates.
