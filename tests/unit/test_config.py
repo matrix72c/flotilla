@@ -204,6 +204,13 @@ def test_collects_all_problems() -> None:
     assert any("cleanup" in p for p in problems)
 
 
+def test_an_interrupted_probe_says_so() -> None:
+    """Without its notes the report reads as a platform lacking every property."""
+    with pytest.raises(ConfigError, match="probe interrupted") as exc:
+        config().check_isolation(evidence(exec_auth=no(), notes=("probe interrupted (FlotillaError)",)))
+    assert any("exec_auth" in p for p in exc.value.problems)
+
+
 def test_an_unexercised_external_form_is_a_problem() -> None:
     """The probe allows and denies traffic for a form; a form it never tried proves nothing."""
     with pytest.raises(ConfigError, match="allowlist"):

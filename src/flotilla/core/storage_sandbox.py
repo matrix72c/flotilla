@@ -39,7 +39,8 @@ class StorageSandboxSettings:
     # the wrapper path is deployment-wide config shared by all instances.
     entrypoint: tuple[str, ...] = ("/bin/sleep", "2147483647")
     mount_path: str = "/flotilla-root"  # mount point of the mounted directory inside the sandbox
-    resources: Resources = field(default_factory=lambda: Resources(cpu="0.5", memory="512Mi"))
+    # a kata VM carries 1.2-1.5Gi of its own; at 512Mi one with a volume mounted never starts
+    resources: Resources = field(default_factory=lambda: Resources(cpu="0.5", memory="4Gi"))
     ttl_s: int = 600  # platform TTL; a sandbox is deleted as soon as its caller is done with it
     start_timeout_s: float = 600.0  # create, then wait until running
     exec_timeout_s: float = 300.0  # per command
