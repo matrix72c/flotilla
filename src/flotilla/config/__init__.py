@@ -308,7 +308,7 @@ class PlatformConfig(_Model):
         a client in another process has no way to re-derive them. So isolation is a step an
         operator takes against a deployment, and its result is this call's exit status.
         """
-        problems: list[str] = []
+        problems: list[str] = [*evidence.notes]  # why properties went unmeasured: an interrupted probe says so
         gaps: set[str] = set(evidence.gaps())
         accepted: set[str] = set(self.security.accept_insecure)
         for name in sorted(gaps - accepted):

@@ -23,6 +23,7 @@ import pytest
 from flotilla.platform.base import ErrorCategory, ExecOutcomeUnknown, FlotillaError, ProcessSpec
 from flotilla.platform.opensandbox.execd import (
     BUSYBOX,
+    PING_RETRY,
     Execd,
     ExecdSettings,
     check_env_keys,
@@ -430,12 +431,39 @@ async def test_ready_targets_ready(clock: ManualClock) -> None:
 
 
 @pytest.mark.asyncio
-async def test_ping_targets_ping(clock: ManualClock) -> None:
+async def test_ping_abandons_a_silent_connection_after_3s_and_asks_again(clock: ManualClock) -> None:
+    # A connection the platform is still reconnecting costs 10-30 s of TCP retries; liveness does not wait for it.
+    sent: list[httpx.Request] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if len(sent) == 1:
+            raise httpx.ReadTimeout("no status line", request=request)
         assert request.url.path == "/ping"
         return httpx.Response(200)
 
     await clock.run(_execd(handler, clock).ping())
+    assert [request.extensions["timeout"] for request in sent] == [
+        {"connect": 3.0, "read": 3.0, "write": 3.0, "pool": 3.0}
+    ] * 2
+    assert clock.monotonic() == 1.0  # the backoff between the attempts
+
+
+@pytest.mark.asyncio
+async def test_ping_fails_once_every_attempt_is_lost(clock: ManualClock) -> None:
+    sent = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        raise httpx.ReadTimeout("no status line", request=request)
+
+    client = httpx.AsyncClient(base_url="http://execd.test", transport=httpx.MockTransport(handler))
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(Execd(Http(client, clock), CURRENT).ping())  # not the client's five attempts
+    assert exc.value.category is ErrorCategory.TRANSIENT and exc.value.retryable
+    assert sent == PING_RETRY.attempts
+    assert clock.monotonic() == 3.0  # 1 s, then 2 s
 
 
 @pytest.mark.asyncio

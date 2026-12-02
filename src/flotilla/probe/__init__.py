@@ -46,7 +46,7 @@ from flotilla.platform.sandbox_root import SandboxRoot, install_busybox
 
 PROBE_LABEL = "flotilla/probe"  # run id; with the launch and unit labels it identifies a probed instance
 _EXEC_TIMEOUT_S = 30.0
-_MEMORY = "512Mi"
+_MEMORY = "6Gi"  # the least a kata sandbox is opened with; at 512Mi one with a volume mounted never starts
 _NONE = ExternalPolicy(mode="none")
 _PATH = "/usr/local/bin:/usr/bin:/bin"
 
@@ -141,13 +141,6 @@ async def probe(
         cleanup=Evidence(not leaked, "deletion confirmed" if not leaked else notes[-1]),
         notes=(*evidence.notes, *notes),
     )
-
-
-def _mounted_subdir(entry: str, subdir: str) -> bool:
-    """Whether mountinfo "source|root" mounts `subdir`: the source, or source joined with root, ends with it."""
-    source, _, root = entry.partition("|")
-    joined = source.rstrip("/") + ("" if root in ("", "/") else root)
-    return any(path.rstrip("/").endswith("/" + subdir) for path in (source, joined))
 
 
 def _sh(

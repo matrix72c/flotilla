@@ -32,8 +32,10 @@ log = logging.getLogger(__name__)
 # sandbox's CPUs saturated, so a slow answer still proves the channel; past this, `check()` retries and then reviews
 # the verdict with a ping before marking the trial lost.
 NOOP_PROBE_TIMEOUT_S = 15.0
-# Budget for that review: a ping that does not answer in time counts as not answered.
-PING_TIMEOUT_S = 10.0
+# Budget for that review: a ping that does not answer in time counts as not answered. It leaves room for the
+# backend to retry a ping that keeps timing out before it reports one (OpenSandbox: 3 s per attempt, three attempts,
+# 1 s and 2 s between them).
+PING_TIMEOUT_S = 15.0
 
 
 @dataclass(frozen=True)
