@@ -23,7 +23,12 @@ from flotilla.platform.opensandbox.base import (
 from flotilla.platform.opensandbox.execd import ExecdSettings
 from flotilla.platform.opensandbox.execution import Execution
 from flotilla.platform.opensandbox.files import Files
-from flotilla.platform.opensandbox.filesystem import SHM_SIZE_EXTENSION, UPSTREAM_FILESYSTEM, FilesystemSettings
+from flotilla.platform.opensandbox.filesystem import (
+    SECURITY_EXTENSIONS,
+    SHM_SIZE_EXTENSION,
+    UPSTREAM_FILESYSTEM,
+    FilesystemSettings,
+)
 from flotilla.platform.opensandbox.http import DEFAULT_RETRY, Http, RetryPolicy
 from flotilla.platform.opensandbox.lifecycle import Lifecycle, SandboxApi
 from flotilla.platform.opensandbox.network import Network, NetworkSettings
@@ -64,6 +69,10 @@ class OpenSandboxPlatform(Lifecycle, Execution, Files, Network):
             )
         if clash := sorted({key for key in DEVICE_EXTENSIONS.values() if any(key in v for v in extension_sets)}):
             raise ValueError(f"extensions cannot set {clash}: flotilla writes them per instance from Compose devices")
+        if clash := sorted(set(SECURITY_EXTENSIONS.values()) & {key for v in extension_sets for key in v}):
+            raise ValueError(
+                f"extensions cannot set {clash}: flotilla writes them per instance from Compose security options"
+            )
         if any(SHM_SIZE_EXTENSION in values for values in extension_sets):
             raise ValueError(
                 f"extensions cannot set {SHM_SIZE_EXTENSION!r}: flotilla writes it per instance from Compose shm_size"

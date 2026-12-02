@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -215,6 +215,106 @@ TASK_DEVICE_PATHS: Mapping[str, TaskDevice] = {
 }
 
 
+#: Linux capabilities a task may name; `ALL` is accepted only in a drop list.
+CAPABILITIES = frozenset(
+    [
+        "AUDIT_CONTROL",
+        "AUDIT_READ",
+        "AUDIT_WRITE",
+        "BLOCK_SUSPEND",
+        "BPF",
+        "CHECKPOINT_RESTORE",
+        "CHOWN",
+        "DAC_OVERRIDE",
+        "DAC_READ_SEARCH",
+        "FOWNER",
+        "FSETID",
+        "IPC_LOCK",
+        "IPC_OWNER",
+        "KILL",
+        "LEASE",
+        "LINUX_IMMUTABLE",
+        "MAC_ADMIN",
+        "MAC_OVERRIDE",
+        "MKNOD",
+        "NET_ADMIN",
+        "NET_BIND_SERVICE",
+        "NET_BROADCAST",
+        "NET_RAW",
+        "PERFMON",
+        "SETFCAP",
+        "SETGID",
+        "SETPCAP",
+        "SETUID",
+        "SYSLOG",
+        "SYS_ADMIN",
+        "SYS_BOOT",
+        "SYS_CHROOT",
+        "SYS_MODULE",
+        "SYS_NICE",
+        "SYS_PACCT",
+        "SYS_PTRACE",
+        "SYS_RAWIO",
+        "SYS_RESOURCE",
+        "SYS_TIME",
+        "SYS_TTY_CONFIG",
+        "WAKE_ALARM",
+    ]
+)
+#: Per-process limits a deployment can apply, with the inclusive range of each.
+ULIMIT_RANGES: Mapping[str, tuple[int, int]] = {"nofile": (1, 1_048_576), "nproc": (1, 65_536)}
+PIDS_LIMIT_RANGE = (1, 65_536)
+MAX_GROUP_ADD = 32
+MAX_GID = 2_147_483_647
+
+
+@dataclass(frozen=True)
+class SecurityOptions:
+    """Container hardening a task declares: capability changes, privilege and syscall filtering, groups, limits.
+
+    Every field is a restriction or a requirement the sandbox must honor; a deployment that cannot honor one
+    refuses the task at admission rather than ignoring it. Capability names are upper case without `CAP_`.
+    """
+
+    cap_drop: frozenset[str] = frozenset()  # may hold `ALL`
+    cap_add: frozenset[str] = frozenset()
+    no_new_privileges: bool = False
+    seccomp_unconfined: bool = False
+    group_add: tuple[int, ...] = ()
+    ulimits: Mapping[str, int] = field(default_factory=dict)  # soft = hard
+    pids_limit: int | None = None
+
+    def __post_init__(self) -> None:
+        if bad := sorted((self.cap_drop | self.cap_add) - CAPABILITIES - {"ALL"}):
+            raise ValueError(f"unknown capabilities: {bad}")
+        if "ALL" in self.cap_add:
+            raise ValueError("cap_add cannot name ALL")
+        if len(self.group_add) > MAX_GROUP_ADD or not all(0 < g <= MAX_GID for g in self.group_add):
+            raise ValueError(f"group_add takes at most {MAX_GROUP_ADD} numeric gids between 1 and {MAX_GID}")
+        for name, value in self.ulimits.items():
+            low, high = ULIMIT_RANGES.get(name, (1, 0))
+            if not low <= value <= high:
+                raise ValueError(f"ulimit {name}={value} is outside the supported range")
+        if self.pids_limit is not None and not PIDS_LIMIT_RANGE[0] <= self.pids_limit <= PIDS_LIMIT_RANGE[1]:
+            raise ValueError("pids_limit is outside the supported range")
+
+    @property
+    def narrows(self) -> bool:
+        """Changes capabilities, privilege or syscall filtering: not combinable with the privileged runtime."""
+        return bool(self.cap_drop or self.cap_add or self.no_new_privileges or self.seccomp_unconfined)
+
+    @property
+    def declared(self) -> bool:
+        return self.narrows or bool(self.group_add or self.ulimits or self.pids_limit is not None)
+
+    def keeps(self, capability: str) -> bool:
+        """Whether the sandbox's root still holds `capability` once the declared changes apply."""
+        return capability in self.cap_add or not ({"ALL", capability} & self.cap_drop)
+
+
+NO_SECURITY = SecurityOptions()
+
+
 @dataclass(frozen=True, kw_only=True)
 class Sandbox:
     """What a sandbox is made of: the image, its share of the machine, and what is mounted into it or attached
@@ -229,12 +329,15 @@ class Sandbox:
     tmpfs_mounts: tuple[TmpfsMount, ...] = ()
     shm_size_bytes: int | None = None  # None keeps the platform's default `/dev/shm`
     devices: frozenset[TaskDevice] = frozenset()  # requires `privileged`
+    security: SecurityOptions = NO_SECURITY
 
     def __post_init__(self) -> None:
         if not self.devices <= set(TASK_DEVICE_PATHS.values()):
             raise ValueError(f"unknown devices: {sorted(self.devices - set(TASK_DEVICE_PATHS.values()))}")
         if self.devices and not self.privileged:
             raise ValueError("devices require the privileged runtime")
+        if self.security.narrows and self.privileged:
+            raise ValueError("capability, privilege and seccomp options cannot be combined with the privileged runtime")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -311,6 +414,8 @@ class InstanceState:
     reason: str | None = None
     message: str | None = None
     filesystem: FilesystemState | None = None
+    #: The container security options the platform echoes back; `None` when it reports none or they are malformed.
+    security: SecurityOptions | None = None
     #: The address the platform reports for the instance, when it reports one (`None` until it does).
     internal_address: str | None = None
 

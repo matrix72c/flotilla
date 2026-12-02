@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from flotilla.capabilities import PRIVILEGED_PROPERTIES, Evidence, IsolationEvidence
-from flotilla.platform.base import FlotillaError, InstanceHandle, SharedVolume, at_stage
+from flotilla.platform.base import FlotillaError, InstanceHandle, SecurityOptions, SharedVolume, at_stage
 from flotilla.platform.opensandbox.platform import OpenSandboxPlatform
 from flotilla.probe import _mounted_subdir, _Run, _sh
 from flotilla.probe.opensandbox import authentication
@@ -156,6 +156,55 @@ async def no_auto_mount(run: _Run, mounted: InstanceHandle, privileged: bool) ->
     )
 
 
+async def _status(run: _Run, unit: InstanceHandle, script: str) -> dict[str, str]:
+    result = await run.platform.exec(unit, _sh(script))
+    if result.exit_code != 0 or result.timed_out:
+        raise ValueError("inspection command failed")
+    pairs = (line.partition("=") for line in result.stdout.decode().splitlines())
+    return {key: value.strip() for key, sep, value in pairs if sep}
+
+
+async def container_security(run: _Run) -> Evidence:
+    """Declared options are visible from inside: no capabilities and no-new-privileges, then groups and limits.
+
+    Two instances, because the platform may skip the pids limit once a security option is declared: the limits
+    are measured the way a task declaring only them would get them.
+    """
+    p = run.platform
+    if not isinstance(p, OpenSandboxPlatform) or p._filesystem.protocol != "sandbox-system-v1":
+        return Evidence(False, "configured backend has no container security options")
+    narrowed = await run._create(
+        replace(run._spec("security"), security=SecurityOptions(cap_drop=frozenset({"ALL"}), no_new_privileges=True))
+    )
+    seen = await _status(
+        run,
+        narrowed,
+        "echo caps=$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status);"
+        " echo nnp=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' /proc/self/status)",
+    )
+    await run._delete(narrowed.iid)
+    limits = SecurityOptions(group_add=(4242,), ulimits={"nofile": 4321, "nproc": 4322}, pids_limit=4323)
+    limited = await run._create(replace(run._spec("limits"), security=limits))
+    measured = await _status(
+        run,
+        limited,
+        "echo groups=$(sed -n 's/^Groups:[[:space:]]*//p' /proc/self/status);"
+        " echo nofile=$(ulimit -n); echo nproc=$(ulimit -u);"
+        " echo pids=$(cat /sys/fs/cgroup/pids.max 2>/dev/null || cat /proc/sys/kernel/pid_max)",
+    )
+    await run._delete(limited.iid)
+    checks = {
+        "no capabilities": seen.get("caps", "").strip("0") == "",
+        "no-new-privileges": seen.get("nnp") == "1",
+        "group": "4242" in measured.get("groups", "").split(),
+        "nofile": measured.get("nofile") == "4321",
+        "nproc": measured.get("nproc") == "4322",
+        "pids": measured.get("pids") == "4323",
+    }
+    observed = ", ".join(f"{name} {'applied' if ok else 'NOT applied'}" for name, ok in checks.items())
+    return _held(all(checks.values()), observed)
+
+
 async def privileged_isolation(run: _Run) -> dict[str, Evidence]:
     """The same restrictions, measured again inside the privileged runtime."""
     from flotilla.probe.network import measure_isolation
@@ -237,6 +286,8 @@ async def measure(run: _Run) -> IsolationEvidence:
     # Finish the ordinary phase before creating privileged instances.
     for iid in list(run._created):
         await run._delete(iid)
+    security = await attempt(lambda: container_security(run))
+    evidence = replace(evidence, container_security=security)
     optional = await attempt(lambda: privileged_isolation(run))
     if isinstance(optional, Evidence):
         optional = dict.fromkeys(PRIVILEGED_PROPERTIES, optional)

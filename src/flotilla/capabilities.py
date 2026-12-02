@@ -151,6 +151,9 @@ class IsolationEvidence:
     exec_auth: Evidence = UNMEASURED
     #: Deleting what the probe created was confirmed, not assumed.
     cleanup: Evidence = UNMEASURED
+    #: Declared capability, privilege, group, ulimit and pids options took effect inside the sandbox. Not an
+    #: isolation property: a deployment without the option dialect refuses such tasks instead of running them wider.
+    container_security: Evidence = UNMEASURED
 
     #: The same restrictions, measured again inside the privileged runtime. Named by
     #: `PRIVILEGED_PROPERTIES`, in the order the privileged phase measures them.

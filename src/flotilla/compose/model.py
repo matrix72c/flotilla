@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from flotilla.models.filesystem import TmpfsMount
-from flotilla.models.platform import TaskDevice
+from flotilla.models.platform import NO_SECURITY, SecurityOptions, TaskDevice
 
 Kind = Literal["note", "reject"]
 Condition = Literal["service_started", "service_healthy", "service_completed_successfully"]
@@ -79,6 +79,7 @@ class Service:
     restart: RestartPolicy = "no"
     privileged: bool = False
     devices: frozenset[TaskDevice] = frozenset()  # run on the privileged runtime
+    security: SecurityOptions = NO_SECURITY
     container_name: str | None = None
     hostname: str | None = None
     extra_hosts: Mapping[str, str] = field(default_factory=dict)  # name -> literal address

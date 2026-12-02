@@ -264,6 +264,7 @@ class PlatformConfig(_Model):
             readonly_rootfs=True,
             native_tmpfs=True,
             shm_size=True,
+            container_security=True,
         )
         return backend_of(self.backend).capabilities(self.backend_settings, self, caps)
 

@@ -76,7 +76,7 @@ async def _probe(args: argparse.Namespace) -> int:
 
     for name in (*ISOLATION_PROPERTIES, "cleanup"):
         line(name)
-    for name in PRIVILEGED_PROPERTIES:
+    for name in ("container_security", *PRIVILEGED_PROPERTIES):
         if getattr(evidence, name) != UNMEASURED:
             line(name)
     print(f"egress forms exercised: {', '.join(sorted(evidence.external_forms)) or 'none'}")

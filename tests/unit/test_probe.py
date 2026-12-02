@@ -122,3 +122,14 @@ def test_probe_settings_require_a_pinned_image() -> None:
 )
 def test_mount_subdir(entry: str, ok: bool) -> None:
     assert _mounted_subdir(entry, "p1/visible") is ok
+
+
+@pytest.mark.asyncio
+async def test_container_security_is_not_shown_on_a_backend_without_the_options(
+    platform: FakePlatform, clock: ManualClock
+) -> None:
+    from flotilla.probe.checks import container_security
+
+    run = _Run(platform, clock, SETTINGS, "Lq", StorageSandboxSettings(image="storage@sha256:abc"), "run-q")
+    evidence = await clock.run(container_security(run))
+    assert not evidence.held and "no container security" in evidence.observed

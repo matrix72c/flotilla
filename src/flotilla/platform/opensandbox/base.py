@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
+from flotilla.models.platform import NO_SECURITY
 from flotilla.platform.base import (
     Capabilities,
     ErrorCategory,
@@ -21,6 +22,7 @@ from flotilla.platform.base import (
     FilesystemState,
     FlotillaError,
     InstanceState,
+    SecurityOptions,
     TaskDevice,
 )
 from flotilla.platform.opensandbox.execd import Execd
@@ -84,6 +86,7 @@ class _Unit:
     external: ExternalPolicy  # external policy at create (for recompiling on link)
     token: str  # execd access token
     filesystem: FilesystemState
+    security: SecurityOptions = NO_SECURITY
 
 
 class _State(ABC):

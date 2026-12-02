@@ -91,6 +91,9 @@ from flotilla.models.platform import (
     Sandbox as Sandbox,
 )
 from flotilla.models.platform import (
+    SecurityOptions as SecurityOptions,
+)
+from flotilla.models.platform import (
     SharedVolume as SharedVolume,
 )
 from flotilla.models.platform import (
@@ -166,6 +169,7 @@ class Capabilities:
     readonly_rootfs: bool = False
     native_tmpfs: bool = False
     shm_size: bool = False  # explicit `/dev/shm` size per instance
+    container_security: bool = False  # per-instance capability, privilege, seccomp, group, ulimit and pids limits
     filesystem_limits: FilesystemLimits = NO_FILESYSTEM_LIMITS
 
     def require_filesystem(
