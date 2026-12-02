@@ -123,7 +123,7 @@ def test_volumes_long_syntax() -> None:
         ({"image": "a", "pid": "service:main"}, "services.app.pid"),
         ({"image": "a", "network_mode": "host"}, "services.app.network_mode"),
         ({"image": "a", "network_mode": "service:main"}, "services.app.network_mode"),
-        ({"image": "a", "cap_drop": ["ALL"]}, "services.app.cap_drop"),
+        ({"image": "a", "cap_drop": ["BOGUS"]}, "services.app.cap_drop"),
         ({"image": "a", "frobnicate": 1}, "services.app.frobnicate"),
         ({"image": "a", "networks": {"ghost": {}}}, "services.app.networks.ghost"),
         (

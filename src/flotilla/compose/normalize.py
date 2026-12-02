@@ -26,7 +26,15 @@ from flotilla.compose.model import (
 from flotilla.compose.paths import valid_name
 from flotilla.compose.units import parse_duration
 from flotilla.models.filesystem import TmpfsMount, memory_bytes, validate_mounts
-from flotilla.models.platform import TASK_DEVICE_PATHS, TaskDevice, cpu, memory
+from flotilla.models.platform import (
+    CAPABILITIES,
+    TASK_DEVICE_PATHS,
+    ULIMIT_RANGES,
+    SecurityOptions,
+    TaskDevice,
+    cpu,
+    memory,
+)
 
 DEFAULT_NETWORK = "default"
 KEEPALIVE = ("sh", "-c", "sleep infinity")
@@ -68,19 +76,6 @@ _REJECT: dict[str, tuple[Category, str]] = {
         "building an image is a different job from orchestrating one; "
         "preparation consumes images that are already published",
     ),
-    "group_add": ("platform-gap", "the sandbox API exposes no supplementary groups"),
-    "cap_drop": (
-        "platform-gap",
-        "the sandbox API exposes no capability control, and dropping is what the task relies on: "
-        "ignoring it would let an exploit that should fail succeed and grade as solved",
-    ),
-    "security_opt": (
-        "unsafe",
-        "mixed: `no-new-privileges` tightens and belongs with cap_drop, while `seccomp=unconfined` "
-        "and `apparmor=unconfined` remove the sandbox's own defenses; the whole field is rejected",
-    ),
-    "ulimits": ("platform-gap", "the sandbox API exposes no per-process rlimits"),
-    "pids_limit": ("platform-gap", "the sandbox API exposes no process-count limit"),
     "sysctls": (
         "unsafe",
         "mixed: namespaced keys (`net.*`, `kernel.shm*`, `fs.mqueue.*`) affect only this sandbox, "
@@ -116,6 +111,7 @@ _HANDLED = {
     "image", "command", "entrypoint", "environment", "working_dir", "user", "healthcheck", "depends_on",
     "networks", "network_mode", "volumes", "tmpfs", "shm_size", "restart", "privileged", "hostname", "ports",
     "cpus", "mem_limit", "deploy", "container_name", "devices", "cap_add", "extra_hosts",
+    "cap_drop", "security_opt", "group_add", "ulimits", "pids_limit",
     "links", "volumes_from", "read_only", "secrets", "configs",
 }  # fmt: skip
 
@@ -219,7 +215,15 @@ def _service(
             "runs on the privileged runtime: root holds all capabilities in its own user namespace, not on the host",
         )
     devices = _devices(raw.get("devices"), f"{path}.devices", c)
-    _cap_add(raw.get("cap_add"), f"{path}.cap_add", devices, c)
+    runtime_root = raw.get("privileged") is True or bool(devices)
+    cap_add = _cap_add(raw.get("cap_add"), f"{path}.cap_add", devices, runtime_root, c)
+    security = _security(raw, path, cap_add, c)
+    if runtime_root and security.narrows:
+        c.reject(
+            path,
+            "capability, no-new-privileges and seccomp options cannot be combined with `privileged` or `devices`: "
+            "those services run on the privileged runtime, which the platform does not narrow",
+        )
     if "image" not in raw:
         c.reject(path, "no image")
     hc, hc_disabled = _healthcheck(raw.get("healthcheck"), f"{path}.healthcheck", c)
@@ -252,6 +256,7 @@ def _service(
         restart=_restart(raw.get("restart"), f"{path}.restart", c),
         privileged=_boolean(raw.get("privileged", False), f"{path}.privileged", c),
         devices=devices,
+        security=security,
         extra_hosts=_extra_hosts(raw.get("extra_hosts"), f"{path}.extra_hosts", c),
         container_name=_hostname(raw.get("container_name"), f"{path}.container_name", c, field="container_name"),
         hostname=_hostname(raw.get("hostname"), f"{path}.hostname", c, field="hostname"),
@@ -304,21 +309,124 @@ def _devices(value: object, path: str, c: _Collector) -> frozenset[TaskDevice]:
     return frozenset(out)
 
 
-def _cap_add(value: object, path: str, devices: frozenset[TaskDevice], c: _Collector) -> None:
-    """Only `NET_ADMIN` alongside `/dev/net/tun`: root in the privileged runtime holds it in its own network
-    namespace, which the TUN probe verifies by creating a TAP interface. Other capabilities are rejected."""
+def _cap_add(
+    value: object, path: str, devices: frozenset[TaskDevice], runtime_root: bool, c: _Collector
+) -> frozenset[str]:
+    """The capabilities to request from the platform. `NET_ADMIN` alongside `/dev/net/tun` on the privileged
+    runtime is the one case the runtime itself grants (root holds it in the sandbox network namespace, which the
+    TUN probe verifies by creating a TAP interface), so it is recorded and not requested."""
     if value is None or value == []:
-        return
+        return frozenset()
+    names = _capabilities(value, path, c, allow_all=False)
+    if names is None:
+        return frozenset()
+    if not runtime_root:
+        return names
+    if names == {"NET_ADMIN"} and "tun" in devices:
+        c.note(path, "root in the privileged runtime holds NET_ADMIN in the sandbox network namespace")
+    else:
+        c.reject(path, "on the privileged runtime only NET_ADMIN together with /dev/net/tun is supported")
+    return frozenset()
+
+
+def _capabilities(value: object, path: str, c: _Collector, *, allow_all: bool) -> frozenset[str] | None:
     if not isinstance(value, list) or not all(isinstance(cap, str) for cap in value):
         c.reject(path, "must be a list of capability names")
-        return
-    names = {cap.upper().removeprefix("CAP_") for cap in value}
-    if names != {"NET_ADMIN"}:
-        c.reject(path, "only NET_ADMIN together with /dev/net/tun is supported")
-    elif "tun" not in devices:
-        c.reject(path, "NET_ADMIN is supported only together with /dev/net/tun")
-    else:
-        c.note(path, "root in the privileged runtime holds NET_ADMIN in the sandbox network namespace")
+        return None
+    names = frozenset(cap.upper().removeprefix("CAP_") for cap in value)
+    if "ALL" in names and not allow_all:
+        c.reject(path, "ALL is accepted only in cap_drop")
+        return None
+    if unknown := sorted(names - CAPABILITIES - {"ALL"}):
+        c.reject(path, f"unknown capabilities {unknown}")
+        return None
+    return names
+
+
+def _security(raw: Mapping[str, Any], path: str, cap_add: frozenset[str], c: _Collector) -> SecurityOptions:
+    cap_drop: frozenset[str] = frozenset()
+    if raw.get("cap_drop") not in (None, []):
+        cap_drop = _capabilities(raw["cap_drop"], f"{path}.cap_drop", c, allow_all=True) or frozenset()
+    no_new_privileges, seccomp_unconfined = _security_opt(raw.get("security_opt"), f"{path}.security_opt", c)
+    options = SecurityOptions(
+        cap_drop=cap_drop,
+        cap_add=cap_add,
+        no_new_privileges=no_new_privileges,
+        seccomp_unconfined=seccomp_unconfined,
+        group_add=_group_add(raw.get("group_add"), f"{path}.group_add", c),
+        ulimits=_ulimits(raw.get("ulimits"), f"{path}.ulimits", c),
+        pids_limit=_pids_limit(raw.get("pids_limit"), f"{path}.pids_limit", c),
+    )
+    return options
+
+
+def _security_opt(value: object, path: str, c: _Collector) -> tuple[bool, bool]:
+    """`no-new-privileges[:true|false]` and `seccomp=unconfined`, in the `:` or `=` spelling. Everything else
+    (`apparmor=`, `label=`, seccomp profile paths) is rejected, since each is a different mechanism."""
+    if value is None:
+        return False, False
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        c.reject(path, "must be a list of strings")
+        return False, False
+    no_new_privileges = seccomp_unconfined = False
+    for i, item in enumerate(value):
+        key, _, setting = item.replace("=", ":", 1).partition(":")
+        if key == "no-new-privileges" and setting in ("", "true", "false"):
+            no_new_privileges = no_new_privileges or setting != "false"
+        elif key == "seccomp" and setting == "unconfined":
+            seccomp_unconfined = True
+            c.note(
+                f"{path}[{i}]", "seccomp filtering is off inside the sandbox; the sandbox is still the isolation domain"
+            )
+        else:
+            c.reject(f"{path}[{i}]", "only no-new-privileges and seccomp=unconfined are supported")
+    return no_new_privileges, seccomp_unconfined
+
+
+def _group_add(value: object, path: str, c: _Collector) -> tuple[int, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        c.reject(path, "must be a list")
+        return ()
+    gids: list[int] = []
+    for i, item in enumerate(value):
+        text = str(item) if isinstance(item, int) and not isinstance(item, bool) else item
+        if not isinstance(text, str) or not text.isascii() or not text.isdigit():
+            c.reject(f"{path}[{i}]", "only numeric gids are supported: a group name resolves inside the image")
+        elif int(text) not in gids:
+            gids.append(int(text))
+    return tuple(gids)
+
+
+def _ulimits(value: object, path: str, c: _Collector) -> dict[str, int]:
+    """`nofile` and `nproc`, one value or `soft` equal to `hard`: the platform applies a single value to both."""
+    out: dict[str, int] = {}
+    for name, raw in _mapping(value, path, c).items():
+        p = f"{path}.{name}"
+        if name not in ULIMIT_RANGES:
+            c.reject(p, f"only {', '.join(sorted(ULIMIT_RANGES))} are supported")
+            continue
+        if isinstance(raw, dict) and set(raw) == {"soft", "hard"} and raw["soft"] == raw["hard"]:
+            raw = raw["soft"]
+        low, high = ULIMIT_RANGES[name]
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            c.reject(p, "must be one integer, or soft and hard with the same value")
+        elif not low <= raw <= high:
+            c.reject(p, f"must be between {low} and {high}")
+        else:
+            out[name] = raw
+    return out
+
+
+def _pids_limit(value: object, path: str, c: _Collector) -> int | None:
+    """`0` and `-1` mean unlimited in Docker, which is also what an undeclared sandbox gets."""
+    if value is None or (isinstance(value, int) and not isinstance(value, bool) and value in (0, -1)):
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65_536:
+        c.reject(path, "must be an integer between 1 and 65536")
+        return None
+    return value
 
 
 def _boolean(value: object, path: str, c: _Collector) -> bool:

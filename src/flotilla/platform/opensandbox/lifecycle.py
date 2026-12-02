@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -27,7 +28,7 @@ from flotilla.platform.opensandbox.base import (
     _State,
     _Unit,
 )
-from flotilla.platform.opensandbox.filesystem import parse_effective
+from flotilla.platform.opensandbox.filesystem import parse_effective, parse_security
 from flotilla.platform.opensandbox.http import Http
 from flotilla.platform.opensandbox.network import compile_policy
 from flotilla.platform.opensandbox.storage import compile_volumes
@@ -69,6 +70,7 @@ def parse_state(item: Mapping[str, Any]) -> InstanceState:
         reason=f"{native}: {reason}" if reason else (native or None),
         message=_message(metadata.get("failureReason") or item.get("pendingReason")),
         filesystem=parse_effective(item),
+        security=parse_security(item),
         internal_address=pod_ip(item),
     )
 
@@ -247,6 +249,7 @@ class Lifecycle(_State):
                 tuple(sorted(spec.tmpfs_mounts, key=lambda m: m.mount_path)),
                 spec.shm_size_bytes,
             ),
+            security=replace(spec.security, group_add=tuple(sorted(spec.security.group_add))),
         )
         body = self._create_body(spec, unit.token)
         body["metadata"] = {**spec.labels, "flotilla/create-id": secrets.token_hex(8)}
@@ -285,6 +288,18 @@ class Lifecycle(_State):
         ):
             raise FlotillaError(
                 "effective filesystem configuration is missing or differs from the requested configuration",
+                category=ErrorCategory.INVALID,
+                retryable=False,
+            )
+        if (
+            self._filesystem.protocol == "sandbox-system-v1"
+            and unit
+            and unit.security.declared
+            and state.status is InstanceStatus.RUNNING
+            and state.security != unit.security
+        ):
+            raise FlotillaError(
+                "effective container security options are missing or differ from the requested options",
                 category=ErrorCategory.INVALID,
                 retryable=False,
             )

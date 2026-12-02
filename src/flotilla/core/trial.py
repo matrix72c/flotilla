@@ -339,6 +339,7 @@ class Trial:
             external=network.external_policy(self._plan, unit, self._settings.external),
             privileged=u.privileged,
             devices=u.devices,
+            security=u.security,
             readonly_rootfs=u.readonly_rootfs,
             tmpfs_mounts=(*u.tmpfs_mounts, *volumes.framework_tmpfs(u)),
             shm_size_bytes=u.shm_size_bytes,

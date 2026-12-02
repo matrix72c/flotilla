@@ -227,6 +227,10 @@ class TrialPlan:
             validate_mounts(unit.tmpfs_mounts, (m.mount_path for m in unit.mounts), shm_size_bytes=unit.shm_size_bytes)
             if unit.readonly_rootfs and unit.privileged:
                 raise ValueError(f"{name}: readonly_rootfs cannot be combined with privileged")
+            if unit.security.narrows and unit.privileged:
+                raise ValueError(
+                    f"{name}: capability, privilege and seccomp options cannot be combined with privileged"
+                )
             for m in unit.mounts:
                 if any(overlaps(m.mount_path, reserved) for reserved in RESERVED_MOUNTS):
                     raise ValueError(f"{name}: mount {m.mount_path} conflicts with a reserved mount")

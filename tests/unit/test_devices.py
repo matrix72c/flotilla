@@ -87,7 +87,6 @@ def test_other_devices_are_rejected(devices: object, path: str) -> None:
     ("devices", "cap_add"),
     [
         (["/dev/kvm"], ["NET_ADMIN"]),
-        ([], ["NET_ADMIN"]),
         (["/dev/net/tun"], ["SYS_ADMIN"]),
         (["/dev/net/tun"], ["NET_ADMIN", "SYS_ADMIN"]),
         (["/dev/net/tun"], "NET_ADMIN"),
