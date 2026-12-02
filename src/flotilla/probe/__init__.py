@@ -46,7 +46,7 @@ from flotilla.platform.sandbox_root import SandboxRoot, install_busybox
 
 PROBE_LABEL = "flotilla/probe"  # run id; with the launch and unit labels it identifies a probed instance
 _EXEC_TIMEOUT_S = 30.0
-_MEMORY = "4Gi"  # a kata VM carries 1.2-1.5Gi of its own; at 512Mi one with a volume mounted never starts
+_MEMORY = "6Gi"  # the least a kata sandbox is opened with; at 512Mi one with a volume mounted never starts
 _NONE = ExternalPolicy(mode="none")
 _PATH = "/usr/local/bin:/usr/bin:/bin"
 

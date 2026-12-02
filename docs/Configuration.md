@@ -166,7 +166,7 @@ Precedence, lowest first: `[resources.default]`, resources declared in the Compo
 
 ### `[storage_sandbox]`
 
-The image and TTL of the temporary storage sandboxes: ordinary instances, `0.5` CPU and `4Gi` each, that mount a directory of shared storage for the moments a process has to act on it directly. A trial creates one to arrange a volume no unit's root can; `flotilla probe` and `flotilla gc` take one whenever they read or change the work root. Each is deleted as soon as its caller is done with it.
+The image and TTL of the temporary storage sandboxes: ordinary instances, `0.5` CPU and `6Gi` each, that mount a directory of shared storage for the moments a process has to act on it directly. A trial creates one to arrange a volume no unit's root can; `flotilla probe` and `flotilla gc` take one whenever they read or change the work root. Each is deleted as soon as its caller is done with it.
 
 | Key | Default | Meaning |
 |---|---|---|
