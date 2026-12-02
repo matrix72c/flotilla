@@ -939,7 +939,7 @@ async def test_first_request_to_an_instance_waits_for_execd(clock: ManualClock, 
 
 @pytest.mark.asyncio
 async def test_ping_is_one_liveness_request_behind_no_readiness_wait(clock: ManualClock, caps: Capabilities) -> None:
-    # Liveness is a single `GET /ping`: it neither sits behind the readiness gate nor repeats, whatever execd answers.
+    # Liveness sits behind no readiness gate, and a refused route (409) is not repeated; only a lost answer is.
     sent: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

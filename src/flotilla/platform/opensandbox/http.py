@@ -189,12 +189,13 @@ class Http:
         content: bytes | None = None,
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        retry: RetryPolicy | None = None,
     ) -> Any:
         """Send the request and return parsed JSON (None without a body). Failures map to `FlotillaError`.
 
         `content` + `headers` are for non-JSON bodies (execd fixed-length multipart upload): the caller builds the
         body and sets `Content-Type`, bypassing httpx's streaming multipart encoder. `timeout=None` uses the client
-        default.
+        default; `retry=None` the policy this `Http` was built with.
         """
         url = self._prefix + path
 
@@ -209,7 +210,7 @@ class Http:
                 timeout=_timeout(timeout),
             )
 
-        return await self._run(send, _json_body, idempotent=idempotent, method=method, path=url)
+        return await self._run(send, _json_body, idempotent=idempotent, method=method, path=url, retry=retry)
 
     async def _get(
         self,
@@ -425,9 +426,11 @@ class Http:
         method: str,
         path: str,
         command: bool = False,
+        retry: RetryPolicy | None = None,
     ) -> T:
         """Retry/backoff skeleton: `send` issues the request and reads the body; `extract` gets the success result."""
-        delay = self._retry.initial_s
+        policy = retry or self._retry
+        delay = policy.initial_s
         attempt = 0
         while True:
             attempt += 1
@@ -450,11 +453,11 @@ class Http:
             # A 429 refused the request before any effect, so it retries even when the request is not
             # idempotent (create, command, upload); only a transport error leaves the outcome unknown.
             refused = error.category is ErrorCategory.RATE_LIMITED
-            if not (idempotent or refused) or not _retryable(error.category) or attempt == self._retry.attempts:
+            if not (idempotent or refused) or not _retryable(error.category) or attempt == policy.attempts:
                 raise error
-            wait = min(retry_after, self._retry.max_retry_after_s) if retry_after is not None else delay
+            wait = min(retry_after, policy.max_retry_after_s) if retry_after is not None else delay
             await self._clock.sleep(wait)
-            delay = min(delay * 2, self._retry.cap_s)
+            delay = min(delay * 2, policy.cap_s)
 
     @staticmethod
     def error(response: httpx.Response, *, method: str, path: str, command: bool = False) -> FlotillaError:
