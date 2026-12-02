@@ -68,9 +68,7 @@ async def storage(run: _Run, *, privileged: bool = False) -> dict[str, Evidence]
     await p.write_file(writable, "/probe/marker", token, mode=0o644, uid=0, gid=0)
 
     async def read_only_mount() -> dict[str, Evidence]:
-        unit = await run._create(
-            replace(spec, mounts=(*spec.mounts[:1], SharedVolume(base + "/visible", "/probe", True)))
-        )
+        unit = await run._create(replace(spec, mounts=(SharedVolume(base + "/visible", "/probe", True),)))
         result = await p.exec(
             unit,
             _sh("test -f /probe/marker && ! touch /probe/forbidden && test ! -e /probe/../visible"),
