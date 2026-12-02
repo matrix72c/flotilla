@@ -16,7 +16,7 @@ from typing import Any
 from flotilla.capabilities import PRIVILEGED_PROPERTIES, Evidence, IsolationEvidence
 from flotilla.platform.base import FlotillaError, InstanceHandle, SecurityOptions, SharedVolume, at_stage
 from flotilla.platform.opensandbox.platform import OpenSandboxPlatform
-from flotilla.probe import _mounted_subdir, _Run, _sh
+from flotilla.probe import _Run, _sh
 from flotilla.probe.opensandbox import authentication
 
 
@@ -51,11 +51,14 @@ async def storage(run: _Run, *, privileged: bool = False) -> dict[str, Evidence]
     p = run.platform
     scope = "privileged" if privileged else "ordinary"
     base = f"launches/{run.launch_id}/{run.run_id}/shared-{scope}"
+    token = run.run_id.encode()
     async with run.work_root() as root:
         try:
             await root.mkdir(base + "/visible")
             if privileged:  # the runtime path does the same for writable mounts of privileged-runtime units
                 await root.open_permissions(base + "/visible")
+            # A mount's name is no evidence (kata's virtiofs mounts all read "none"): what the sandbox sees is.
+            await root.write(base + "/sibling", token, mode=0o644, uid=0, gid=0)
         except FlotillaError as exc:
             raise at_stage(exc, "prepare") from exc
     spec = replace(
@@ -64,7 +67,6 @@ async def storage(run: _Run, *, privileged: bool = False) -> dict[str, Evidence]
         image=run.settings.privileged_image if privileged else run.settings.image,
     )
     writable = await run._create(spec)
-    token = run.run_id.encode()
     await p.write_file(writable, "/probe/marker", token, mode=0o644, uid=0, gid=0)
 
     async def read_only_mount() -> dict[str, Evidence]:
@@ -81,18 +83,13 @@ async def storage(run: _Run, *, privileged: bool = False) -> dict[str, Evidence]
         )
 
         async def subdir() -> Evidence:
-            mountinfo = await _mountinfo(run, unit)
-            isolated = False
-            source = ""
-            for line in mountinfo.splitlines():
-                fields = line.split()
-                if len(fields) > 6 and fields[4] == "/probe" and "-" in fields:
-                    source = fields[fields.index("-") + 2] + "|" + fields[3]
-                    isolated = _mounted_subdir(source, base + "/visible")
+            result = await p.exec(unit, _sh("test -f /probe/marker && test ! -e /probe/sibling"))
+            isolated = result.exit_code == 0 and not result.timed_out
             return _held(
                 isolated,
-                f"mounted source {source or 'unknown'} "
-                + ("is exactly the requested subdirectory" if isolated else "is not the requested subdirectory"),
+                "the requested subdirectory's file is there and the file next to it is not"
+                if isolated
+                else f"the mount is not exactly the requested subdirectory (exit {result.exit_code})",
             )
 
         return {"read_only": read_only, "subdir_isolation": await attempt(subdir)}
@@ -183,12 +180,15 @@ async def container_security(run: _Run) -> Evidence:
     await run._delete(narrowed.iid)
     limits = SecurityOptions(group_add=(4242,), ulimits={"nofile": 4321, "nproc": 4322}, pids_limit=4323)
     limited = await run._create(replace(run._spec("limits"), security=limits))
+    # nproc from procfs: the image's sh may lack `ulimit -u`. pids lands in the pod's cgroup on runc and sysbox, in
+    # the guest kernel's pid_max on kata.
     measured = await _status(
         run,
         limited,
         "echo groups=$(sed -n 's/^Groups:[[:space:]]*//p' /proc/self/status);"
-        " echo nofile=$(ulimit -n); echo nproc=$(ulimit -u);"
-        " echo pids=$(cat /sys/fs/cgroup/pids.max 2>/dev/null || cat /proc/sys/kernel/pid_max)",
+        " echo nofile=$(ulimit -n); set -- $(sed -n 's/^Max processes[[:space:]]*//p' /proc/self/limits);"
+        " echo nproc=$1; echo pids_max=$(cat /sys/fs/cgroup/pids.max 2>/dev/null);"
+        " echo pid_max=$(cat /proc/sys/kernel/pid_max)",
     )
     await run._delete(limited.iid)
     checks = {
@@ -197,7 +197,7 @@ async def container_security(run: _Run) -> Evidence:
         "group": "4242" in measured.get("groups", "").split(),
         "nofile": measured.get("nofile") == "4321",
         "nproc": measured.get("nproc") == "4322",
-        "pids": measured.get("pids") == "4323",
+        "pids": "4323" in (measured.get("pids_max"), measured.get("pid_max")),
     }
     observed = ", ".join(f"{name} {'applied' if ok else 'NOT applied'}" for name, ok in checks.items())
     return _held(all(checks.values()), observed)

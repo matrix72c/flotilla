@@ -48,15 +48,14 @@ async def test_each_storage_restriction_stands_or_falls_on_its_own(
         if platform.spec_of(iid).labels.get(labels.ROLE) == labels.ROLE_STORAGE:
             return original_exec(iid, proc)  # the storage sandbox's own mkdir
         script = proc.argv[-1]
-        if script == "cat /proc/self/mountinfo":
-            seen.append("mountinfo")
-            # A deployment that mounts the shared root instead of the requested subdirectory.
-            source = "srv:/" if broken == "mount-root" else f"srv:/{base}"
-            return ExecResult(0, f"1 0 0:1 / /probe ro - nfs {source} ro\n".encode(), b"")
         if "touch /probe/forbidden" in script:
             seen.append("read-only")
             # The script succeeds only when the write is rejected and no sibling is visible.
             return ExecResult(1 if broken in ("write-allowed", "sibling-visible") else 0, b"", b"")
+        if script == "test -f /probe/marker && test ! -e /probe/sibling":
+            seen.append("subdirectory")
+            # A deployment that mounts the shared root instead of the requested subdirectory shows the file next to it.
+            return ExecResult(1 if broken == "mount-root" else 0, b"", b"")
         return ExecResult(0, b"", b"")
 
     async def no_mount(*args: object, **kwargs: object) -> Evidence:
@@ -73,9 +72,11 @@ async def test_each_storage_restriction_stands_or_falls_on_its_own(
         assert results["read_only"].held is (broken not in ("write-allowed", "sibling-visible"))
         assert results["subdir_isolation"].held is (broken != "mount-root")
         assert "secret output" not in str(results)
-        assert seen == ["no_auto_mount", "read-only", "mountinfo"]
-        # The check's directory was made through a storage sandbox, gone again before the check returned.
+        assert seen == ["no_auto_mount", "read-only", "subdirectory"]
+        # The check's directory and the file next to it were made through a storage sandbox, gone again before
+        # the check returned.
         assert base in tree.dirs
+        assert base.removesuffix("/visible") + "/sibling" in tree.files
         assert not [i for i in platform.iids() if platform.spec_of(i).labels.get(labels.ROLE) == labels.ROLE_STORAGE]
     finally:
         assert await clock.run(run.cleanup()) == []

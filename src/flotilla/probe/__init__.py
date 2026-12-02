@@ -143,13 +143,6 @@ async def probe(
     )
 
 
-def _mounted_subdir(entry: str, subdir: str) -> bool:
-    """Whether mountinfo "source|root" mounts `subdir`: the source, or source joined with root, ends with it."""
-    source, _, root = entry.partition("|")
-    joined = source.rstrip("/") + ("" if root in ("", "/") else root)
-    return any(path.rstrip("/").endswith("/" + subdir) for path in (source, joined))
-
-
 def _sh(
     script: str, *, uid: int = 0, gid: int = 0, cwd: str = "/", timeout_s: float = _EXEC_TIMEOUT_S, **env: str
 ) -> ProcessSpec:

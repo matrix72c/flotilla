@@ -15,7 +15,7 @@ import pytest
 
 from flotilla.capabilities import Evidence, IsolationEvidence, ProbeSettings
 from flotilla.core.storage_sandbox import StorageSandboxSettings
-from flotilla.probe import PROBE_LABEL, _mounted_subdir, _Run, probe
+from flotilla.probe import PROBE_LABEL, _Run, probe
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 SETTINGS = ProbeSettings(
@@ -109,19 +109,6 @@ async def test_unconfirmed_deletion_fails_cleanup_without_echoing_the_remote_mes
 def test_probe_settings_require_a_pinned_image() -> None:
     with pytest.raises(ValueError, match="pinned"):
         replace(SETTINGS, image="")
-
-
-@pytest.mark.parametrize(
-    "entry,ok",
-    [
-        ("srv:/export/p1/visible|/", True),
-        ("srv:/export|/p1/visible", True),
-        ("srv:/export|/", False),
-        ("srv:/export/p1/visible-other|/", False),
-    ],
-)
-def test_mount_subdir(entry: str, ok: bool) -> None:
-    assert _mounted_subdir(entry, "p1/visible") is ok
 
 
 @pytest.mark.asyncio
