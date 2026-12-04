@@ -31,5 +31,7 @@ class Verdict:
     timeout_multiplier: float | None = None
 
     def write(self, path: Path) -> None:
-        record = {k: v for k, v in asdict(self).items() if v is not None and v != {}}
-        path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        record = {k: v for k, v in asdict(self).items() if v is not None}
+        if not self.overrides:
+            del record["overrides"]
+        path.write_text(json.dumps(record, indent=2, sort_keys=True, allow_nan=False) + "\n")

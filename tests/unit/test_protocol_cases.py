@@ -168,9 +168,9 @@ async def test_shared_and_separate_agree(case: Case) -> None:
         assert {a: r["reason"] for a, r in v["actors"].items()} == dict.fromkeys(case.scripts, "completed")
         manifest = json.loads((out / "artifacts/manifest.json").read_bytes())
         assert {(e["service"], e["destination"], e["status"]) for e in manifest} == {
-            ("desk-a", "pick.json", "ok"),
-            ("desk-b", "inspect.json", "ok"),
-            ("warehouse", "ledger.json", "ok"),
+            ("desk-a", "artifacts/pick.json", "ok"),
+            ("desk-b", "artifacts/inspect.json", "ok"),
+            ("warehouse", "artifacts/ledger.json", "ok"),
         }
         evidence.append({p.name: p.read_bytes() for p in (out / "artifacts").iterdir() if p.name != "manifest.json"})
         events = case.platform.log[begin:]
