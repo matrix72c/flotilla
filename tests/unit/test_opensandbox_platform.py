@@ -615,6 +615,12 @@ async def test_sandbox_link_uses_exact_topology_and_same_upstream_endpoint(
         ],
         "sb-c": [{"action": "allow", "target": "sandbox:sb-b"}, {"action": "allow", "target": "model.example.com"}],
     }
+    await clock.run(platform.link(members, topology, isolated=True))
+    for iid, peers in {"sb-a": ["sb-b"], "sb-b": ["sb-a", "sb-c"], "sb-c": ["sb-b"]}.items():
+        assert policies[iid] == {
+            "defaultAction": "deny",
+            "egress": [{"action": "allow", "target": f"sandbox:{peer}"} for peer in peers],
+        }
     # Each policy update carries that sandbox's own execd token (upstream Docker routes it through execd).
     assert tokens == created and len(set(created.values())) == 3
     await clock.run(platform.link(members, Topology(networks={})))
@@ -783,7 +789,9 @@ async def test_link_recovers_external_of_reconciled_instance(clock: ManualClock,
     platform = _platform(handler, clock, caps=caps)
     with pytest.raises(FlotillaError):
         await clock.run(platform.create(_spec("a", ExternalPolicy(mode="any"))))
-    await clock.run(platform.link({"a": InstanceHandle(iid="sb-lost")}, Topology(networks={})))
+    handle = InstanceHandle(iid="sb-lost")
+    await clock.run(platform.link({"a": handle}, Topology(networks={})))
+    await clock.run(platform.internal_address(handle))
     assert policies["sb-lost"]["defaultAction"] == "allow"  # uses the any from create, not the default
     assert tokens and len(set(tokens)) == 1 and tokens[0] == created_token[0]  # exec uses the token made before create
 

@@ -57,6 +57,24 @@ async def test_no_network_keeps_peers_and_none_keeps_no_peers(
 
 
 @pytest.mark.asyncio
+async def test_switch_external_egress_preserves_open_links(
+    tmp_path: Path, deployment: tuple[PlatformConfig, FakePlatform, SharedTree]
+) -> None:
+    cfg, platform, _ = deployment
+    (tmp_path / "environment").mkdir()
+    (tmp_path / "task.toml").write_text("[environment]\n")
+    (tmp_path / "environment/docker-compose.yaml").write_text(
+        f"services:\n  main:\n    image: {APP}\n  db:\n    image: r.io/ns/db@{DIGEST2}\n"
+    )
+    async with Flotilla(config=cfg) as fleet, fleet.environment(planned_environment(tmp_path, cfg)) as env:
+        await env.set_internet(False)
+        await env.set_internet(True)
+        members, topology, _ = platform.link_calls[0]
+        assert set(members) == {"main", "db"}
+        assert platform.link_calls == [(members, topology, isolated) for isolated in (False, True, False)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["task", "compose", "option"])
 async def test_unknown_implicit_egress_rejects_each_offline_entrypoint(
     tmp_path: Path,

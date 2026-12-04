@@ -152,9 +152,11 @@ class Network(_State):
             self._addresses[handle.iid] = cached
         return cached
 
-    async def link(self, members: Mapping[str, InstanceHandle], topology: Topology) -> None:
+    async def link(self, members: Mapping[str, InstanceHandle], topology: Topology, isolated: bool = False) -> None:
         """Replace the whole policy with "external policy + peer targets"; dataplane convergence is up to deployment."""
-        if self._settings.link == "sandbox":
+        if not topology.networks:
+            targets: dict[str, str] = {}
+        elif self._settings.link == "sandbox":
             targets = {name: handle.iid for name, handle in members.items()}
         else:
             # Already read and cached in the address stage; usually no request here.
@@ -164,7 +166,8 @@ class Network(_State):
             peers = _peers_of(name, topology, targets)
             unit = await self._unit_of(handle.iid)
             # Upstream's Docker runtime serves this route through execd's proxy, which requires the execd token.
-            policies.append((handle.iid, compile_policy(unit.external, peers, self._settings), unit.token))
+            external = ExternalPolicy(mode="none") if isolated else unit.external
+            policies.append((handle.iid, compile_policy(external, peers, self._settings), unit.token))
         # One idempotent round trip for the whole fleet instead of one per member.
         puts = [
             asyncio.ensure_future(self._api.put_policy(iid, policy, headers={EXECD_TOKEN_HEADER: token}))
