@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from flotilla.flow.harness import ActorReport
+from flotilla.verifier import Infra, Result
 
 Status = Literal["scored", "infra", "invalid"]
 Phase = Literal["environment", "setup", "actors", "collect", "verify"]
@@ -27,11 +28,25 @@ class Verdict:
     phase: Phase | None = None
     reason: str | None = None
     retryable: bool | None = None  # infra only
-    overrides: Mapping[str, Any] = field(default_factory=dict)
+    overrides: Mapping[str, Any] | None = None
     timeout_multiplier: float | None = None
 
     def write(self, path: Path) -> None:
+        if self.status == "scored":
+            if self.rewards is None or any(v is not None for v in (self.phase, self.reason, self.retryable)):
+                raise ValueError("scored verdict requires rewards and no failure fields")
+            try:
+                Result(self.rewards, self.by_actor, self.evidence)
+            except Infra as exc:
+                raise ValueError(exc.reason) from exc
+            if self.by_actor is not None and not self.by_actor.keys() <= self.actors.keys():
+                raise ValueError("by_actor references an unreported actor")
+        else:
+            if any(v is not None for v in (self.rewards, self.by_actor, self.evidence)):
+                raise ValueError("unscored verdict cannot carry grading results")
+            if self.phase is None or not self.reason:
+                raise ValueError("unscored verdict requires phase and reason")
+            if (self.status == "infra") != (self.retryable is not None):
+                raise ValueError("only infra verdicts carry a retry decision")
         record = {k: v for k, v in asdict(self).items() if v is not None}
-        if not self.overrides:
-            del record["overrides"]
         path.write_text(json.dumps(record, indent=2, sort_keys=True, allow_nan=False) + "\n")

@@ -37,3 +37,36 @@ def test_nonfinite_score_is_not_published(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         Verdict("scored", "hash", rewards={"packed": float("nan")}).write(path)
     assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        Verdict("infra", "h", rewards={"reward": 0}, phase="verify", reason="lost", retryable=True),
+        Verdict("infra", "h", phase="setup", reason="timeout"),
+        Verdict("invalid", "h", phase="verify", reason="wrong signature", retryable=False),
+        Verdict("invalid", "h", reason="unknown service"),
+        Verdict("scored", "h"),
+        Verdict("scored", "h", rewards={"reward": 1}, reason="lost"),
+        Verdict("scored", "h", rewards={"reward": 1}, by_actor={"unknown": {"reward": 1}}),
+    ],
+)
+def test_inconsistent_verdict_leaves_previous_result_untouched(tmp_path: Path, verdict: Verdict) -> None:
+    path = tmp_path / "verdict.json"
+    path.write_bytes(b"previous result")
+    with pytest.raises(ValueError):
+        verdict.write(path)
+    assert path.read_bytes() == b"previous result"
+
+
+def test_invalid_verdict_records_explicit_empty_overrides(tmp_path: Path) -> None:
+    path = tmp_path / "verdict.json"
+    Verdict("invalid", "h", phase="setup", reason="unknown service", overrides={}).write(path)
+    assert json.loads(path.read_bytes()) == {
+        "status": "invalid",
+        "task_hash": "h",
+        "actors": {},
+        "phase": "setup",
+        "reason": "unknown service",
+        "overrides": {},
+    }
