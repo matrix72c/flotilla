@@ -11,7 +11,7 @@ import pytest
 from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.flow.harness import HarnessCapabilities
-from flotilla.models.platform import ExecResult
+from flotilla.models.platform import ExecAttempt, ExecResult, InstanceHandle, ProcessSpec
 from flotilla.models.task import ActorSpec
 from flotilla.platform.sandbox_root import BUSYBOX
 from flotilla.testing.harness import ScriptedHarness, Sleep, Write
@@ -137,6 +137,37 @@ async def test_unit_files_and_id(
         await service.download_dir("/skills/packing", tmp_path / "saved")
         assert (tmp_path / "saved/empty").is_dir()
         assert (tmp_path / "saved/SKILL.md").read_bytes() == b"pack"
+        await handle.release()
+
+
+@pytest.mark.asyncio
+async def test_upload_dir_as_root_is_readable_by_every_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deployment: DeploymentFixture
+) -> None:
+    cfg, platform, _ = deployment
+    TaskHarness(platform, monkeypatch)
+    target = "/skills/packing"
+    commands: list[tuple[tuple[str, ...], int | None]] = []
+    original = platform.exec
+
+    async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
+        if proc.argv[-1] == target:
+            commands.append((proc.argv[1:-1], proc.uid))
+        return await original(handle, proc, attempt=attempt)
+
+    monkeypatch.setattr(platform, "exec", execute)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "SKILL.md").write_bytes(b"pack")
+    async with Flotilla(config=cfg) as fleet:
+        handle = await fleet.open(task())
+        service = handle.service("main")
+        await service.upload_dir(source, target)
+        assert [(argv[0], uid) for argv, uid in commands] == [("mkdir", 0), ("tar", 0)]
+        commands.clear()
+        await service.upload_dir(source, target, uid=0, gid=0)
+        assert [(argv[0], uid) for argv, uid in commands] == [("mkdir", 0), ("tar", 0), ("chmod", 0)]
+        assert commands[-1] == (("chmod", "-R", "a+rX"), 0)
         await handle.release()
 
 

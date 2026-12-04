@@ -296,6 +296,9 @@ class Service:
 
         Files placed for another identity to use, such as a non-root Actor's Skills, are
         unpacked as root: the service's identity may not write where they go, as with `docker cp`.
+        A tree unpacked as root is then made readable by every identity: extraction keeps the
+        package's modes, and one checked out under a restrictive umask hides its files from the
+        identity they are for.
         """
         data = await owned_io(pack_dir, Path(source))
         temporary = await self._temporary_path()
@@ -305,6 +308,8 @@ class Service:
             _success(
                 await self.exec(["/.flotilla/bin/busybox", "tar", "-xf", temporary, "-C", target], uid=uid, gid=gid)
             )
+            if uid == 0:
+                _success(await self.exec(["/.flotilla/bin/busybox", "chmod", "-R", "a+rX", target], uid=0, gid=gid))
         finally:
             await self._remove_temporary(temporary)
 
