@@ -677,6 +677,17 @@ async def test_link_replaces_policy_with_peers(clock: ManualClock, caps: Capabil
     assert all(r["action"] == "deny" for r in policies["sb-b"]["egress"])
     assert not any(ipaddress.ip_address("10.0.1.10") in ipaddress.ip_network(t) for t in denied)  # peer carved out
 
+    baseline = policies.copy()
+    policies.clear()
+    await clock.run(platform.link(members, topo, isolated=True))
+    assert policies == {
+        "sb-a": baseline["sb-a"],
+        "sb-b": {"defaultAction": "deny", "egress": [{"action": "allow", "target": "10.0.1.10/32"}]},
+    }
+    policies.clear()
+    await clock.run(platform.link(members, topo, isolated=False))
+    assert policies == baseline
+
 
 @pytest.mark.asyncio
 async def test_link_puts_every_member_policy_at_once(clock: ManualClock, caps: Capabilities) -> None:
