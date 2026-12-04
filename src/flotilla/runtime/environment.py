@@ -293,10 +293,11 @@ class Service:
         finally:
             await self._remove_temporary(temporary)
 
-    async def download_dir(self, source: str, target: str | Path) -> None:
+    async def download_dir(self, source: str, target: str | Path, *, exclude: Sequence[str] = ()) -> None:
         temporary = await self._temporary_path()
         try:
-            _success(await self.exec(["/.flotilla/bin/busybox", "tar", "-cf", temporary, "-C", source, "."]))
+            flags = [f"--exclude={pattern}" for pattern in exclude]
+            _success(await self.exec(["/.flotilla/bin/busybox", "tar", *flags, "-cf", temporary, "-C", source, "."]))
             data = await self.read_file(temporary)
             await owned_io(unpack_dir, data, Path(target))
         finally:
