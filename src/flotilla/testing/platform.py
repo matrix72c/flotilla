@@ -279,6 +279,7 @@ class FakePlatform:
         self._pid_counter = 0
         #: Number of calls to each Platform method, for asserting call volume in tests.
         self.calls: Counter[PlatformMethod] = Counter()
+        self.log: list[tuple[str, str | None]] = []
         #: Initial status of new instances.
         self.create_status = InstanceStatus.RUNNING
         #: Initial files of new instances (content already in the platform image, e.g. `/etc/hosts`).
@@ -388,9 +389,10 @@ class FakePlatform:
 
     # ───────────────────────────── Internals ─────────────────────────────
 
-    async def _call(self, method: PlatformMethod) -> _Fault | None:
+    async def _call(self, method: PlatformMethod, iid: str | None = None) -> _Fault | None:
         """Record one `method` call, apply its `phase="before"` latency, then pop its next preset fault (if any)."""
         self.calls[method] += 1
+        self.log.append((method, iid))
         await self._delay(method, "before")
         queue = self._faults.get(method)
         if queue:
@@ -496,10 +498,12 @@ class FakePlatform:
                     category=ErrorCategory.INVALID,
                     retryable=False,
                 )
+        entry = len(self.log)
         fault = await self._call("create")
         if fault is not None and not fault.after_effect:
             raise fault.error
         handle = self._do_create(spec, arrived_at=self.clock.monotonic())
+        self.log[entry] = ("create", handle.iid)
         await self._delay("create", "after")
         if fault is not None and fault.after_effect:
             raise fault.error
@@ -509,7 +513,7 @@ class FakePlatform:
         pass  # FakePlatform has no unresolved authentication metadata.
 
     async def get(self, iid: str) -> InstanceState:
-        fault = await self._call("get")
+        fault = await self._call("get", iid)
         if fault is not None:
             raise fault.error
         return self._snapshot(self._require(iid))
@@ -518,7 +522,7 @@ class FakePlatform:
         pass
 
     async def delete(self, iid: str) -> None:
-        fault = await self._call("delete")
+        fault = await self._call("delete", iid)
         if fault is not None:
             raise fault.error
         self._instances.pop(iid, None)  # missing counts as success
@@ -536,7 +540,7 @@ class FakePlatform:
         return out
 
     async def renew(self, iid: str, expires_at: datetime) -> None:
-        fault = await self._call("renew")
+        fault = await self._call("renew", iid)
         if fault is not None:
             raise fault.error
         inst = self._require(iid)
@@ -557,7 +561,7 @@ class FakePlatform:
         # is not modelled here; tests patch `exec` where that result matters.
         if attempt is not None:
             attempt.sent = True
-        fault = await self._call("exec")
+        fault = await self._call("exec", handle.iid)
         if fault is not None:
             if attempt is not None and refused_before_effect(fault.error):
                 attempt.sent = False
@@ -572,7 +576,7 @@ class FakePlatform:
     ) -> str:
         if attempt is not None:
             attempt.sent = True
-        fault = await self._call("start_process")
+        fault = await self._call("start_process", handle.iid)
         if fault is not None:
             raise fault.error
         inst = self._require(handle.iid)
@@ -593,7 +597,7 @@ class FakePlatform:
             self.finish_process(handle.iid, pid, -1)
 
     async def process_status(self, handle: InstanceHandle, pid: str) -> ProcessStatus:
-        fault = await self._call("process_status")
+        fault = await self._call("process_status", handle.iid)
         if fault is not None:
             raise fault.error
         inst = self._require(handle.iid)
@@ -603,7 +607,7 @@ class FakePlatform:
         return ProcessStatus(found=True, running=proc.running, exit_code=proc.exit_code, error=proc.error)
 
     async def process_logs(self, handle: InstanceHandle, pid: str, *, nbytes: int) -> bytes:
-        fault = await self._call("process_logs")
+        fault = await self._call("process_logs", handle.iid)
         if fault is not None:
             raise fault.error
         inst = self._require(handle.iid)
@@ -619,7 +623,7 @@ class FakePlatform:
     async def ping(self, handle: InstanceHandle) -> None:
         # The daemon answers as long as the instance exists, whatever the command channel does: a stalled `exec`
         # (latency, handler) does not reach here.
-        fault = await self._call("ping")
+        fault = await self._call("ping", handle.iid)
         if fault is not None:
             raise fault.error
         self._require(handle.iid)
@@ -627,7 +631,7 @@ class FakePlatform:
     async def make_dir(self, handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
         """`mkdir -p` for `uid:gid`: on the instance's own filesystem (directories are recorded, not their owner or
         mode), or on shared storage when one of its volumes covers `path` (`SharedTree.make_dir`)."""
-        fault = await self._call("make_dir")
+        fault = await self._call("make_dir", handle.iid)
         if fault is not None:
             raise fault.error
         inst = self._require(handle.iid)
@@ -653,7 +657,7 @@ class FakePlatform:
         uid: int,
         gid: int,
     ) -> None:
-        fault = await self._call("write_file")
+        fault = await self._call("write_file", handle.iid)
         if fault is not None:
             raise fault.error
         inst = self._require(handle.iid)
@@ -677,7 +681,7 @@ class FakePlatform:
         inst.files[path] = data
 
     async def read_file(self, handle: InstanceHandle, path: str) -> bytes:
-        fault = await self._call("read_file")
+        fault = await self._call("read_file", handle.iid)
         if fault is not None:
             raise fault.error
         self._require(handle.iid)
@@ -691,7 +695,7 @@ class FakePlatform:
         return data
 
     async def internal_address(self, handle: InstanceHandle) -> str:
-        fault = await self._call("internal_address")
+        fault = await self._call("internal_address", handle.iid)
         if fault is not None:
             raise fault.error
         return self._require(handle.iid).address

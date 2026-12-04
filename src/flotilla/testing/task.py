@@ -96,31 +96,30 @@ class TaskHarness:
         self.files: dict[tuple[str, str], bytes] = {}
         self.dirs: set[tuple[str, str]] = set()
         self.verification_specs: list[ProcessSpec] = []
-        original_exec, original_read, original_write = platform.exec, platform.read_file, platform.write_file
+        original_exec, original_file, original_write = platform.exec_handler, platform.file, platform.write_file
 
-        async def execute(handle: InstanceHandle, proc: ProcessSpec, **kwargs: Any) -> ExecResult:
-            spec = platform.spec_of(handle.iid)
-            if spec.labels.get(labels.ROLE) == labels.ROLE_STORAGE:
-                return await original_exec(handle, proc, **kwargs)
-            return self._unit_exec(handle.iid, proc)
+        def execute(iid: str, proc: ProcessSpec) -> ExecResult:
+            if platform.spec_of(iid).labels.get(labels.ROLE) == labels.ROLE_STORAGE:
+                return original_exec(iid, proc)
+            return self._unit_exec(iid, proc)
 
-        async def read(handle: InstanceHandle, path: str, **kwargs: Any) -> bytes:
-            data = self.files.get((handle.iid, path))
-            if data is not None:
-                return data
-            return await original_read(handle, path, **kwargs)
+        def file(iid: str, path: str) -> bytes | None:
+            if (iid, path) in self.files:
+                return self.files[iid, path]
+            return original_file(iid, path)
 
         async def write(handle: InstanceHandle, path: str, data: bytes, **kwargs: Any) -> None:
             await original_write(handle, path, data, **kwargs)
-            self.files[(handle.iid, path)] = data
+            self.write(handle.iid, path, data)
 
-        monkeypatch.setattr(platform, "exec", execute)
-        monkeypatch.setattr(platform, "read_file", read)
+        platform.set_exec_handler(execute)
+        monkeypatch.setattr(platform, "file", file)
         monkeypatch.setattr(platform, "write_file", write)
 
     def write(self, iid: str, path: str, data: bytes) -> None:
         """Place a file in one sandbox's modeled tree, as its own process would."""
         self.files[(iid, path)] = data
+        self.dirs.update((iid, str(parent)) for parent in Path(path).parents)
 
     def leave_answer(self, agent_iid: str) -> bytes:
         """The agent's graded artifact, on the convention path Harbor's grading reads."""
@@ -147,14 +146,27 @@ class TaskHarness:
                 assert data is not None, f"transfer archive {argv[3]} was never written"
                 self._extract(iid, data, argv[5])
                 return ExecResult(0, b"", b"")
+            if argv[1] == "test" and argv[2] in ("-e", "-d"):
+                exists = (iid, argv[3]) in self.dirs or (
+                    argv[2] == "-e" and self.platform.file(iid, argv[3]) is not None
+                )
+                return ExecResult(int(not exists), b"", b"")
+            if argv[1] == "mkdir":
+                directory = Path(argv[-1])
+                self.dirs.update((iid, str(path)) for path in (directory, *directory.parents))
+                return ExecResult(0, b"", b"")
             if argv[1] == "id":
-                # The Harbor adapter resolves its role identities through the id applet.
-                return ExecResult(0, b"0\n", b"")
+                passwd = self.platform.file(iid, "/etc/passwd") or b"root:x:0:0::/:/bin/sh\n"
+                for line in passwd.splitlines():
+                    fields = line.split(b":")
+                    if fields[0] == argv[3].encode():
+                        return ExecResult(0, fields[2 if argv[2] == "-u" else 3] + b"\n", b"")
+                return ExecResult(1, b"", b"unknown user")
             if argv[1] == "rm":
                 self.files.pop((iid, argv[-1]), None)
                 return ExecResult(0, b"", b"")
-            if argv[1] in ("mkdir", "chmod", "chown", "sh", "true"):
-                # mkdir/chmod is the Harbor adapter preparing its log directories; chown is flotilla
+            if argv[1] in ("chmod", "chown", "sh", "true"):
+                # chmod is the Harbor adapter preparing its log directories; chown is flotilla
                 # giving a mounted volume its owner; sh -c covers the runtime's own start-up
                 # bookkeeping; true is the liveness probe.
                 return ExecResult(0, b"", b"")
@@ -182,6 +194,12 @@ class TaskHarness:
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w") as archive:
             prefix = source.rstrip("/") + "/"
+            for owner, path in sorted(self.dirs):
+                if owner == iid and path.startswith(prefix):
+                    entry = tarfile.TarInfo(path[len(prefix) :])
+                    entry.type = tarfile.DIRTYPE
+                    entry.mode = 0o755
+                    archive.addfile(entry)
             for (owner, path), payload in sorted(self.files.items()):
                 if owner != iid or not path.startswith(prefix):
                     continue
@@ -201,7 +219,7 @@ class TaskHarness:
                     continue
                 stream = archive.extractfile(member)
                 assert stream is not None
-                self.files[(iid, path)] = stream.read()
+                self.write(iid, path, stream.read())
 
 
 __all__ = ["VERIFY_COMMAND", "TaskHarness", "prepared_source", "write_task"]
