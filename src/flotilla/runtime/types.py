@@ -60,7 +60,7 @@ class EnvironmentInfo:
     environment_id: str
     request_id: str
     task: str
-    agent_service: str
+    agent_service: str | None  # None: the trial has several units and no unit "the task" addresses
     services: tuple[ServiceInfo, ...]
     timings: tuple[tuple[str, float], ...]
     state: str
