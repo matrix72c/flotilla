@@ -97,6 +97,8 @@ async def verify(ctx):
     if ctx.environment_mode == "separate":
         await svc.write_file("/audit/final.json", ledger.read_bytes())
     r = await svc.run(["warehouse-cli", "audit", "--ledger", "/audit/final.json"], timeout=20)
+    if r.timed_out:
+        raise Infra("ledger audit timed out")
     if r.exit_code != 0:
         raise Infra(f"ledger audit failed: {r.stderr.decode(errors='replace').strip()}")
     facts = json.loads(r.stdout)
