@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -26,4 +27,9 @@ def load_definition(
 
 def substitute(value: str, params: Mapping[str, str]) -> str:
     """`${VAR}` and `${VAR:-default}` from `params`; a missing variable without a default raises KeyError."""
-    raise NotImplementedError
+
+    def resolve(match: re.Match[str]) -> str:
+        name, default = match.groups()
+        return params[name] if default is None else params.get(name, default)
+
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}", resolve, value)
