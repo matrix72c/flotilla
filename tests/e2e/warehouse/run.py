@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
-import runpy
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
+from unittest.mock import NonCallableMock
 
 from flotilla.models.platform import ExecResult
-from flotilla.testing.protocol_task import LEDGER, write_warehouse_task
-from flotilla.verifier import Infra, Result
+from flotilla.models.task import EnvironmentMode
+from flotilla.platform.sandbox_root import BUSYBOX
+from flotilla.testing.protocol_task import INSPECT, LEDGER, PICK, write_warehouse_task
+from flotilla.verifier import Infra
+from flotilla.verifier.ctx import Context, Phase
+from flotilla.verifier.load import load_script
 
 HERE = Path(__file__).resolve().parent
 
@@ -37,30 +41,52 @@ def group(compose: Path) -> Iterator[tuple[str, ...]]:
         assert not docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={project}").stdout.strip()
 
 
+EVIDENCE = {"desk-a": (PICK, "pick.json"), "desk-b": (INSPECT, "inspect.json"), "warehouse": (LEDGER, "ledger.json")}
+
+
 class WarehouseService:
-    def __init__(self, cli: tuple[str, ...], name: str, evidence: Path) -> None:
+    def __init__(self, cli: tuple[str, ...], name: str) -> None:
+        self.source = LEDGER if name == "main" else EVIDENCE[name][0]
         self.cli = cli
         self.name = name
-        self.evidence = evidence
 
-    async def write_file(self, path: str, data: bytes) -> None:
-        assert path == LEDGER
-        docker(*self.cli, "exec", "-T", self.name, "tee", LEDGER, data=data)
-
-    async def save(self, path: str, name: str) -> None:
-        (self.evidence / name).write_bytes(docker(*self.cli, "exec", "-T", self.name, "cat", path).stdout)
-
-    async def stop(self) -> None:
-        docker(*self.cli, "stop", "-t", "1", self.name)
-
-    async def run(self, argv: list[str], *, timeout: int) -> ExecResult:
-        assert argv == ["warehouse-cli", "audit", "--ledger", LEDGER]
-        cmd = ["docker", *self.cli, "exec", "-T", self.name, "warehouse-cli", "audit", "--ledger", LEDGER]
-        result = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
+    async def exec(
+        self,
+        argv: list[str],
+        *,
+        timeout: float | None = None,
+        env: dict[str, str] | None = None,
+        uid: int | None = None,
+        gid: int | None = None,
+    ) -> ExecResult:
+        assert not env and uid is None and gid is None
+        if self.name in ("main", "warehouse") and argv == ["warehouse-cli", "audit", "--ledger", LEDGER]:
+            command = argv
+        elif argv in ([BUSYBOX, "test", "-e", self.source], [BUSYBOX, "test", "-d", self.source]):
+            command = argv[1:]
+        else:
+            raise AssertionError(f"unexpected {self.name} command: {argv!r}")
+        result = subprocess.run(
+            ["docker", *self.cli, "exec", "-T", self.name, *command], capture_output=True, timeout=timeout
+        )
         return ExecResult(result.returncode, result.stdout, result.stderr)
 
+    async def download_file(self, source: str, target: Path) -> None:
+        if source != self.source:
+            raise AssertionError(f"unexpected {self.name} evidence source: {source}")
+        target.write_bytes(docker(*self.cli, "exec", "-T", self.name, "cat", self.source).stdout)
 
-async def case(root: Path, mode: str, order: str) -> None:
+    async def terminate(self) -> None:
+        if self.name not in ("desk-a", "desk-b"):
+            raise AssertionError(f"cannot stop {self.name}")
+        docker(*self.cli, "stop", "-t", "1", self.name)
+
+    async def write_file(self, path: str, data: bytes, *, mode: int = 0o644) -> None:
+        assert self.name in ("warehouse", "main") and path == LEDGER and mode == 0o644
+        docker(*self.cli, "exec", "-T", self.name, "tee", LEDGER, data=data)
+
+
+async def case(root: Path, mode: EnvironmentMode, order: str) -> None:
     task = write_warehouse_task(root / "task", mode=mode)
     compose = task / "environment/docker-compose.yaml"
     shutil.copyfile(HERE / "compose.yaml", compose)
@@ -73,12 +99,25 @@ async def case(root: Path, mode: str, order: str) -> None:
         shutil.copyfile(HERE / "verifier.yaml", separate)
     artifacts = root / "artifacts"
     artifacts.mkdir()
-    ctx = SimpleNamespace(environment_mode=mode, artifact=artifacts.joinpath, result=Result)
-    verify = runpy.run_path(str(tests / "verify.py"))["verify"]
 
-    async def grade() -> None:
+    def context(phase: Phase, cli: tuple[str, ...]) -> Context:
+        names = ("main",) if phase == "verify" and mode == "separate" else tuple(EVIDENCE)
+        backend = NonCallableMock(spec_set=["service"])
+        backend.service.side_effect = {name: WarehouseService(cli, name) for name in names}.__getitem__
+        return Context(
+            phase,
+            backend,
+            mode=mode,
+            actors={"picker": "desk-a", "inspector": "desk-b"},
+            user=None,
+            env={},
+            artifacts=artifacts,
+            deadline=time.monotonic() + 30,
+        )
+
+    async def grade(cli: tuple[str, ...]) -> None:
         try:
-            result = await verify(ctx)
+            result = await load_script(tests / "verify.py", "verify")(context("verify", cli))
         except Infra as exc:
             assert order == "unreadable" and exc.reason.startswith("ledger audit failed:")
             observed = {"status": "infra", "reason": exc.reason}
@@ -91,32 +130,30 @@ async def case(root: Path, mode: str, order: str) -> None:
         print(mode, order, json.dumps(observed), flush=True)
 
     with group(compose) as cli:
-        warehouse = WarehouseService(cli, "warehouse", artifacts)
-        ctx.service = {"warehouse": warehouse}.__getitem__
-        ctx.actor = {
-            name: WarehouseService(cli, desk, artifacts)
-            for name, desk in (("picker", "desk-a"), ("inspector", "desk-b"))
-        }.__getitem__
-        await runpy.run_path(str(tests / "setup.py"))["setup"](ctx)
+        await load_script(tests / "setup.py", "setup")(context("setup", cli))
         docker(*cli, "exec", "-T", "warehouse", "chmod", "666", LEDGER)
         docker(*cli, "exec", "-T", "desk-a", "warehouse-cli", "pack", "1" if order == "short" else "2")
         docker(*cli, "exec", "-T", "desk-b", "warehouse-cli", "release")
         if order == "unreadable":
-            await warehouse.write_file(LEDGER, b"incomplete ledger")
-        await runpy.run_path(str(tests / "collect.py"))["collect"](ctx)
-        assert {p.name for p in artifacts.iterdir()} == {"pick.json", "inspect.json", "ledger.json"}
+            await WarehouseService(cli, "warehouse").write_file(LEDGER, b"incomplete ledger")
+        await load_script(tests / "collect.py", "collect")(context("collect", cli))
+        assert {p.name for p in artifacts.iterdir()} == {"pick.json", "inspect.json", "ledger.json", "manifest.json"}
+        manifest = json.loads((artifacts / "manifest.json").read_bytes())
+        entries = [(e["service"], e["source"], e["destination"], e["type"], e["status"]) for e in manifest]
+        assert sorted(entries) == sorted(
+            (name, source, f"artifacts/{filename}", "file", "ok") for name, (source, filename) in EVIDENCE.items()
+        )
         active = set(docker(*cli, "ps", "--status", "running", "--services").stdout.decode().splitlines())
         if mode == "shared":
             assert active == {"desk-a", "desk-b", "warehouse", "scanner"}
-            await grade()
+            await grade(cli)
         else:
             assert active == {"warehouse", "scanner"}
 
     if mode == "separate":
         with group(separate) as cli:
             docker(*cli, "exec", "-T", "main", "test", "!", "-e", LEDGER)
-            ctx.service = {"main": WarehouseService(cli, "main", artifacts)}.__getitem__
-            await grade()
+            await grade(cli)
 
 
 async def main(output: Path) -> None:
@@ -124,7 +161,13 @@ async def main(output: Path) -> None:
     for order in ("correct", "short", "unreadable"):
         for mode in ("shared", "separate"):
             await case(output / mode / order, mode, order)
-        for file in ("artifacts/pick.json", "artifacts/inspect.json", "artifacts/ledger.json", "observed.json"):
+        for file in (
+            "artifacts/pick.json",
+            "artifacts/inspect.json",
+            "artifacts/ledger.json",
+            "artifacts/manifest.json",
+            "observed.json",
+        ):
             assert (output / "shared" / order / file).read_bytes() == (output / "separate" / order / file).read_bytes()
 
 

@@ -72,9 +72,10 @@ from flotilla.verifier import Infra
 
 def receipt(path):
     try:
-        return None if path is None else json.loads(path.read_bytes())
+        value = None if path is None else json.loads(path.read_bytes())
     except ValueError:
         return None
+    return value if isinstance(value, dict) else None
 
 def box_matches_order(facts, pick, dispatch):
     return int(bool(pick and pick.get("order") == dispatch and any(

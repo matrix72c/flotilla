@@ -81,6 +81,22 @@ async def test_warehouse_scripts_grade_the_collected_order(tmp_path: Path, mode:
 
 
 @pytest.mark.asyncio
+async def test_wrong_receipt_shape_only_fails_its_own_condition(tmp_path: Path) -> None:
+    verify = runpy.run_path(str(write_warehouse_task(tmp_path / "task") / "tests/verify.py"))["verify"]
+    ctx = Mock(environment_mode="shared", result=Result)
+    ctx.artifact.side_effect = tmp_path.joinpath
+    (tmp_path / "pick.json").write_text('["not a packing receipt"]')
+    (tmp_path / "inspect.json").write_text('{"order":"A","box":"B","release":"R"}')
+    facts = {
+        "dispatch": "A",
+        "boxes": [{"id": "B", "order": "A"}],
+        "releases": [{"order": "A", "box": "B", "id": "R", "by": "inspector"}],
+    }
+    ctx.service.return_value.run = AsyncMock(return_value=ExecResult(0, json.dumps(facts).encode(), b""))
+    assert (await verify(ctx)).rewards == {"packed": 0, "released": 1, "reward": 0}
+
+
+@pytest.mark.asyncio
 async def test_warehouse_cannot_score_an_unreadable_ledger(tmp_path: Path) -> None:
     task_dir = write_warehouse_task(tmp_path / "task")
     verify = runpy.run_path(str(task_dir / "tests/verify.py"))["verify"]
