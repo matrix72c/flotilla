@@ -44,7 +44,7 @@ These limits bound retry admission and added waiting, not kernel-blocked reads o
 
 ## Cancellation and errors
 
-Commands are non-idempotent and are never automatically replayed. Execution tracks whether a request was sent and its remote command ID, including background starts. Cancellation waits for termination confirmation or for invalidation and transfer of cleanup responsibility. Cancellation during result delivery is covered by the same ownership rule.
+Commands are non-idempotent and are never automatically replayed. Execution tracks whether a request was sent and its remote command ID, including background starts. Cancellation waits for termination confirmation or for invalidation and transfer of cleanup responsibility. While that confirmation is pending, a new command in the same service is refused with a non-retryable error (`command cancellation is being confirmed`); the other services keep serving, and a call that addresses the whole environment is refused as well. Cancellation during result delivery is covered by the same ownership rule.
 
 One rejection is retried: a 429 rate limit refused the request before any effect, so nothing ran, and the transport retries it with the same bounded backoff it uses for idempotent requests. When the refusals persist the error surfaces as `rate_limited` — a known no-effect outcome, never converted to an unknown one. A 429 that carries `QUOTA_EXCEEDED` is a quota refusal instead: it is not retried and surfaces as `capacity`, the same kind of known no-effect outcome.
 
