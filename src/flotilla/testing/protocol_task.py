@@ -120,7 +120,10 @@ def write_warehouse_task(base: Path, *, mode: str = "shared", **changes: str) ->
         ("warehouse", "r.io/ns/peer:warehouse", ""),
         ("scanner", PEER, ""),
     ):
-        compose += f"  {service}:\n    image: {image}\n    healthcheck:\n      test: [CMD, 'true']\n"
+        # The healthcheck interval is real time: Docker's default would hold every open 30 s.
+        compose += (
+            f"  {service}:\n    image: {image}\n    healthcheck:\n      test: [CMD, 'true']\n      interval: 10ms\n"
+        )
         if user:
             compose += f'    user: "{user}"\n'
     files = {

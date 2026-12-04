@@ -19,7 +19,7 @@ from flotilla.deployment import Deployment
 from flotilla.flow.harness import HarnessCapabilities
 from flotilla.flow.run import RunConfig, run
 from flotilla.integrations.harbor import FlotillaEnvironment
-from flotilla.models.platform import InstanceHandle, InstanceSpec, ProcessSpec, SharedVolume
+from flotilla.models.platform import InstanceHandle, InstanceSpec, ProcessSpec, SharedVolume, Topology
 from flotilla.platform.base import ErrorCategory, FlotillaError
 from flotilla.testing.harbor_local import attach_local_files
 from flotilla.testing.harness import Command, ScriptedHarness, Step, WaitFor, Write
@@ -28,7 +28,7 @@ from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 from flotilla.testing.protocol_task import COLLECT, INSPECT, LEDGER, PICK, Warehouse, write_warehouse_task
 from flotilla.testing.runtime import deployment as runtime_deployment
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.xfail(reason="flow.run not implemented", strict=False)]
+pytestmark = pytest.mark.asyncio
 deployment = runtime_deployment
 CAPS = HarnessCapabilities(True, frozenset({"stdio", "streamable-http"}), True)
 
@@ -302,6 +302,22 @@ async def test_harbor_single_actor_matches_harbor_verifier(case: Case) -> None:
     assert v["rewards"] == reference.rewards == {"reward": 1}
 
 
+async def test_harbor_single_actor_in_separate_mode(case: Case) -> None:
+    case.harbor(
+        'test "$(cat audit/final.json)" = \'{"box":"B-19","released":true}\' && '
+        "printf '{\"reward\":1}' >logs/verifier/reward.json"
+    )
+    ledger = b'{"box":"B-19","released":true}'
+    case.scripts["main"].append(Write(LEDGER, ledger))
+    case.edit(
+        "task.toml",
+        "[task]",
+        '[verifier]\nenvironment_mode = "separate"\n\n[task]\nartifacts = ["/audit/final.json"]',
+    )
+    v = await case.play()
+    assert v["status"] == "scored" and v["rewards"] == {"reward": 1}
+
+
 async def test_wrong_dispatched_order(case: Case) -> None:
     case.scripts.update(case.actions("O-74", 1, 2))
     score(await case.play(), 0, 0)
@@ -328,7 +344,7 @@ async def test_no_packing_receipt(case: Case) -> None:
     case.scripts["picker"].pop()
     score(await case.play(), 0, 1)
     manifest = json.loads((case.out / "artifacts/manifest.json").read_bytes())
-    assert [r["status"] for r in manifest if r["destination"] == "pick.json"] == ["failed"]
+    assert [r["status"] for r in manifest if r["destination"] == "artifacts/pick.json"] == ["failed"]
 
 
 @pytest.mark.parametrize("released", [False, True])
@@ -452,3 +468,49 @@ async def test_shared_builtin_verifier_reads_agent_log(case: Case) -> None:
     )
     v = await case.play()
     assert v["status"] == "scored" and v["rewards"] == {"reward": 1}
+
+
+async def test_builtin_scripts_need_the_agent_service(case: Case) -> None:
+    (case.task / "tests/collect.py").unlink()
+    await case.rejected()
+
+
+async def test_phase_network_policy(case: Case) -> None:
+    case.edit("task.toml", "[verifier]", '[agent]\nnetwork_mode = "public"\n\n[verifier]')
+    links: list[tuple[bool, bool]] = []
+    link = case.platform.link
+
+    async def recording(members: dict[str, InstanceHandle], topology: Topology, isolated: bool = False) -> None:
+        done = all((case.units[s], "/logs/agent/scripted.log") in case.fs.files for s in ("desk-a", "desk-b"))
+        links.append((done, isolated))
+        await link(members, topology, isolated=isolated)
+
+    case.patch.setattr(case.platform, "link", recording)
+    score(await case.play(), 1, 1)
+    # The Actors work with the internet; the declared isolation is back before anything is collected.
+    assert links == [(False, False), (False, False), (True, True)]
+
+
+async def test_resources_override_the_units_named(case: Case) -> None:
+    score(await case.play(resources={"desk-a": {"cpus": "2", "memory_mb": "512"}}), 1, 1)
+    assert (case.specs["desk-a"].resources.cpu, case.specs["desk-a"].resources.memory) == ("2", "512Mi")
+
+
+async def test_resources_name_defined_services_only(case: Case) -> None:
+    await case.rejected(resources={"nobody": {"cpus": "2"}})
+    await case.rejected(resources={"desk-a": {"gpus": "1"}})
+
+
+async def test_named_actor_user_is_resolved_in_its_service(case: Case) -> None:
+    case.platform.initial_files["/etc/passwd"] = b"root:x:0:0::/:/bin/sh\npacker:x:1500:1501::/home:/bin/sh\n"
+    case.edit("task.toml", 'service = "desk-a"', 'service = "desk-a"\nuser = "packer"')
+    case.edit("task.toml", 'service = "desk-b"', 'service = "desk-b"\nuser = 1003')
+    score(await case.play(), 1, 1)
+    # A name is looked up in the service; a bare uid gets gid 0, as a service's own `user` does.
+    assert [actor.user for actor in case.harness.received] == ["1500:1501", "1003:0"]
+
+
+async def test_unresolvable_actor_user_is_invalid(case: Case) -> None:
+    case.edit("task.toml", 'service = "desk-a"', 'service = "desk-a"\nuser = "nobody"')
+    v = await case.play()
+    assert v["status"] == "invalid" and v["phase"] == "actors"
