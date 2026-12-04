@@ -162,6 +162,8 @@ forbidden_modules = [
   "flotilla.inspect",
   "flotilla.testing",
   "flotilla.deployment",
+  "flotilla.flow",
+  "flotilla.verifier",
 ]
 
 [[tool.importlinter.contracts]]
@@ -192,6 +194,8 @@ forbidden_modules = [
   "flotilla.testing",
   "flotilla.deployment",
   "flotilla.registry",
+  "flotilla.flow",
+  "flotilla.verifier",
 ]
 
 # These may read capability report types from platform.base but never touch a backend; without a
@@ -228,6 +232,8 @@ forbidden_modules = [
   "flotilla.testing",
   "flotilla.deployment",
   "flotilla.registry",
+  "flotilla.flow",
+  "flotilla.verifier",
 ]
 
 # Internal packages below stay free of the consumer surface.
@@ -254,7 +260,15 @@ forbidden_modules = [
 name = "runtime does not import adapters"
 type = "forbidden"
 source_modules = ["flotilla.runtime"]
-forbidden_modules = ["flotilla.integrations", "flotilla.cli", "flotilla.probe", "flotilla.testing", "flotilla.deployment"]
+forbidden_modules = [
+  "flotilla.integrations",
+  "flotilla.cli",
+  "flotilla.probe",
+  "flotilla.testing",
+  "flotilla.deployment",
+  "flotilla.flow",
+  "flotilla.verifier",
+]
 
 # The runtime opens and manages environments; it does not resolve task directories, which is
 # what compose is for. Config is allowed between them and plans lazily, so only direct imports
@@ -273,6 +287,14 @@ type = "forbidden"
 source_modules = ["flotilla.runtime"]
 forbidden_modules = ["flotilla.inspect"]
 allow_indirect_imports = true
+
+# The grading SDK is what task scripts import: it may use the runtime handles but never the
+# control flow that calls it.
+[[tool.importlinter.contracts]]
+name = "verifier does not depend on flow"
+type = "forbidden"
+source_modules = ["flotilla.verifier"]
+forbidden_modules = ["flotilla.flow", "flotilla.cli", "flotilla.probe", "flotilla.testing"]
 
 [[tool.mypy.overrides]]
 module = ["harbor.*"]

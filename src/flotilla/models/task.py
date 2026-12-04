@@ -1,0 +1,56 @@
+"""A task as the protocol reads it: Harbor's `TaskConfig`, its Actors, and the scripts that grade it."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from harbor.models.task.config import MCPServerConfig, TaskConfig
+
+EnvironmentMode = Literal["shared", "separate"]
+
+
+@dataclass(frozen=True)
+class ActorSpec:
+    """One Actor: a role that runs one agent process in one service.
+
+    A Harbor task without `[[actors]]` has one, named `main`, in service `main`. As loaded,
+    `env` and the MCP servers still carry `${VAR}` and `user` is as written; the harness gets
+    a copy with placeholders substituted and `user` resolved to `uid:gid`.
+    """
+
+    name: str
+    service: str
+    instruction: str  # the instruction text
+    timeout_sec: float | None  # timeout_multiplier applied; None: no limit
+    user: str | None  # `uid[:gid]` or a user name; None: the service's own identity
+    env: Mapping[str, str] = field(default_factory=dict)
+    workdir: str | None = None
+    mcp_servers: tuple[MCPServerConfig, ...] = ()
+    skills_dir: str | None = None
+    skills: tuple[Path, ...] = ()  # directories in the task, uploaded into skills_dir before start
+
+
+@dataclass(frozen=True)
+class TaskDefinition:
+    """A task after overrides and the timeout multiplier, ready to plan.
+
+    `config` is Harbor's own model without `[[actors]]`: the verifier, collect hooks, artifacts,
+    phase network policies and environment are read from it. A script path that is None means
+    the built-in: Harbor's collect hooks and artifacts for `collect`, Harbor's `test.sh` for
+    `verify`, nothing for `setup`.
+    """
+
+    path: Path
+    config: TaskConfig
+    actors: tuple[ActorSpec, ...]
+    environment_mode: EnvironmentMode
+    setup: Path | None
+    collect: Path | None
+    verify: Path | None
+    task_hash: str
+    overrides: Mapping[str, Any] = field(default_factory=dict)
+    timeout_multiplier: float | None = None
