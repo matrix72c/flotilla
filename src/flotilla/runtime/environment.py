@@ -53,6 +53,10 @@ class Environment:
 
         return await self._client._call(get)
 
+    async def set_internet(self, enabled: bool) -> None:
+        """Restore the original external policy or isolate the environment, keeping its peers."""
+        await self._client._call(lambda manager: manager.set_internet(self.id, enabled))
+
     async def check(self) -> None:
         await self._client._call(lambda manager: manager.check(self.id))
 

@@ -9,9 +9,10 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, cast
 
 from flotilla.config import PlatformConfig
+from flotilla.core import network
 from flotilla.core.admission import admission_errors
 from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper
@@ -27,6 +28,7 @@ from flotilla.platform.base import (
     FlotillaError,
     InstanceHandle,
     Platform,
+    Topology,
     at_stage,
 )
 from flotilla.platform.clock import SystemClock
@@ -419,6 +421,14 @@ class Manager:
         self.cancellations.add(task)
         task.add_done_callback(self.cancellations.discard)
         await asyncio.shield(task)
+
+    async def set_internet(self, eid: str, enabled: bool) -> None:
+        run = self.get(eid)
+        ready = cast(Ready, run.ready)
+        members = {name: ready.handles[name] for name in network.link_members(run.plan)}
+        # At open a lone member needs no link; changing its egress still needs a policy with no peers.
+        topology = network.topology(run.plan) or Topology(networks={})
+        await self.platform.link(members, topology, isolated=not enabled)
 
     async def check(self, eid: str) -> None:
         run = self.get(eid)

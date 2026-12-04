@@ -280,6 +280,7 @@ class FakePlatform:
         #: Number of calls to each Platform method, for asserting call volume in tests.
         self.calls: Counter[PlatformMethod] = Counter()
         self.log: list[tuple[str, str | None]] = []
+        self.link_calls: list[tuple[dict[str, InstanceHandle], Topology, bool]] = []
         #: Initial status of new instances.
         self.create_status = InstanceStatus.RUNNING
         #: Initial files of new instances (content already in the platform image, e.g. `/etc/hosts`).
@@ -700,7 +701,8 @@ class FakePlatform:
             raise fault.error
         return self._require(handle.iid).address
 
-    async def link(self, members: Mapping[str, InstanceHandle], topology: Topology) -> None:
+    async def link(self, members: Mapping[str, InstanceHandle], topology: Topology, isolated: bool = False) -> None:
+        self.link_calls.append((dict(members), topology, isolated))
         fault = await self._call("link")
         if fault is not None:
             raise fault.error
