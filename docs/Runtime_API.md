@@ -39,7 +39,7 @@ These limits bound retry admission and added waiting, not kernel-blocked reads o
 - `await service.exec(argv, timeout=None, cwd=None, env=None, uid=None, gid=None)` returns `ExecResult(exit_code, stdout, stderr, timed_out)`. Output is bytes. `argv` is an argument sequence without implicit shell interpretation. `timeout` defaults to `runtime.exec_default_timeout_s` and cannot exceed `limits.exec_timeout`.
 - `await service.shell(command, shell="/bin/sh", ...)` explicitly invokes a shell.
 - `await service.start_process(argv, ...)` returns a `Process`; `await process.status()` reports its state. Release the environment or terminate its service to end its owned background processes.
-- `read_file` / `write_file` transfer bytes. `upload_file`, `download_file`, `upload_dir`, and `download_dir` transfer local paths; the directory ones pack a tar archive in `[transfer].scratch_dir`. Transfers enforce path and size constraints; unsupported links/special entries are rejected.
+- `read_file` / `write_file` transfer bytes. `upload_file`, `download_file`, `upload_dir`, and `download_dir` transfer local paths; the directory ones pack a tar archive in `[transfer].scratch_dir`. Transfers enforce path and size constraints; unsupported links/special entries are rejected. `upload_dir` unpacks as the service's own identity or as the `uid`/`gid` given; a tree unpacked as root is made readable by every identity.
 - `await service.terminate()` confirms deletion of that service while allowing surviving sidecars to remain usable.
 
 ## Cancellation and errors
