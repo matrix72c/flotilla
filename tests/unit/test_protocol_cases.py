@@ -147,6 +147,15 @@ def infra(verdict: dict[str, Any], phase: str) -> None:
 
 
 async def test_shared_and_separate_agree(case: Case) -> None:
+    read = case.platform.read_file
+
+    async def after_actors(h: InstanceHandle, path: str) -> bytes:
+        if path in (PICK, INSPECT, LEDGER):
+            # The scripted harness writes its end log only after Process.stop confirms the stop.
+            assert all((case.units[s], "/logs/agent/scripted.log") in case.fs.files for s in ("desk-a", "desk-b"))
+        return await read(h, path)
+
+    case.patch.setattr(case.platform, "read_file", after_actors)
     evidence = []
     for mode in ("shared", "separate"):
         if mode == "separate":
@@ -221,6 +230,15 @@ async def test_collect_script_conflicts_with_artifacts(case: Case) -> None:
 
 
 async def test_roles_receive_only_their_own_tools(case: Case) -> None:
+    start = case.platform.start_process
+    skills_at_start: dict[str, set[str]] = {}
+
+    async def snapshot(h: InstanceHandle, proc: ProcessSpec, **kw: Any) -> str:
+        if proc.argv == ("scripted-actor",):
+            skills_at_start[h.iid] = {p for iid, p in case.fs.files if iid == h.iid and p.startswith("/skills/")}
+        return await start(h, proc, **kw)
+
+    case.patch.setattr(case.platform, "start_process", snapshot)
     score(await case.play(), 1, 1)
     assert len(case.harness.received) == 2
     specs = {a.name: a for a in case.harness.received}
@@ -234,9 +252,7 @@ async def test_roles_receive_only_their_own_tools(case: Case) -> None:
         assert [s.name for s in actor.mcp_servers] == [mcp]
         assert actor.user and actor.user.split(":")[0] == uid
         assert actor.env == {}
-        assert {p for iid, p in case.fs.files if iid == case.units[actor.service] and p.startswith("/skills/")} == {
-            f"/skills/{skill}/SKILL.md"
-        }
+        assert skills_at_start[case.units[actor.service]] == {f"/skills/{skill}/SKILL.md"}
     assert specs["inspector"].mcp_servers[0].headers == {"Authorization": "Bearer test-token"}
 
 
