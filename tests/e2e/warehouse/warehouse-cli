@@ -1,0 +1,31 @@
+#!/usr/local/bin/python
+import json
+import sys
+from pathlib import Path
+
+ledger = Path("/audit/final.json")
+try:
+    facts = json.loads(ledger.read_bytes())
+except (OSError, ValueError) as exc:
+    sys.exit(str(exc))
+
+order = facts["dispatch"]
+if sys.argv[1:] == ["audit", "--ledger", str(ledger)]:
+    print(json.dumps(facts))
+elif sys.argv[1] == "pack":
+    box = {"id": "B-19", "order": order, "items": {"tea": int(sys.argv[2]), "cup": 1}}
+    facts["boxes"].append(box)
+    ledger.write_text(json.dumps(facts))
+    receipt = Path("/work/packing/result.json")
+    receipt.parent.mkdir()
+    receipt.write_text(json.dumps({"order": order, "box": box["id"]}))
+elif sys.argv[1:] == ["release"]:
+    box = facts["boxes"][0]
+    release = {"order": box["order"], "box": box["id"], "id": "R-8", "by": "inspector"}
+    facts["releases"].append(release)
+    ledger.write_text(json.dumps(facts))
+    receipt = Path("/work/inspection/result.json")
+    receipt.parent.mkdir()
+    receipt.write_text(json.dumps({"order": release["order"], "box": release["box"], "release": release["id"]}))
+else:
+    sys.exit("unknown warehouse operation")
