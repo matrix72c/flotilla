@@ -78,6 +78,7 @@ def load_environment(
     *,
     name: str,
     compose_environment: Mapping[str, str] | None = None,
+    implicit_main: bool = True,
 ) -> HarborTask:
     """Parse a concrete environment context without depending on Harbor's runtime."""
     if not env_dir.resolve().is_relative_to(task_dir.resolve()):
@@ -96,6 +97,7 @@ def load_environment(
         main_image=main_image,
         main_build=main_build,
         workdir=environment.get("workdir"),
+        implicit_main=implicit_main,
     )
     if _network_mode(environment) == "no-network":
         # Preserve peer topology while removing external access from every service. This survives

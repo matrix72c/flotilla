@@ -62,6 +62,7 @@ def load_project(
     main_image: str | None,
     main_build: bool,
     workdir: str | None = None,
+    implicit_main: bool = True,
 ) -> Project:
     """Read `files` into a `Project`, merged in order over Harbor's `main` service.
 
@@ -73,20 +74,20 @@ def load_project(
     selected = [_input_path(root, path) for path in files]
     variables = {**_dotenv(root), **environment, "CONTEXT_DIR": str(root)}
 
-    document: dict[str, Any] = {"services": {MAIN: _main_service(main_image, main_build)}}
+    base = {MAIN: _main_service(main_image, main_build)} if implicit_main or main_image is not None else {}
+    document: dict[str, Any] = {"services": base}
     for path in selected:
         document = _merge(document, _read(root, path, variables))
 
-    main = document["services"].get(MAIN)
-    if not isinstance(main, dict):
-        raise ComposeError(f"Compose input redefines the {MAIN} service as something other than a service")
-    # Harbor's explicit prebuilt image supersedes the task's build; these are semantic Harbor
-    # overrides, not a second generic merge.
-    if main_image is not None:
-        main["image"] = main_image
-        main.pop("build", None)
-    if workdir is not None:
-        main["working_dir"] = workdir
+    if MAIN in document["services"]:
+        main = document["services"][MAIN]
+        if not isinstance(main, dict):
+            raise ComposeError(f"Compose input redefines the {MAIN} service as something other than a service")
+        if main_image is not None:
+            main["image"] = main_image
+            main.pop("build", None)
+        if workdir is not None:
+            main["working_dir"] = workdir
     _dedupe_mounts(document, "the Compose input")
     _relative_paths(document, root)
     return normalize(document)
