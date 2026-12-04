@@ -129,11 +129,14 @@ class _Collector:
         self.findings.append(Finding(path, "reject", reason))
 
 
-def normalize(compose: Mapping[str, Any]) -> Project:
+def normalize(compose: Mapping[str, Any], *, require_main: bool = True) -> Project:
     """Translate resolved Compose config output to the runtime model.
 
     The input is already merged and interpolated by the official Compose config
     adapter, so nothing here substitutes variables or opens further files.
+
+    A Harbor task has the agent service `main`; a task that declares its own Actors
+    names none, and reads its Compose input with `require_main` off.
     """
     c = _Collector()
     for key in compose:
@@ -171,7 +174,7 @@ def normalize(compose: Mapping[str, Any]) -> Project:
         links[name] = _links(raw.get("links"), f"{path}.links", c)
         donors[name] = _volumes_from(raw.get("volumes_from"), f"{path}.volumes_from", c)
 
-    if MAIN not in services and not any(f.path.startswith(f"services.{MAIN}") for f in c.findings):
+    if require_main and MAIN not in services and not any(f.path.startswith(f"services.{MAIN}") for f in c.findings):
         c.reject("services", f"missing agent service {MAIN}")
     _apply_links(services, links, c)
     _apply_volumes_from(services, donors, c)

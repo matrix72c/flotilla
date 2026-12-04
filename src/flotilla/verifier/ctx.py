@@ -39,11 +39,15 @@ def read_manifest(artifacts: Path) -> list[ArtifactManifestEntry]:
         raise Infra("cannot read artifacts/manifest.json") from exc
 
 
+class UnknownService(LookupError):
+    """The script named a service or an Actor the task does not define: a task error, found at runtime."""
+
+
 async def _observe[T](operation: Awaitable[T]) -> T:
     try:
         return await operation
     except (FlotillaError, OSError) as exc:
-        raise Infra(str(exc)) from exc
+        raise Infra(str(exc), retryable=True) from exc
 
 
 class ServiceContext:
@@ -68,7 +72,7 @@ class ServiceContext:
                         self._service.exec([BUSYBOX, "id", flag, user], timeout=self._ctx._remaining())
                     )
                     if result.timed_out:
-                        raise Infra(f"identity lookup timed out for {user!r} on {self.name}")
+                        raise Infra(f"identity lookup timed out for {user!r} on {self.name}", retryable=True)
                     value = result.stdout.strip()
                     if result.exit_code or not value.isdigit():
                         raise ValueError(f"cannot resolve execution identity {user!r} on {self.name}")
@@ -79,7 +83,7 @@ class ServiceContext:
     async def _test(self, predicate: str, source: str) -> bool:
         result = await _observe(self._service.exec([BUSYBOX, "test", predicate, source]))
         if result.timed_out or result.exit_code not in (0, 1) or result.stderr:
-            raise Infra(f"cannot inspect evidence on {self.name}: {source}")
+            raise Infra(f"cannot inspect evidence on {self.name}: {source}", retryable=True)
         return result.exit_code == 0
 
     async def run(
@@ -219,12 +223,18 @@ class Context:
 
     def service(self, name: str) -> ServiceContext:
         if name not in self._services:
-            self._services[name] = ServiceContext(self, name, self._environment.service(name))
+            try:
+                service = self._environment.service(name)
+            except KeyError:
+                raise UnknownService(f"{self._phase}: the task has no service {name!r}") from None
+            self._services[name] = ServiceContext(self, name, service)
         return self._services[name]
 
     def actor(self, name: str) -> ServiceContext:
         if self._phase != "collect":
             raise RuntimeError("actor is only available in collect")
+        if name not in self._actors:
+            raise UnknownService(f"collect: the task has no Actor {name!r}")
         return self.service(self._actors[name])
 
     def artifact(self, name: str) -> Path | None:

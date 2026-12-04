@@ -10,11 +10,17 @@ from typing import Any
 
 
 class Infra(Exception):
-    """This run cannot be graded: no score, not a zero."""
+    """This run cannot be graded: no score, not a zero.
 
-    def __init__(self, reason: str) -> None:
+    `retryable` is True when the platform failed and the same task may simply be run again: a
+    command channel that failed or timed out. It is False when the task's own scripts raised or
+    produced a result that cannot be graded; running the same thing again fails the same way.
+    """
+
+    def __init__(self, reason: str, *, retryable: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.retryable = retryable
 
 
 @dataclass(frozen=True)

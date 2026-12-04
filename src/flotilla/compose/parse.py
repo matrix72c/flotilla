@@ -90,7 +90,7 @@ def load_project(
             main["working_dir"] = workdir
     _dedupe_mounts(document, "the Compose input")
     _relative_paths(document, root)
-    return normalize(document)
+    return normalize(document, require_main=implicit_main)
 
 
 def _main_service(main_image: str | None, main_build: bool) -> dict[str, Any]:

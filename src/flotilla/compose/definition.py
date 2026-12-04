@@ -126,6 +126,7 @@ def load_definition(
         task_hash=_task_hash(root, config, specs, files),
         overrides=given,
         timeout_multiplier=timeout_multiplier,
+        harbor_form=harbor_form,
     )
 
 

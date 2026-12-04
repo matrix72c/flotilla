@@ -41,7 +41,8 @@ class TaskDefinition:
     `config` is Harbor's own model without `[[actors]]`: the verifier, collect hooks, artifacts,
     phase network policies and environment are read from it. A script path that is None means
     the built-in: Harbor's collect hooks and artifacts for `collect`, Harbor's `test.sh` for
-    `verify`, nothing for `setup`.
+    `verify`, nothing for `setup`. `harbor_form` is True for a task without `[[actors]]`, whose
+    Compose input is read over Harbor's implicit `main` service.
     """
 
     path: Path
@@ -54,3 +55,4 @@ class TaskDefinition:
     task_hash: str
     overrides: Mapping[str, Any] = field(default_factory=dict)
     timeout_multiplier: float | None = None
+    harbor_form: bool = False
