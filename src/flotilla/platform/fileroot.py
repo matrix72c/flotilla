@@ -154,30 +154,71 @@ def _neutral_owner(info: tarfile.TarInfo) -> tarfile.TarInfo:
     return info
 
 
-def unpack_dir(data: bytes, root: Path) -> None:
+def unpack_dir(data: bytes, root: Path) -> list[str]:
+    """Extract a tar archive of a sandbox directory into local `root`; return the members skipped.
+
+    Harbor's rules for a tree read out of a sandbox: directories and regular files are extracted, a
+    hard link becomes a copy of the file it names, and a symbolic link is kept as a link when it
+    points inside `root`. A link pointing outside `root`, and a special file, are skipped one by one
+    rather than refusing the whole archive: the tree is what the agent left, and one entry it planted
+    must not make the rest unreadable. Links are checked again once everything is extracted, so a
+    later member cannot turn an earlier link into one that leaves `root`.
+
+    A member naming a path outside `root`, a destination already present as a link, or an archive
+    past the transfer limit still raises: an archive packed from a real directory has none of them.
+    """
     if root.is_symlink():
         raise ValueError("directory destination is a symlink")
     root.mkdir(parents=True, exist_ok=True)
     root = root.resolve()
+
+    def inside(path: Path) -> bool:
+        return Path(os.path.normpath(path)).is_relative_to(root) and path.resolve().is_relative_to(root)
+
     total = 0
+    skipped: list[str] = []
+    links: list[Path] = []
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
         for member in archive:
             total += member.size
             target = root / member.name
-            if total > MAX_TRANSFER_BYTES or not target.resolve().is_relative_to(root):
+            if total > MAX_TRANSFER_BYTES or not inside(target):
                 raise ValueError("unsafe archive path or oversized directory")
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
-            elif member.isfile():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.is_symlink():
-                    raise ValueError("archive destination is a symlink")
+                continue
+            if member.issym():
+                if os.path.isabs(member.linkname) or not inside(target.parent / member.linkname):
+                    skipped.append(member.name)
+                    continue
+            elif member.islnk():
+                source = root / member.linkname
+                if not inside(source) or source.is_symlink() or not source.is_file():
+                    skipped.append(member.name)
+                    continue
+            elif not member.isfile():
+                skipped.append(member.name)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink():
+                raise ValueError("archive destination is a symlink")
+            if member.issym():
+                target.symlink_to(member.linkname)
+                links.append(target)
+                continue
+            if member.islnk():
+                content = (root / member.linkname).read_bytes()
+            else:
                 stream = archive.extractfile(member)
                 assert stream is not None
-                target.write_bytes(stream.read())
-                target.chmod(member.mode & 0o777)
-            else:
-                raise ValueError("directory transfers reject links and special files")
+                content = stream.read()
+            target.write_bytes(content)
+            target.chmod(member.mode & 0o777)
+    for link in links:
+        if not inside(link.parent / os.readlink(link)):
+            link.unlink()
+            skipped.append(str(link.relative_to(root)))
+    return skipped
 
 
 class LocalRoot:
