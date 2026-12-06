@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import functools
 import importlib.resources
 import logging
 import posixpath
 import uuid
-from collections.abc import Coroutine, Iterable, Mapping
+from collections.abc import Coroutine, Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -25,12 +26,31 @@ from flotilla.platform.base import (
     ProcessSpec,
 )
 from flotilla.platform.clock import SystemClock
-from flotilla.platform.fileroot import FileStat, TreeEntry, key_parts, scan_tree, unpack_dir
+from flotilla.platform.fileroot import (
+    FileKind,
+    FileStat,
+    TreeEntry,
+    key_parts,
+    readable_mode,
+    scan_tree,
+    unpack_dir,
+)
 
 log = logging.getLogger(__name__)
 
 BUSYBOX_DIR = "/.flotilla/bin"
 BUSYBOX = f"{BUSYBOX_DIR}/busybox"
+
+#: The largest file, or fetched archive, one transfer through the file interface carries.
+TRANSFER_LIMIT_BYTES = 512 * 1024 * 1024
+
+# `stat -c %F` names, as BusyBox prints them.
+_KINDS: dict[str, FileKind] = {
+    "regular file": "file",
+    "regular empty file": "file",
+    "directory": "dir",
+    "symbolic link": "link",
+}
 
 # Files `put_tree` writes at once: enough to hide the latency of single requests, few enough to bound the file
 # data in flight (each file is read whole).
@@ -94,6 +114,7 @@ class SandboxRoot:
         tool_env: Mapping[str, str] | None = None,
         label: str = "sandbox",
         busybox: bool = False,
+        limit: int | None = TRANSFER_LIMIT_BYTES,
     ) -> None:
         if not posixpath.isabs(prefix):
             raise ValueError(f"prefix must be absolute: {prefix!r}")
@@ -105,13 +126,14 @@ class SandboxRoot:
         self._tool_env = dict(tool_env or {})
         self._label = label
         self._busybox = busybox
+        self._limit = limit
 
     def path(self, key: str) -> str:
         """Absolute path of `key` inside the sandbox."""
         return posixpath.join(self.prefix, *key_parts(key))
 
-    async def mkdir(self, key: str) -> None:
-        await self._run(("mkdir", "-p", "--", self.path(key)))
+    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int = 0, gid: int = 0) -> None:
+        await self._make_dir(self.path(key), mode, uid, gid)
 
     async def remove(self, key: str) -> None:
         if not key:
@@ -137,27 +159,10 @@ class SandboxRoot:
             await self.chmod(key, mode)
 
     async def read(self, key: str) -> bytes:
-        return await self._platform.read_file(self.handle, self.path(key))
-
-    async def exists(self, key: str) -> bool:
-        """Whether `key` exists.
-
-        Uses `ls -d` (an applet in the storage image) rather than `test`: the latter is not in the image, and 127
-        would be misread as "missing". Only "command ran but reported No such file" counts as missing; any other
-        non-zero exit raises as a fault instead of being taken as an answer.
-        """
-        path = self.path(key)
-        result = await self._run(("ls", "-d", "--", path), check=False)
-        if result.exit_code == 0:
-            return True
-        stderr = result.stderr.decode(errors="replace")
-        if "No such file" in stderr or ("not found" in stderr and path in stderr):
-            return False
-        raise FlotillaError(
-            f"{self._label} ls -d {path} exited {result.exit_code}: {stderr.strip()[-300:]}",
-            category=ErrorCategory.TRANSIENT,
-            retryable=True,
-        )
+        data = await self._platform.read_file(self.handle, self.path(key))
+        if self._limit is not None and len(data) > self._limit:
+            raise ValueError("file exceeds transfer limit")
+        return data
 
     async def open_permissions(self, key: str) -> None:
         """Make `key` and its contents readable and writable by every identity, except execd's own directory.
@@ -177,8 +182,11 @@ class SandboxRoot:
         """Set the permission bits of `key` (restores mode after a non-root write)."""
         await self._run(("chmod", f"{mode:04o}", "--", self.path(key)))
 
-    async def stat(self, key: str) -> FileStat:
-        """Read numeric metadata without losing special permission bits.
+    async def stat(self, key: str, *, follow: bool = False) -> FileStat | None:
+        """Read the kind and numeric metadata without losing special permission bits; None when `key` is missing.
+
+        Only "command ran but reported No such file" counts as missing; any other non-zero exit raises as a fault
+        instead of being taken as an answer.
 
         Retries the transport when the outcome is unknown or transiently failed: `stat` is side-effect-free, so
         an unknown response can safely be repeated for this read (Runtime_API.md documents the cap: five
@@ -191,7 +199,8 @@ class SandboxRoot:
         result: ExecResult | None = None
         for attempt in range(5):
             try:
-                result = await self._run((BUSYBOX, "stat", "-c", "%a %u %g %s", "--", path), check=False)
+                flags = ("-L",) if follow else ()
+                result = await self._run((BUSYBOX, "stat", *flags, "-c", "%a %u %g %s %F", "--", path), check=False)
             except FlotillaError as exc:
                 unknown = isinstance(exc, ExecOutcomeUnknown)
                 recoverable = unknown or (
@@ -217,14 +226,16 @@ class SandboxRoot:
             raise FlotillaError(f"{self._label} stat timed out", category=ErrorCategory.TRANSIENT, retryable=True)
         if result.exit_code != 0:
             stderr = result.stderr.decode(errors="replace").strip()[-300:]
+            if "No such file" in stderr:
+                return None
             raise FlotillaError(
                 f"{self._label} stat {path} exited {result.exit_code}: {stderr}",
                 category=ErrorCategory.TRANSIENT,
                 retryable=True,
             )
         try:
-            mode, uid, gid, size = result.stdout.decode("ascii").split()
-            values = FileStat(int(mode, 8), int(uid), int(gid), int(size))
+            mode, uid, gid, size, kind = result.stdout.decode("ascii").strip().split(maxsplit=4)
+            values = FileStat(int(mode, 8), int(uid), int(gid), int(size), _KINDS.get(kind, "other"))
             if not 0 <= values.mode <= 0o7777 or min(values.uid, values.gid, values.size) < 0:
                 raise ValueError("invalid numeric metadata")
             return values
@@ -239,18 +250,21 @@ class SandboxRoot:
         result = await self._run(("ls", "-1A", "--", self.path(key)))
         return result.stdout.decode().splitlines()
 
-    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int) -> None:
+    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int, readable: bool = False) -> None:
         """Copy one file or directory into the sandbox through the file interface, written as `uid:gid`.
 
         `source=None` only creates the empty directory `key`. A directory source is copied into `key`, a file
-        source lands at `key` itself. Every directory is created, with its permission bits, before anything is
-        put below it; files keep their bits and are written `PARALLEL_WRITES` at a time.
+        source lands at `key` itself. Every directory is created, with its permission bits (`a+rX` added when
+        `readable`), before anything is put below it; files keep their bits and are written `PARALLEL_WRITES` at a
+        time.
         """
         target = self.path(key)
         if source is None:
             await self._make_dir(target, 0o755, uid, gid)
             return
-        entries = await owned_io(scan_tree, source)
+        entries = await owned_io(scan_tree, source, self._limit)
+        if readable:
+            entries = tuple(TreeEntry(e.parts, readable_mode(e.mode, e.is_dir), e.is_dir) for e in entries)
         if not entries[0].is_dir:
             await self._make_dir(posixpath.dirname(target), 0o755, uid, gid)
             await self._write_file(target, await owned_io(source.read_bytes), entries[0].mode, uid, gid)
@@ -278,14 +292,19 @@ class SandboxRoot:
     async def _write_file(self, path: str, data: bytes, mode: int, uid: int, gid: int) -> None:
         await self._platform.write_file(self.handle, path, data, mode=mode, uid=uid, gid=gid)
 
-    async def get_tree(self, key: str, target: Path, *, scratch_dir: str = "/tmp") -> None:
+    async def get_tree(
+        self, key: str, target: Path, *, exclude: Sequence[str] = (), scratch_dir: str = "/tmp"
+    ) -> builtins.list[str]:
         """Pack directory `key` in the sandbox, read the archive back and unpack it into local `target`."""
         scratch = f"{scratch_dir}/flotilla-{uuid.uuid4().hex}.tar"
+        flags = tuple(f"--exclude={pattern}" for pattern in exclude)
         try:
-            packed = await self._run((BUSYBOX, "tar", "-cf", scratch, "-C", self.path(key), "."), check=False)
+            packed = await self._run((BUSYBOX, "tar", *flags, "-cf", scratch, "-C", self.path(key), "."), check=False)
             self._success(packed)
             data = await self._platform.read_file(self.handle, scratch)
-            await owned_io(unpack_dir, data, target)
+            if self._limit is not None and len(data) > self._limit:
+                raise ValueError("archive exceeds transfer limit")
+            return await owned_io(unpack_dir, data, target, self._limit)
         finally:
             with suppress(Exception):
                 await self._run((BUSYBOX, "rm", "-f", scratch), check=False)
@@ -308,7 +327,7 @@ class SandboxRoot:
         check: bool = True,
     ) -> ExecResult:
         """Run one root command once. `check=False` returns a non-zero exit to the caller, which interprets the
-        exit code itself (`stat`, `exists`). The platform's errors are raised as it raised them; only `stat`
+        exit code itself (`stat`). The platform's errors are raised as it raised them; only `stat`
         retries them."""
         if self._busybox and argv[0] != BUSYBOX:
             argv = (BUSYBOX, *argv)
@@ -330,3 +349,30 @@ class SandboxRoot:
                 retryable=True,
             )
         return result
+
+
+class InstanceRoot(SandboxRoot):
+    """An instance's own filesystem, rooted at `/`: the `FileRoot` an "exec + files" backend gives for a handle.
+
+    Files and directories are written through the file interface as the owner they are for, which on a platform
+    that routes a request by identity (OpenSandbox execd) is the identity that writes them
+    (`Capabilities.file_owner_needs`). Everything else runs through the instance's BusyBox as root.
+    """
+
+    def __init__(
+        self,
+        platform: Platform,
+        handle: InstanceHandle,
+        *,
+        clock: Clock | None = None,
+        timeout_s: float = 300.0,
+        limit: int | None = TRANSFER_LIMIT_BYTES,
+    ) -> None:
+        super().__init__(
+            platform, handle, "/", clock=clock, timeout_s=timeout_s, label="instance", busybox=True, limit=limit
+        )
+
+    async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
+        if self._limit is not None and len(data) > self._limit:
+            raise ValueError("file exceeds transfer limit")
+        await self._write_file(self.path(key), data, mode, uid, gid)

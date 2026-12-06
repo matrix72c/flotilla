@@ -26,7 +26,6 @@ from flotilla.models.platform import ErrorCategory, FlotillaError, SharedVolume
 from flotilla.models.task import ActorSpec, TaskDefinition
 from flotilla.platform.base import Clock
 from flotilla.platform.clock import SystemClock
-from flotilla.platform.sandbox_root import BUSYBOX
 from flotilla.runtime.client import Flotilla, with_options
 from flotilla.runtime.environment import Environment, Process, Service
 from flotilla.runtime.types import CleanupError, OpenOptions
@@ -469,27 +468,20 @@ async def _act(
 async def _bind_actor(service: Service, context: ExecContext, actor: ActorSpec, params: Mapping[str, str]) -> ActorSpec:
     """What the harness receives: placeholders substituted, `user` as `uid:gid`."""
     user = f"{context.uid}:{context.gid}" if actor.user is None else str(actor.user)
-    uid, _, gid = user.partition(":")
-    if uid.isdecimal() and not gid:
-        user = f"{uid}:0"
-        gid = "0"
-    if not (uid.isdecimal() and gid.isdecimal()):
-        # A name is resolved in the service, where the image's own /etc/passwd is.
-        user = f"{await _identity(service, actor.name, user, '-u')}:{await _identity(service, actor.name, user, '-g')}"
+    try:
+        # Resolved in the service, against the image's own /etc/passwd and /etc/group.
+        uid, gid = await service.identity(user)
+    except ValueError as exc:
+        raise _TaskFault(
+            f"actors.{actor.name}.user: cannot resolve {user!r} in service {service.name}: {exc}"
+        ) from None
+    user = f"{uid}:{gid}"
     return replace(
         actor,
         user=user,
         env={key: substitute(value, params) for key, value in actor.env.items()},
         mcp_servers=tuple(_bind_server(server, params) for server in actor.mcp_servers),
     )
-
-
-async def _identity(service: Service, actor: str, user: str, flag: str) -> int:
-    result = await service.exec([BUSYBOX, "id", flag, user])
-    value = result.stdout.strip()
-    if result.timed_out or result.exit_code or not value.isdigit():
-        raise _TaskFault(f"actors.{actor}.user: cannot resolve {user!r} in service {service.name}")
-    return int(value)
 
 
 def _bind_server(server: MCPServerConfig, params: Mapping[str, str]) -> MCPServerConfig:

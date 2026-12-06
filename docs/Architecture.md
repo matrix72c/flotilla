@@ -11,7 +11,7 @@
 | Trial | Flotilla's internal unit for one environment's sandboxes, labels, and lifecycle |
 | Launch | One running Flotilla client process; every resource it creates carries its launch ID |
 | Storage sandbox | A temporary sandbox of the storage image, mounting a directory of shared storage for the moments a process has to act on it directly: a trial creates one on its own trial directory to arrange a volume no unit's root can; `flotilla gc` creates one on the work root. Deleted as soon as its caller is done with it |
-| BusyBox | The pinned static binary shipped in the package and written into every unit at `/.flotilla/bin/busybox` once it runs; every command goes through it |
+| BusyBox | The pinned static binary shipped in the package; an "exec + files" backend (OpenSandbox) writes it into every unit at `/.flotilla/bin/busybox` once it runs, runs every command through it and builds the unit's `FileRoot` on it (`flotilla.platform.toolkit`) |
 | Dataset | A directory of task directories; ordinary files, named by the run rather than declared in a spec |
 | Upload | A file or directory the client writes into a sandbox itself: a single-file source, a bind source with one reference or all references read-only, and Compose secrets and configs |
 | Actor | A role that runs one agent process in one service; a task without `[[actors]]` has one, `main` |
@@ -29,7 +29,7 @@ Bottom up; each layer may import the layers below it, and the import contracts i
 | Layer | What it owns | Enforced by |
 |---|---|---|
 | `models` | The vocabulary every layer passes around: plans, verification shapes, errors | `models is the bottom of the graph` |
-| `platform` | The sandbox contract: the `Lifecycle`, `Execution`, `Files` and `Network` protocols, composed into `Platform` by `platform.base`, and the backends behind it | `platform does not depend on core` |
+| `platform` | The sandbox contract: the `Lifecycle`, `Execution`, `Files` and `Network` protocols, composed into `Platform` by `platform.base`, the backends behind it, and the toolkit "exec + files" backends share (`platform.toolkit`: BusyBox, `SandboxRoot`) | `platform does not depend on core`, `only backends use the exec + files toolkit` |
 | `core` | Trial lifecycle: labels, renewal, reconciliation, cleanup, capacity, transfers | `core depends only on platform.base` |
 | `compose` | Task resolution: Compose project in, `TrialPlan` out; offline and stateless | `compose resolves tasks and nothing else`, `offline path (compose) does not call the platform` |
 | `runtime` | Admission, environment handles, monitoring, the maintenance loop | `runtime does not plan or grade tasks`, `runtime does not import adapters`, `runtime does not inspect` |

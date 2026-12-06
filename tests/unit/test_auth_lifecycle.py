@@ -12,7 +12,7 @@ from flotilla.core.deletion import Deleter
 from flotilla.core.storage_sandbox import StorageSandboxSettings, work_root
 from flotilla.core.waiting import wait_running
 from flotilla.platform.base import ErrorCategory, FlotillaError
-from flotilla.platform.sandbox_root import SandboxRoot
+from flotilla.platform.toolkit import SandboxRoot
 from flotilla.testing.environments import FixtureRequest, open_fixture
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 from flotilla.testing.runtime import deployment as deployment

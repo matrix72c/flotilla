@@ -37,6 +37,7 @@ from flotilla.platform.opensandbox.base import EXECD_TOKEN_HEADER, MANAGED_CREAT
 from flotilla.platform.opensandbox.execd import BUSYBOX
 from flotilla.platform.opensandbox.filesystem import SHM_SIZE_EXTENSION, UPSTREAM_FILESYSTEM, FilesystemSettings
 from flotilla.platform.opensandbox.network import NetworkSettings
+from flotilla.platform.toolkit import TRANSFER_LIMIT_BYTES
 from flotilla.testing.platform import ManualClock
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -94,7 +95,9 @@ def _platform(
 def test_satisfies_platform_protocol(clock: ManualClock, caps: Capabilities) -> None:
     platform = _platform(lambda r: httpx.Response(200, json={}), clock, caps=caps)
     assert isinstance(platform, Platform)
-    assert platform.caps == dataclasses.replace(caps, file_owner_needs=frozenset({"SETUID", "SETGID"}))
+    assert platform.caps == dataclasses.replace(
+        caps, file_owner_needs=frozenset({"SETUID", "SETGID"}), max_transfer_bytes=TRANSFER_LIMIT_BYTES
+    )
 
 
 async def _create_body(

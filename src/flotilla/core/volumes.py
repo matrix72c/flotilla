@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from flotilla.models.plan import TrialPlan, Unit
 from flotilla.platform.base import SharedVolume, TmpfsMount
-from flotilla.platform.fileroot import MAX_TRANSFER_BYTES
+from flotilla.platform.toolkit import TRANSFER_LIMIT_BYTES
 
 LAUNCHES = "launches"
 
@@ -15,7 +15,7 @@ LAUNCHES = "launches"
 FRAMEWORK_DIR = "/.flotilla"
 #: A read-only root cannot take BusyBox or transfer archives, so such a unit gets `FRAMEWORK_DIR` as a tmpfs sized
 #: for the largest transfer plus headroom; sticky and world-writable like /tmp, so any service identity can stage.
-FRAMEWORK_TMPFS = TmpfsMount(FRAMEWORK_DIR, MAX_TRANSFER_BYTES + 32 * 1024 * 1024)
+FRAMEWORK_TMPFS = TmpfsMount(FRAMEWORK_DIR, TRANSFER_LIMIT_BYTES + 32 * 1024 * 1024)
 
 
 def launch_key(launch_id: str) -> str:

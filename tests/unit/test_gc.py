@@ -21,7 +21,7 @@ from flotilla.platform.base import (
     Resources,
 )
 from flotilla.platform.fileroot import LocalRoot
-from flotilla.platform.sandbox_root import SandboxRoot
+from flotilla.platform.toolkit import SandboxRoot
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 STORAGE = StorageSandboxSettings(image="storage@sha256:abc")

@@ -2,25 +2,22 @@
 
 from __future__ import annotations
 
-import io
-import tarfile
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from flotilla import Flotilla, OpenOptions
 from flotilla.config import PlatformConfig
 from flotilla.platform.base import (
-    ExecAttempt,
-    ExecResult,
     FlotillaError,
     InstanceHandle,
-    ProcessSpec,
     Resources,
     SharedVolume,
     TmpfsMount,
 )
+from flotilla.platform.fileroot import FileRoot
 from flotilla.platform.opensandbox.filesystem import INTERNAL_LIMITS
 from flotilla.runtime.manager import Manager
 from flotilla.runtime.types import RunRequest
@@ -120,28 +117,21 @@ async def test_readonly_directory_transfers_use_scratch_and_preserve_environment
     source = tmp_path / "source"
     source.mkdir()
     (source / "result.txt").write_text("contents")
-    archive = io.BytesIO()
-    with tarfile.open(fileobj=archive, mode="w") as tar:
-        tar.add(source / "result.txt", arcname="result.txt")
-    calls: list[ProcessSpec] = []
-    original = platform.exec
+    scratch: list[str] = []
+    files = platform.files
 
-    async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
-        if len(proc.argv) > 3 and proc.argv[1] == "tar":
-            calls.append(proc)
-            path = proc.argv[3]
-            assert path.startswith("/.flotilla/flotilla-")
-            assert proc.uid == 1000 and proc.gid == 1001
-            assert "TMPDIR" not in proc.env
-            if proc.argv[2] == "-cf":
-                await platform.write_file(handle, path, archive.getvalue(), mode=0o600, uid=1000, gid=1001)
-            else:
-                with tarfile.open(fileobj=io.BytesIO(await platform.read_file(handle, path))) as tar:
-                    assert "result.txt" in tar.getnames()
-            return ExecResult(0, b"", b"")
-        return await original(handle, proc, attempt=attempt)
+    def recording(handle: InstanceHandle) -> FileRoot:
+        root = files(handle)
+        get_tree = root.get_tree
 
-    monkeypatch.setattr(platform, "exec", execute)
+        async def get(key: str, target: Path, **kwargs: Any) -> list[str]:
+            scratch.append(kwargs["scratch_dir"])
+            return await get_tree(key, target, **kwargs)
+
+        root.get_tree = get  # type: ignore[method-assign]
+        return root
+
+    monkeypatch.setattr(platform, "files", recording)
     async with Flotilla(config=cfg) as fleet:
         async with environment(fleet, FixtureRequest(prepared, "readonly-transfer")) as env:
             await env.agent.upload_dir(source, "/tmp/upload")
@@ -149,6 +139,6 @@ async def test_readonly_directory_transfers_use_scratch_and_preserve_environment
             await env.agent.download_dir("/tmp/upload", destination)
             assert (destination / "result.txt").read_text() == "contents"
         assert (await fleet.drain(2)).clean
-    assert len(calls) == 2
+    assert scratch == ["/.flotilla"]  # a read-only root stages archives in the framework's tmpfs
     assert not platform.iids()
     assert not any("/_runtime/" in directory for directory in tree.dirs)

@@ -123,6 +123,12 @@ from flotilla.platform.clock import (
 from flotilla.platform.execution import (
     Execution as Execution,
 )
+from flotilla.platform.fileroot import (
+    FileRoot as FileRoot,
+)
+from flotilla.platform.fileroot import (
+    FileStat as FileStat,
+)
 from flotilla.platform.files import (
     Files as Files,
 )
@@ -174,6 +180,8 @@ class Capabilities:
 
     # Capabilities the instance must retain for uploads with a non-root owner.
     file_owner_needs: frozenset[str] = frozenset()
+    #: The largest file, or fetched tree archive, one file operation carries; None is no limit.
+    max_transfer_bytes: int | None = None
 
     def require_filesystem(
         self,

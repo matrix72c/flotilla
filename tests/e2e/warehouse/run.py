@@ -16,7 +16,7 @@ from unittest.mock import NonCallableMock
 
 from flotilla.models.platform import ExecResult
 from flotilla.models.task import EnvironmentMode
-from flotilla.platform.sandbox_root import BUSYBOX
+from flotilla.platform.toolkit import BUSYBOX
 from flotilla.testing.protocol_task import INSPECT, LEDGER, PICK, write_warehouse_task
 from flotilla.verifier import Infra
 from flotilla.verifier.ctx import Context, Phase

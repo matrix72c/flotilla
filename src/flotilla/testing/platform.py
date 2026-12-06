@@ -9,9 +9,10 @@ import posixpath
 import re
 import tarfile
 from collections import Counter, defaultdict, deque
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Literal
 
 from flotilla.core.labels import ROLE, ROLE_UNIT
@@ -34,7 +35,17 @@ from flotilla.platform.base import (
     Topology,
     refused_before_effect,
 )
-from flotilla.platform.sandbox_root import BUSYBOX as _BUSYBOX
+from flotilla.platform.fileroot import (
+    FileKind,
+    FileRoot,
+    FileStat,
+    excluded,
+    key_parts,
+    readable_mode,
+    scan_tree,
+    unpack_dir,
+)
+from flotilla.platform.toolkit import BUSYBOX as _BUSYBOX
 
 # Kubernetes label value: empty, or starts and ends with an alphanumeric, with -_. allowed in between (length is checked
 # separately against `Capabilities.max_label_value_len`).
@@ -629,6 +640,15 @@ class FakePlatform:
             raise fault.error
         self._require(handle.iid)
 
+    def files(self, handle: InstanceHandle) -> FileRoot:
+        """The instance's filesystem, natively in memory (`FakeRoot`)."""
+        return FakeRoot(self, handle)
+
+    def paths(self, iid: str) -> tuple[set[str], set[str]]:
+        """The instance's own files and directories by absolute path, shared storage excluded (no call recorded)."""
+        inst = self._instances[iid]
+        return set(inst.files), set(inst.dirs)
+
     async def make_dir(self, handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
         """`mkdir -p` for `uid:gid`: on the instance's own filesystem (directories are recorded, not their owner or
         mode), or on shared storage when one of its volumes covers `path` (`SharedTree.make_dir`)."""
@@ -708,6 +728,126 @@ class FakePlatform:
             raise fault.error
         for handle in members.values():
             self._require(handle.iid).topology = topology
+
+
+class FakeRoot:
+    """An instance's filesystem as a `FileRoot`, in memory: writes go through the platform's `make_dir` and
+    `write_file` (so their faults and call counts apply), reads through `read_file`; `stat`, `list`, `remove` and
+    `get_tree` look at the modelled tree (`FakePlatform.paths`, `FakePlatform.file`, the `SharedTree`). The model
+    keeps no owner or mode for an instance's own files: they read back as root, 0644 for files and 0755 for
+    directories.
+    """
+
+    def __init__(self, platform: FakePlatform, handle: InstanceHandle) -> None:
+        self._platform = platform
+        self._handle = handle
+
+    @staticmethod
+    def _path(key: str) -> str:
+        return posixpath.join("/", *key_parts(key))
+
+    def _tree(self, path: str) -> tuple[set[str], set[str], SharedTree | None, str]:
+        """Files and directories under the tree `path` is on, by that tree's own paths, and `path` in it."""
+        iid = self._handle.iid
+        shared = self._platform._shared(iid, path)
+        if shared is None:
+            files, dirs = self._platform.paths(iid)
+            return files, dirs, None, path
+        tree = self._platform.shared_tree
+        assert tree is not None
+        return set(tree.files), set(tree.dirs), tree, shared[0]
+
+    async def stat(self, key: str, *, follow: bool = False) -> FileStat | None:
+        path = self._path(key)
+        files, dirs, tree, at = self._tree(path)
+        below = at.rstrip("/") + "/"
+        if at in files or self._platform.file(self._handle.iid, path) is not None:
+            kind: FileKind = "file"
+        elif at in dirs or at in ("/", "") or any(p.startswith(below) for p in files | dirs):
+            kind = "dir"
+        else:
+            return None
+        mode, owner = (0o644 if kind == "file" else 0o755), "0:0"
+        if tree is not None:
+            mode, owner = int(tree.modes.get(at, f"{mode:o}"), 8), tree.owners.get(at, owner)
+        uid, gid = owner.split(":")
+        data = self._platform.file(self._handle.iid, path) if kind == "file" else None
+        return FileStat(mode, int(uid), int(gid), len(data or b""), kind)
+
+    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int = 0, gid: int = 0) -> None:
+        await self._platform.make_dir(self._handle, self._path(key), mode=mode, uid=uid, gid=gid)
+
+    async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
+        limit = self._platform.caps.max_transfer_bytes
+        if limit is not None and len(data) > limit:
+            raise ValueError("file exceeds transfer limit")
+        await self._platform.write_file(self._handle, self._path(key), data, mode=mode, uid=uid, gid=gid)
+
+    async def read(self, key: str) -> bytes:
+        data = await self._platform.read_file(self._handle, self._path(key))
+        limit = self._platform.caps.max_transfer_bytes
+        if limit is not None and len(data) > limit:
+            raise ValueError("file exceeds transfer limit")
+        return data
+
+    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int, readable: bool = False) -> None:
+        target = self._path(key)
+        if source is None:
+            await self._platform.make_dir(self._handle, target, mode=0o755, uid=uid, gid=gid)
+            return
+        for entry in scan_tree(source, self._platform.caps.max_transfer_bytes):
+            mode = readable_mode(entry.mode, entry.is_dir) if readable else entry.mode
+            path = posixpath.join(target, *entry.parts)
+            if entry.is_dir:
+                await self._platform.make_dir(self._handle, path, mode=mode, uid=uid, gid=gid)
+                continue
+            if not entry.parts:
+                parent = posixpath.dirname(target)
+                await self._platform.make_dir(self._handle, parent, mode=0o755, uid=uid, gid=gid)
+            data = source.joinpath(*entry.parts).read_bytes()
+            await self._platform.write_file(self._handle, path, data, mode=mode, uid=uid, gid=gid)
+
+    async def get_tree(
+        self, key: str, target: Path, *, exclude: Sequence[str] = (), scratch_dir: str = "/tmp"
+    ) -> list[str]:
+        path = self._path(key)
+        found = await self.stat(key, follow=True)
+        if found is None or found.kind != "dir":
+            raise FlotillaError(f"no such directory: {path}", category=ErrorCategory.INVALID, retryable=False)
+        files, dirs, _, at = self._tree(path)
+        prefix = at.rstrip("/") + "/"
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            for name in sorted(p for p in dirs if p.startswith(prefix)):
+                if not excluded(name[len(prefix) :], exclude):
+                    entry = tarfile.TarInfo(name[len(prefix) :])
+                    entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+                    archive.addfile(entry)
+            for name in sorted(p for p in files if p.startswith(prefix)):
+                relative = name[len(prefix) :]
+                if excluded(relative, exclude):
+                    continue
+                payload = self._platform.file(self._handle.iid, path.rstrip("/") + "/" + relative) or b""
+                info = tarfile.TarInfo(relative)
+                info.mode, info.size = 0o644, len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+        return unpack_dir(buffer.getvalue(), target, self._platform.caps.max_transfer_bytes)
+
+    async def remove(self, key: str) -> None:
+        if not key:
+            raise ValueError("refusing to remove the root itself")
+        path = self._path(key)
+        inst = self._platform._require(self._handle.iid)
+        below = path + "/"
+        for name in [p for p in inst.files if p == path or p.startswith(below)]:
+            del inst.files[name]
+        inst.dirs -= {p for p in inst.dirs if p == path or p.startswith(below)}
+
+    async def list(self, key: str) -> list[str]:
+        path = self._path(key)
+        files, dirs, _, at = self._tree(path)
+        prefix = at.rstrip("/") + "/"
+        return sorted({p[len(prefix) :].split("/")[0] for p in files | dirs if p.startswith(prefix)})
 
 
 class SharedTree:
@@ -863,7 +1003,8 @@ class SharedTree:
             mode = self.modes.get(path, "0755" if path in self.dirs else "0644")
             uid, gid = self.owners.get(path, "0:0").split(":")
             size = len(self._platform.tree_contents.get(path, b""))
-            return ExecResult(0, f"{mode} {uid} {gid} {size}\n".encode(), b"")
+            kind = "directory" if path in self.dirs else "regular file"
+            return ExecResult(0, f"{mode} {uid} {gid} {size} {kind}\n".encode(), b"")
         if op == "chmod" and argv[1:3] in (("-R", "a+rwX"), ("a+rwX", "--")):
             if path not in self.dirs and path not in self.files:
                 return missing

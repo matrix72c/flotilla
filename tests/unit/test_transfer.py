@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from flotilla.platform import fileroot as transfer
 from flotilla.platform.fileroot import pack_dir, unpack_dir
 
 
@@ -185,14 +184,13 @@ def test_unpack_refuses_members_whose_declared_sizes_pass_the_transfer_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Declared sizes are summed as members are read: the limit holds however many members share it."""
-    monkeypatch.setattr(transfer, "MAX_TRANSFER_BYTES", 1024)
     target = tmp_path / "dst"
     with pytest.raises(ValueError, match="oversized"):
-        unpack_dir(archive(member("first.bin", b"a" * 600), member("second.bin", b"b" * 600)), target)
+        unpack_dir(archive(member("first.bin", b"a" * 600), member("second.bin", b"b" * 600)), target, 1024)
     assert (target / "first.bin").read_bytes() == b"a" * 600
     assert not (target / "second.bin").exists()
     with pytest.raises(ValueError, match="oversized"):
-        unpack_dir(archive(member("big.bin", b"x" * 4096)), target)
+        unpack_dir(archive(member("big.bin", b"x" * 4096)), target, 1024)
     assert not (target / "big.bin").exists()
 
 
@@ -228,13 +226,12 @@ def test_pack_refuses_a_tree_whose_files_pass_the_transfer_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The files' sizes are summed while packing, so a transfer stops growing at the limit."""
-    monkeypatch.setattr(transfer, "MAX_TRANSFER_BYTES", 1024)
     source = tmp_path / "source"
     source.mkdir()
     (source / "a.bin").write_bytes(b"a" * 600)
     (source / "b.bin").write_bytes(b"b" * 600)
     with pytest.raises(ValueError, match="directory exceeds transfer limit"):
-        pack_dir(source)
+        pack_dir(source, 1024)
 
 
 def test_pack_refuses_an_archive_that_passes_the_transfer_limit(
@@ -242,11 +239,10 @@ def test_pack_refuses_an_archive_that_passes_the_transfer_limit(
 ) -> None:
     """The limit is on the bytes transferred, headers and padding included; the limit itself is allowed."""
     # An archive is padded to tar's 10240-byte record, so this small tree already fills one record exactly.
-    monkeypatch.setattr(transfer, "MAX_TRANSFER_BYTES", 10240)
     source = tmp_path / "source"
     source.mkdir()
     (source / "a.bin").write_bytes(b"a" * 512)
-    assert len(pack_dir(source)) == 10240  # exactly at the limit is transferred
+    assert len(pack_dir(source, 10240)) == 10240  # exactly at the limit is transferred
     (source / "a.bin").write_bytes(b"a" * 8704)  # under the limit by itself; its archive is two records
     with pytest.raises(ValueError, match="archive exceeds transfer limit"):
-        pack_dir(source)
+        pack_dir(source, 10240)

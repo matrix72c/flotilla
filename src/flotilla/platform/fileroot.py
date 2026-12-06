@@ -7,24 +7,30 @@ import os
 import shutil
 import stat
 import tarfile
+from collections.abc import Sequence
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from flotilla._io import owned_io
-from flotilla.models.platform import ErrorCategory, FlotillaError
 
-MAX_TRANSFER_BYTES = 512 * 1024 * 1024  # one file put through the file interface, or one archive fetched
+FileKind = Literal["file", "dir", "link", "other"]
 
 
 @dataclass(frozen=True)
 class FileStat:
-    """Metadata of one entry in a file root."""
+    """Metadata of one entry in a file root: its kind, permission bits, owner and size."""
 
     mode: int
     uid: int
     gid: int
     size: int
+    kind: FileKind
+
+
+def _over(size: int, limit: int | None) -> bool:
+    return limit is not None and size > limit
 
 
 @dataclass(frozen=True)
@@ -36,15 +42,15 @@ class TreeEntry:
     is_dir: bool
 
 
-def scan_tree(source: Path) -> tuple[TreeEntry, ...]:
+def scan_tree(source: Path, limit: int | None = None) -> tuple[TreeEntry, ...]:
     """The local file or directory `source` and everything below it, parents before children.
 
     The first entry is `source` itself (`parts == ()`). Links and special files are refused, and so is any one
-    file over `MAX_TRANSFER_BYTES`; a directory may be any size.
+    file over `limit` bytes; a directory may be any size.
     """
     info = source.lstat()
     if stat.S_ISREG(info.st_mode):
-        if info.st_size > MAX_TRANSFER_BYTES:
+        if _over(info.st_size, limit):
             raise ValueError("file exceeds transfer limit")
         return (TreeEntry((), info.st_mode & 0o7777, False),)
     if not stat.S_ISDIR(info.st_mode):
@@ -62,7 +68,7 @@ def scan_tree(source: Path) -> tuple[TreeEntry, ...]:
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError("directory transfers reject links and special files")
-            if info.st_size > MAX_TRANSFER_BYTES:
+            if _over(info.st_size, limit):
                 raise ValueError("file exceeds transfer limit")
             entries.append(TreeEntry(path.relative_to(source).parts, info.st_mode & 0o7777, False))
     return tuple(entries)
@@ -78,22 +84,23 @@ def key_parts(key: str) -> list[str]:
 
 @runtime_checkable
 class FileRoot(Protocol):
-    """A place files can live. Every key is relative to the root; `""` is the root itself.
+    """A place files can live: an instance's filesystem (rooted at `/`) or a storage root. Every key is relative to
+    the root; `""` is the root itself. Operations act with docker-cp semantics as far as the backend declares
+    (`Capabilities.file_owner_needs`): the result is owned by the `uid:gid` given, whoever the instance runs as.
 
-    A failure raises `FlotillaError` without a stage: a root does not know which stage of a trial the
-    call belongs to, so the core sets it (`at_stage`) where it makes the call.
+    "Missing" is an answer (`stat` returns None); a channel that cannot answer raises. A failure raises
+    `FlotillaError` without a stage: a root does not know which stage of a trial the call belongs to, so the core
+    sets it (`at_stage`) where it makes the call. A write that fails leaves its target in an unknown state.
     """
 
-    async def exists(self, key: str) -> bool:
-        """Whether `key` exists."""
+    async def stat(self, key: str, *, follow: bool = False) -> FileStat | None:
+        """Kind, permission bits, owner and size of `key`, or None when it does not exist. `follow` reports what a
+        link points to instead of the link."""
         ...
 
-    async def stat(self, key: str) -> FileStat:
-        """Permission bits, owner and size of `key`; a missing entry raises `FlotillaError`."""
-        ...
-
-    async def mkdir(self, key: str) -> None:
-        """Create directory `key` together with its missing parents."""
+    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int = 0, gid: int = 0) -> None:
+        """Create directory `key` together with its missing parents, owned by `uid:gid` with `mode`. A directory
+        that exists keeps its mode and owner."""
         ...
 
     async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
@@ -104,16 +111,20 @@ class FileRoot(Protocol):
         """Content of one file."""
         ...
 
-    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int) -> None:
-        """Place a local file or directory into the root, written as `uid:gid`: a directory source into directory
+    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int, readable: bool = False) -> None:
+        """Place a local file or directory into the root, owned by `uid:gid`: a directory source into directory
         `key`, a file source at `key` itself. `source=None` only creates the empty directory `key`.
 
-        Entries keep their permission bits; links and special files are refused.
+        Entries keep their permission bits, with `a+rX` added when `readable`; links and special files are refused.
         """
         ...
 
-    async def get_tree(self, key: str, target: Path, *, scratch_dir: str = "/tmp") -> None:
-        """Fetch directory `key` into local directory `target`."""
+    async def get_tree(
+        self, key: str, target: Path, *, exclude: Sequence[str] = (), scratch_dir: str = "/tmp"
+    ) -> list[str]:
+        """Fetch directory `key` into local directory `target` by Harbor's rules (`unpack_dir`) and return the
+        entries skipped. `exclude` holds globs of paths relative to `key`; `scratch_dir` is where a backend may
+        stage an archive inside the instance."""
         ...
 
     async def remove(self, key: str) -> None:
@@ -125,7 +136,19 @@ class FileRoot(Protocol):
         ...
 
 
-def pack_dir(root: Path) -> bytes:
+def readable_mode(mode: int, is_dir: bool) -> int:
+    """`mode` with `chmod a+rX` applied: readable by every identity, and searchable or executable where any
+    identity could already execute it, or a directory."""
+    return mode | 0o444 | (0o111 if is_dir or mode & 0o111 else 0)
+
+
+def excluded(relative: str, exclude: Sequence[str]) -> bool:
+    """Whether `relative` (a path below a fetched tree's root) or one of its parents matches a glob of `exclude`."""
+    parts = relative.split("/")
+    return any(fnmatch("/".join(parts[:i]), pattern) for pattern in exclude for i in range(1, len(parts) + 1))
+
+
+def pack_dir(root: Path, limit: int | None = None, exclude: Sequence[str] = ()) -> bytes:
     if root.is_symlink() or not root.is_dir():
         raise ValueError("directory transfer requires a real directory")
     buf = io.BytesIO()
@@ -134,15 +157,17 @@ def pack_dir(root: Path) -> bytes:
         for current, dirs, files in os.walk(root, followlinks=False):
             for name in sorted([*dirs, *files]):
                 path = Path(current) / name
+                if excluded(path.relative_to(root).as_posix(), exclude):
+                    continue
                 info = path.lstat()
                 if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
                     raise ValueError("directory transfers reject links and special files")
                 size += info.st_size if stat.S_ISREG(info.st_mode) else 0
-                if size > MAX_TRANSFER_BYTES:
+                if _over(size, limit):
                     raise ValueError("directory exceeds transfer limit")
                 archive.add(path, arcname=str(path.relative_to(root)), recursive=False, filter=_neutral_owner)
     data = buf.getvalue()
-    if len(data) > MAX_TRANSFER_BYTES:
+    if _over(len(data), limit):
         raise ValueError("archive exceeds transfer limit")
     return data
 
@@ -154,7 +179,7 @@ def _neutral_owner(info: tarfile.TarInfo) -> tarfile.TarInfo:
     return info
 
 
-def unpack_dir(data: bytes, root: Path) -> list[str]:
+def unpack_dir(data: bytes, root: Path, limit: int | None = None) -> list[str]:
     """Extract a tar archive of a sandbox directory into local `root`; return the members skipped.
 
     Harbor's rules for a tree read out of a sandbox: directories and regular files are extracted, a
@@ -165,7 +190,7 @@ def unpack_dir(data: bytes, root: Path) -> list[str]:
     later member cannot turn an earlier link into one that leaves `root`.
 
     A member naming a path outside `root`, a destination already present as a link, or an archive
-    past the transfer limit still raises: an archive packed from a real directory has none of them.
+    past `limit` bytes still raises: an archive packed from a real directory has none of them.
     """
     if root.is_symlink():
         raise ValueError("directory destination is a symlink")
@@ -182,7 +207,7 @@ def unpack_dir(data: bytes, root: Path) -> list[str]:
         for member in archive:
             total += member.size
             target = root / member.name
-            if total > MAX_TRANSFER_BYTES or not inside(target):
+            if _over(total, limit) or not inside(target):
                 raise ValueError("unsafe archive path or oversized directory")
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -221,6 +246,14 @@ def unpack_dir(data: bytes, root: Path) -> list[str]:
     return skipped
 
 
+def _kind(mode: int) -> FileKind:
+    if stat.S_ISREG(mode):
+        return "file"
+    if stat.S_ISDIR(mode):
+        return "dir"
+    return "link" if stat.S_ISLNK(mode) else "other"
+
+
 class LocalRoot:
     """A local directory as a file root (tests, offline tools). Ownership changes need the privilege to make them."""
 
@@ -230,21 +263,16 @@ class LocalRoot:
     def _local(self, key: str) -> Path:
         return self.path.joinpath(*key_parts(key))
 
-    async def exists(self, key: str) -> bool:
-        path = self._local(key)
-        return await owned_io(os.path.lexists, path)
-
-    async def stat(self, key: str) -> FileStat:
+    async def stat(self, key: str, *, follow: bool = False) -> FileStat | None:
         path = self._local(key)
         try:
-            info = await owned_io(path.lstat)
-        except FileNotFoundError as exc:
-            raise FlotillaError(f"no such entry: {key}", category=ErrorCategory.NOT_FOUND, retryable=False) from exc
-        return FileStat(stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid, info.st_size)
+            info = await owned_io(path.stat if follow else path.lstat)
+        except FileNotFoundError:
+            return None
+        return FileStat(stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid, info.st_size, _kind(info.st_mode))
 
-    async def mkdir(self, key: str) -> None:
-        path = self._local(key)
-        await owned_io(path.mkdir, parents=True, exist_ok=True)
+    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int = 0, gid: int = 0) -> None:
+        await owned_io(_make_dir, self._local(key), mode, uid, gid)
 
     async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
         await owned_io(_put_file, self._local(key), data, mode, uid, gid)
@@ -253,29 +281,35 @@ class LocalRoot:
         path = self._local(key)
         return await owned_io(path.read_bytes)
 
-    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int) -> None:
+    async def put_tree(self, source: Path | None, key: str, *, uid: int, gid: int, readable: bool = False) -> None:
         target = self._local(key)
+
+        def bits(mode: int, is_dir: bool) -> int:
+            return readable_mode(mode, is_dir) if readable else mode
 
         def put() -> None:
             if source is None:
                 _make_dir(target, 0o755, uid, gid)
             elif source.is_file():
                 _make_dir(target.parent, 0o755, uid, gid)
-                _put_file(target, source.read_bytes(), scan_tree(source)[0].mode, uid, gid)
+                _put_file(target, source.read_bytes(), bits(scan_tree(source)[0].mode, False), uid, gid)
             else:
                 for entry in scan_tree(source):
                     path = target.joinpath(*entry.parts)
                     if entry.is_dir:
-                        _make_dir(path, entry.mode, uid, gid)
+                        _make_dir(path, bits(entry.mode, True), uid, gid)
                     else:
-                        _put_file(path, source.joinpath(*entry.parts).read_bytes(), entry.mode, uid, gid)
+                        data = source.joinpath(*entry.parts).read_bytes()
+                        _put_file(path, data, bits(entry.mode, False), uid, gid)
 
         await owned_io(put)
 
-    async def get_tree(self, key: str, target: Path, *, scratch_dir: str = "/tmp") -> None:
+    async def get_tree(
+        self, key: str, target: Path, *, exclude: Sequence[str] = (), scratch_dir: str = "/tmp"
+    ) -> list[str]:
         source = self._local(key)
-        data = await owned_io(pack_dir, source)
-        await owned_io(unpack_dir, data, target)
+        data = await owned_io(pack_dir, source, None, exclude)
+        return await owned_io(unpack_dir, data, target)
 
     async def remove(self, key: str) -> None:
         if not key:

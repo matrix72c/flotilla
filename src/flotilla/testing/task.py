@@ -10,8 +10,6 @@ no network.
 
 from __future__ import annotations
 
-import io
-import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -82,10 +80,10 @@ def prepared_source(
 class TaskHarness:
     """Fake-platform shims for a task environment: the in-sandbox file tree and grading.
 
-    Unit side: one file tree per sandbox, written through the real transfer channel (`write_file`
-    places uploads file by file; `tar -cf` packs a directory transfer and `write_file` + `tar -xf`
-    unpacks one; `read_file` serves it), and a grading command that reads the artifact the
-    transfers delivered and writes the reward.
+    Unit side: one file tree per sandbox, written through the platform's file interface
+    (`write_file` places uploads file by file, and the fake's `FileRoot` lists and packs it through
+    `paths` and `file`), and a grading command that reads the artifact the transfers delivered and
+    writes the reward.
 
     `files` is the modeled tree, keyed `(iid, path)`; `verification_specs` collects each
     grading `ProcessSpec`.
@@ -97,6 +95,7 @@ class TaskHarness:
         self.dirs: set[tuple[str, str]] = set()
         self.verification_specs: list[ProcessSpec] = []
         original_exec, original_file, original_write = platform.exec_handler, platform.file, platform.write_file
+        original_make_dir, original_paths = platform.make_dir, platform.paths
 
         def execute(iid: str, proc: ProcessSpec) -> ExecResult:
             if platform.spec_of(iid).labels.get(labels.ROLE) == labels.ROLE_STORAGE:
@@ -112,9 +111,22 @@ class TaskHarness:
             await original_write(handle, path, data, **kwargs)
             self.write(handle.iid, path, data)
 
+        async def make_dir(handle: InstanceHandle, path: str, **kwargs: Any) -> None:
+            await original_make_dir(handle, path, **kwargs)
+            self.dirs.update((handle.iid, str(p)) for p in (Path(path), *Path(path).parents))
+
+        def paths(iid: str) -> tuple[set[str], set[str]]:
+            files, dirs = original_paths(iid)
+            return (
+                files | {path for owner, path in self.files if owner == iid},
+                dirs | {path for owner, path in self.dirs if owner == iid},
+            )
+
         platform.set_exec_handler(execute)
         monkeypatch.setattr(platform, "file", file)
         monkeypatch.setattr(platform, "write_file", write)
+        monkeypatch.setattr(platform, "make_dir", make_dir)
+        monkeypatch.setattr(platform, "paths", paths)
 
     def write(self, iid: str, path: str, data: bytes) -> None:
         """Place a file in one sandbox's modeled tree, as its own process would."""
@@ -136,24 +148,9 @@ class TaskHarness:
         if len(argv) == 3 and argv[:2] == ("test", "-f"):
             return ExecResult(0 if (iid, argv[2]) in self.files else 1, b"", b"")
         if argv[0] == "/.flotilla/bin/busybox":
-            if argv[1:3] == ("tar", "-cf"):
-                # download_dir: pack the modeled tree under the source directory.
-                self.files[(iid, argv[3])] = self._tar_of(iid, argv[5])
-                return ExecResult(0, b"", b"")
-            if argv[1:3] == ("tar", "-xf"):
-                # upload_dir: the write channel landed the archive; unpack it into the tree.
-                data = self.platform.file(iid, argv[3])
-                assert data is not None, f"transfer archive {argv[3]} was never written"
-                self._extract(iid, data, argv[5])
-                return ExecResult(0, b"", b"")
-            if argv[1] == "test" and argv[2] in ("-e", "-d"):
-                exists = (iid, argv[3]) in self.dirs or (
-                    argv[2] == "-e" and self.platform.file(iid, argv[3]) is not None
-                )
-                return ExecResult(int(not exists), b"", b"")
             if argv[1] == "mkdir":
-                directory = Path(argv[-1])
-                self.dirs.update((iid, str(path)) for path in (directory, *directory.parents))
+                for directory in map(Path, (arg for arg in argv[2:] if not arg.startswith("-"))):
+                    self.dirs.update((iid, str(path)) for path in (directory, *directory.parents))
                 return ExecResult(0, b"", b"")
             if argv[1] == "id":
                 passwd = self.platform.file(iid, "/etc/passwd") or b"root:x:0:0::/:/bin/sh\n"
@@ -189,37 +186,6 @@ class TaskHarness:
         assert answer is not None, "grading did not receive the agent artifact"
         self.files[(iid, REWARD_PATH)] = b"reward:" + answer
         return ExecResult(0, b"checked\n", b"")
-
-    def _tar_of(self, iid: str, source: str) -> bytes:
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w") as archive:
-            prefix = source.rstrip("/") + "/"
-            for owner, path in sorted(self.dirs):
-                if owner == iid and path.startswith(prefix):
-                    entry = tarfile.TarInfo(path[len(prefix) :])
-                    entry.type = tarfile.DIRTYPE
-                    entry.mode = 0o755
-                    archive.addfile(entry)
-            for (owner, path), payload in sorted(self.files.items()):
-                if owner != iid or not path.startswith(prefix):
-                    continue
-                info = tarfile.TarInfo(path[len(prefix) :])
-                info.mode = 0o644
-                info.size = len(payload)
-                archive.addfile(info, io.BytesIO(payload))
-        return buffer.getvalue()
-
-    def _extract(self, iid: str, data: bytes, target: str) -> None:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-            for member in archive:
-                assert member.isdir() or member.isfile(), f"unexpected archive member: {member.name}"
-                path = f"{target.rstrip('/')}/{member.name}"
-                if member.isdir():
-                    self.dirs.add((iid, path))
-                    continue
-                stream = archive.extractfile(member)
-                assert stream is not None
-                self.write(iid, path, stream.read())
 
 
 __all__ = ["VERIFY_COMMAND", "TaskHarness", "prepared_source", "write_task"]
