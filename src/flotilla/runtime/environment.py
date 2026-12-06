@@ -40,6 +40,8 @@ class Environment:
 
     @property
     def agent(self) -> Service:
+        if self._info.agent_service is None:
+            raise RuntimeError(f"{self.id}: this environment has no agent service; name the service")
         return self.service(self._info.agent_service)
 
     def service(self, name: str) -> Service:
@@ -52,6 +54,10 @@ class Environment:
             return manager.info(self.id)
 
         return await self._client._call(get)
+
+    async def set_internet(self, enabled: bool) -> None:
+        """Restore the original external policy or isolate the environment, keeping its peers."""
+        await self._client._call(lambda manager: manager.set_internet(self.id, enabled))
 
     async def check(self) -> None:
         await self._client._call(lambda manager: manager.check(self.id))
@@ -128,7 +134,7 @@ class Service:
                     manager.emit(
                         "execution_admitted", self._env.id, service=self.name, elapsed_s=time.monotonic() - queued
                     )
-                    manager.get(self._env.id)
+                    manager.get(self._env.id, self.name)
                     proc = self._spec(run, proc_args, budget, cwd, env, uid, gid)
                     try:
                         return await manager.platform.exec(handle, proc, attempt=attempt)
@@ -144,8 +150,8 @@ class Service:
 
             return await manager.operation(self._env.id, self.name, execute, interrupted)
 
-        # A cancelled command must finish termination confirmation before the
-        # caller can collect files or issue another command in this environment.
+        # A cancelled command must finish termination confirmation before the caller can collect
+        # files or issue another command in this service.
         return await self._env._client._call(call, settle_cancel=True)
 
     async def shell(
@@ -283,20 +289,35 @@ class Service:
             raise ValueError("download destination is a symlink")
         await owned_io(path.write_bytes, data)
 
-    async def upload_dir(self, source: str | Path, target: str) -> None:
+    async def upload_dir(
+        self, source: str | Path, target: str, *, uid: int | None = None, gid: int | None = None
+    ) -> None:
+        """Copy a directory into the sandbox; `uid`/`gid` default to the service's own identity.
+
+        Files placed for another identity to use, such as a non-root Actor's Skills, are
+        unpacked as root: the service's identity may not write where they go, as with `docker cp`.
+        A tree unpacked as root is then made readable by every identity: extraction keeps the
+        package's modes, and one checked out under a restrictive umask hides its files from the
+        identity they are for.
+        """
         data = await owned_io(pack_dir, Path(source))
         temporary = await self._temporary_path()
         try:
             await self.write_file(temporary, data, mode=0o600)
-            _success(await self.exec(["/.flotilla/bin/busybox", "mkdir", "-p", target]))
-            _success(await self.exec(["/.flotilla/bin/busybox", "tar", "-xf", temporary, "-C", target]))
+            _success(await self.exec(["/.flotilla/bin/busybox", "mkdir", "-p", target], uid=uid, gid=gid))
+            _success(
+                await self.exec(["/.flotilla/bin/busybox", "tar", "-xf", temporary, "-C", target], uid=uid, gid=gid)
+            )
+            if uid == 0:
+                _success(await self.exec(["/.flotilla/bin/busybox", "chmod", "-R", "a+rX", target], uid=0, gid=gid))
         finally:
             await self._remove_temporary(temporary)
 
-    async def download_dir(self, source: str, target: str | Path) -> None:
+    async def download_dir(self, source: str, target: str | Path, *, exclude: Sequence[str] = ()) -> None:
         temporary = await self._temporary_path()
         try:
-            _success(await self.exec(["/.flotilla/bin/busybox", "tar", "-cf", temporary, "-C", source, "."]))
+            flags = [f"--exclude={pattern}" for pattern in exclude]
+            _success(await self.exec(["/.flotilla/bin/busybox", "tar", *flags, "-cf", temporary, "-C", source, "."]))
             data = await self.read_file(temporary)
             await owned_io(unpack_dir, data, Path(target))
         finally:
@@ -304,7 +325,7 @@ class Service:
 
     async def _temporary_path(self) -> str:
         async def call(manager: Manager) -> str:
-            unit = manager.get(self._env.id).plan.units[self.name]
+            unit = manager.get(self._env.id, self.name).plan.units[self.name]
             return volumes.scratch_dir(unit, manager.cfg.transfer.scratch_dir)
 
         directory = await self._env._client._call(call)
@@ -361,7 +382,7 @@ class Process:
         service = self.service
 
         async def call(manager: Manager) -> None:
-            run = manager.get(service._env.id)
+            run = manager.get(service._env.id, service.name)
             assert run.ready is not None
             await manager.cancel_execution(
                 service._env.id, run.ready.handles[service.name], ExecAttempt(sent=True, command_id=self.id)

@@ -48,6 +48,7 @@ class Network(Protocol):
         self,
         members: Mapping[str, InstanceHandle],
         topology: Topology,
+        isolated: bool = False,
     ) -> None:
-        """Intra-group linking: the topology is in effect when the call returns. Idempotent."""
+        """Idempotently apply the topology with each member's original egress, or no external egress if isolated."""
         ...

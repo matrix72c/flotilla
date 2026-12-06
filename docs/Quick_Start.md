@@ -81,10 +81,11 @@ Your own selection decides which task directories to run and how often, so dupli
 runs. The task files each service declares are uploaded before its services start.
 
 The environment starts services according to the task's dependency and healthcheck rules, using the
-resolved application UID/GID/env/cwd. Grading is the caller's loop -- hidden tests are uploaded and
-run by the verifier -- and harbor's own trial machinery drives that order; see [running harbor
-trials](Integration_Guide.md#running-harbor-trials). Closing waits for confirmed cleanup.
-Infrastructure and cleanup failures are not task scores.
+resolved application UID/GID/env/cwd. This is the runtime. To run a whole task -- an agent through
+your harness, then the tests and a verdict -- use `flotilla.flow.run`; see
+[task flow](Task_Flow.md). Harbor's own trial machinery drives the same runtime in its loop; see
+[running harbor trials](Integration_Guide.md#running-harbor-trials). Closing waits for confirmed
+cleanup. Infrastructure and cleanup failures are not task scores.
 
 ## Commands and files
 
@@ -101,7 +102,8 @@ timeouts, cancellation, background processes and `ExecOutcomeUnknown`.
 
 ## Next steps
 
-- [Running tasks](Native_Tasks.md): task layout, task files, grading phases and `flotilla inspect`.
+- [Running tasks](Native_Tasks.md): task layout, task files and `flotilla inspect`.
+- [Task flow](Task_Flow.md): `flotilla.flow.run` from planning to `verdict.json`.
 - [Integration guide](Integration_Guide.md): use Flotilla from an evaluation runner or RL framework.
 - [Configuration](Configuration.md): every field of the platform file.
 - [Compose support](Compose_Support.md): which Compose keys are supported.

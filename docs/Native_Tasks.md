@@ -34,6 +34,9 @@ user is refused, because resolving it would mean reading the image's `/etc/passw
 Multi-step Harbor tasks are refused by the protocol itself — the lifecycle is one agent run plus one
 verification — not by a consumer option.
 
+A task may declare several Actors and replace the setup, collect and verify steps with its own
+scripts; [Task flow](Task_Flow.md#inputs-what-planning-reads) says what that takes.
+
 ## A dataset is just a directory
 
 A dataset is a directory of task directories. It is not a deployment concept: nothing about it is
@@ -47,7 +50,8 @@ or archive with your own tools.
 
 Do not place credentials, source checkout paths or image archives in a dataset.
 
-Flotilla does not interpret agent types, GPU resources, reward or training configuration.
+Flotilla reads a task's Actors and runs its tests; it does not interpret GPU resources or training
+configuration.
 
 ## How task files reach a sandbox
 
@@ -97,9 +101,10 @@ async with Flotilla(config=PLATFORM) as fleet:     # one fleet per process
 ```
 
 Which task directories to run, and how often, is your selection: duplicates stay duplicate attempts.
-Grading -- `bash /tests/test.sh` in the agent or verifier environment, and the reward it writes -- is
-driven by your runner or by the [harbor adapter](../src/flotilla/integrations/harbor.py); flotilla
-opens the environments and transfers the files.
+The loop above is the runtime. `flotilla.flow.run` does the whole of one run over it — the Actors
+through a harness you supply, then collect, verify and `verdict.json`; see [Task flow](Task_Flow.md).
+The [harbor adapter](../src/flotilla/integrations/harbor.py) drives the same steps in harbor's own
+loop.
 
 ## Checking a dataset before spending GPU time
 
@@ -130,8 +135,9 @@ your jobs; Flotilla provides the check and the exit code, not the policy.
 ## What a consumer may and may not do
 
 Consumers may pull the fixed runtime images normally. Missing assets and incompatible packages fail
-explicitly. Infrastructure and cleanup failures are errors, not task scores. Reward interpretation
-belongs to the consumer.
+explicitly. Infrastructure and cleanup failures are not task scores: at the runtime they raise, and
+under `flotilla.flow.run` an infrastructure failure ends the run as an `infra` verdict, while a
+cleanup failure raises after the verdict is written. Reward interpretation belongs to the consumer.
 
 Installation, fake-platform tests, real platform behavior and GPU training are different
 verification scopes; passing one does not establish the others.

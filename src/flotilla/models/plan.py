@@ -116,8 +116,9 @@ class TrialPlan:
     task_dir: Path  # the task's directory on the client, where uploads and volume sources are read
     units: Mapping[str, Unit]
     #: The unit the agent works in, and the default target of anything addressed to "the task".
-    #: Unset means the only unit there is; a trial with several units has to name one. Read it
-    #: through `agent`, which resolves the single-unit case.
+    #: Unset means the only unit there is, or that the task has no such unit: one that declares
+    #: several Actors, each in its own service. Read it through `agent`, which resolves the
+    #: single-unit case and refuses the rest.
     agent_service: str | None = None
     networks: Mapping[str, Network] = field(default_factory=dict)
     depends_on: Mapping[str, Mapping[str, Dependency]] = field(default_factory=dict)
@@ -127,12 +128,21 @@ class TrialPlan:
     external_mounts: Mapping[str, tuple[SharedVolume, ...]] = field(default_factory=dict)
 
     @property
-    def agent(self) -> str:
-        """The unit anything addressed to "the task" goes to."""
+    def agent_or_none(self) -> str | None:
+        """The unit anything addressed to "the task" goes to, or None when there is no such unit."""
         if self.agent_service is not None:
             return self.agent_service
-        (only,) = self.units
-        return only
+        if len(self.units) == 1:
+            return next(iter(self.units))
+        return None
+
+    @property
+    def agent(self) -> str:
+        """The unit anything addressed to "the task" goes to."""
+        agent = self.agent_or_none
+        if agent is None:
+            raise ValueError(f"{self.task}: this trial has no agent service; address one of its units by name")
+        return agent
 
     def validate(self) -> None:
         """Check cross-field consistency; raise `ValueError` if not (a manifest or translation bug, not platform)."""
@@ -141,8 +151,6 @@ class TrialPlan:
             raise ValueError("a trial needs at least one unit")
         if self.agent_service is not None and self.agent_service not in units:
             raise ValueError(f"agent_service {self.agent_service!r} is not one of this trial's units")
-        if self.agent_service is None and len(units) > 1:
-            raise ValueError("a trial with several units must name its agent_service")
         for name, net in self.networks.items():
             _require_subset(net.members, units, f"members of network {name}")
             for host, targets in net.names.items():

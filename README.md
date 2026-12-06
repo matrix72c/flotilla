@@ -112,8 +112,9 @@ asyncio.run(main())
 `Deployment.plan` resolves the task directory into the trial `open` runs, as a local computation,
 so a caller can check a whole set of tasks before spending a sandbox on any of it. `fleet.environment`
 opens the plan and releases it on exit. The task's own files are uploaded into each sandbox before
-its services start. Grading is the caller's loop: hidden tests are uploaded and run by the
-verifier, and harbor's own trial machinery drives that order.
+its services start. This is the runtime. `flotilla.flow.run` wraps it into a whole run -- the Actors
+through a harness you supply, then collect, verify and `verdict.json`; see
+[task flow](docs/Task_Flow.md) -- and harbor's own trial machinery drives the same runtime in its loop.
 
 Harbor drives the same lifecycle itself, in place of this loop:
 
@@ -164,7 +165,8 @@ Then pick a path:
 **Using Flotilla**
 
 - [Quick start](docs/Quick_Start.md): write a multi-service task and run it.
-- [Running tasks](docs/Native_Tasks.md): task layout, task files, grading, and `flotilla inspect`.
+- [Running tasks](docs/Native_Tasks.md): task layout, task files, and `flotilla inspect`.
+- [Task flow](docs/Task_Flow.md): `flotilla.flow.run` end to end -- the modules, the nine steps, verdicts and the grading SDK.
 - [Runtime API](docs/Runtime_API.md): execution, files, background processes, timeouts, cancellation, and errors.
 - [Compose support](docs/Compose_Support.md): which Compose keys are supported, approximated, or rejected.
 
@@ -176,7 +178,7 @@ Then pick a path:
 
 **Extending Flotilla**
 
-- [SDK surface](docs/SDK.md): what may be imported from `flotilla`, `flotilla.integrations.harbor`, and `flotilla.testing`, and the stability commitments.
+- [SDK surface](docs/SDK.md): what may be imported from `flotilla`, `flotilla.flow`, `flotilla.verifier`, `flotilla.integrations.harbor`, and `flotilla.testing`, and the stability commitments.
 - [Integration guide](docs/Integration_Guide.md): use Flotilla from an evaluation runner or RL framework, or run harbor trials directly.
 - [Writing a backend](docs/Writing_a_Backend.md): support another sandbox platform.
 - [Architecture](docs/Architecture.md): internals and terminology.

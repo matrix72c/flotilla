@@ -9,9 +9,10 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, cast
 
 from flotilla.config import PlatformConfig
+from flotilla.core import network
 from flotilla.core.admission import admission_errors
 from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper
@@ -27,6 +28,7 @@ from flotilla.platform.base import (
     FlotillaError,
     InstanceHandle,
     Platform,
+    Topology,
     at_stage,
 )
 from flotilla.platform.clock import SystemClock
@@ -73,7 +75,7 @@ class Run:
     ready: Ready | None = None
     monitor: Monitor | None = None
     released: bool = False
-    recovering: int = 0
+    recovering: set[str] = field(default_factory=set)  # units whose cancelled command is being confirmed
     timer: asyncio.Task[None] | None = None
     operations: set[asyncio.Task[object]] = field(default_factory=set)
     service_operations: dict[asyncio.Task[object], str] = field(default_factory=dict)
@@ -231,11 +233,16 @@ class Manager:
         await asyncio.sleep(max(0, deadline - time.monotonic()))
         await self.release(eid)
 
-    def get(self, eid: str) -> Run:
+    def get(self, eid: str, service: str | None = None) -> Run:
+        """The run behind `eid` for an operation of `service`; `None` is an operation of the whole environment.
+
+        A unit takes no further operation while a cancelled command's stop is being confirmed there:
+        the proof holds only if nothing new starts in that unit. The other units keep serving.
+        """
         run = self.runs.get(eid)
         if run is None or run.released:
             raise released()
-        if run.recovering:
+        if run.recovering and (service is None or service in run.recovering):
             raise FlotillaError(
                 "command cancellation is being confirmed",
                 stage="run",
@@ -256,7 +263,7 @@ class Manager:
             eid,
             run.request.request_id,
             run.plan.task,
-            run.plan.agent,
+            run.plan.agent_or_none,
             tuple(
                 ServiceInfo(
                     name,
@@ -285,7 +292,7 @@ class Manager:
         Release and terminate cancel the operation's own task; the caller then gets
         `interrupted()` instead of the `CancelledError` that only its own cancellation raises.
         """
-        run = self.get(eid)
+        run = self.get(eid, service)
         if service not in run.plan.units:
             raise KeyError(service)
         if service in run.terminations:
@@ -296,7 +303,7 @@ class Manager:
             operation_id = uuid.uuid4().hex
             self.emit("operation_started", eid, service=service, attempt_id=operation_id)
             try:
-                self.get(eid)
+                self.get(eid, service)
                 return await action(run)
             except FlotillaError as exc:
                 at_stage(exc, "run")
@@ -335,7 +342,7 @@ class Manager:
     async def terminate(self, eid: str, service: str, timeout: float) -> None:
         """Permanently terminate a single owned sandbox, confirming deletion."""
         require_timeout(timeout)
-        run = self.get(eid)
+        run = self.get(eid, service)
         if service not in run.plan.units:
             raise KeyError(service)
         if service not in run.terminations:
@@ -379,7 +386,13 @@ class Manager:
             # The owned termination task confirms deletion of the whole sandbox.
             return
         operation = asyncio.current_task()
-        run.recovering += 1
+        unit = (
+            None
+            if run.ready is None
+            else next((name for name, unit in run.ready.handles.items() if unit.iid == handle.iid), None)
+        )
+        if unit is not None:
+            run.recovering.add(unit)
         self.emit("cancel_requested", eid, command_id=attempt.command_id)
 
         async def confirm() -> None:
@@ -407,7 +420,8 @@ class Manager:
             except Exception:
                 await self.release(eid, preserve_operation=operation)
             finally:
-                run.recovering -= 1
+                if unit is not None:
+                    run.recovering.discard(unit)
                 self.emit(
                     "cancel_finished",
                     eid,
@@ -419,6 +433,14 @@ class Manager:
         self.cancellations.add(task)
         task.add_done_callback(self.cancellations.discard)
         await asyncio.shield(task)
+
+    async def set_internet(self, eid: str, enabled: bool) -> None:
+        run = self.get(eid)
+        ready = cast(Ready, run.ready)
+        members = {name: ready.handles[name] for name in network.link_members(run.plan)}
+        # At open a lone member needs no link; changing its egress still needs a policy with no peers.
+        topology = network.topology(run.plan) or Topology(networks={})
+        await self.platform.link(members, topology, isolated=not enabled)
 
     async def check(self, eid: str) -> None:
         run = self.get(eid)

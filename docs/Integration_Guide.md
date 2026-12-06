@@ -1,6 +1,6 @@
 # Integrating Flotilla into a framework
 
-This guide is for authors of evaluation runners, RL rollout workers, and agent frameworks that want to run their environments on Flotilla. The [Harbor adapter](../src/flotilla/integrations/harbor.py) is a complete example; if your framework is Harbor itself, see [running harbor trials](#running-harbor-trials) -- the loop already exists.
+This guide is for authors of evaluation runners, RL rollout workers, and agent frameworks that want to run their environments on Flotilla. The [Harbor adapter](../src/flotilla/integrations/harbor.py) is a complete example; if your framework is Harbor itself, see [running harbor trials](#running-harbor-trials) -- the loop already exists. To run whole tasks rather than environments, `flotilla.flow.run` does the run for you, the Actors through a harness you supply; [Task flow](Task_Flow.md) describes it. The rest of this guide drives the runtime directly.
 
 ## Who owns what
 
@@ -11,7 +11,7 @@ training.
 
 Two consequences follow:
 
-- Each opened environment has exactly one owner: whoever opened it. Your framework stops the agent before grading; grading then runs in the environment the task's own declaration picks -- the agent environment, or a separate verifier environment opened the same way.
+- Each opened environment has exactly one owner: whoever opened it. Your framework stops the agent before grading; grading then runs in the environment the task's own declaration picks -- the agent environment, or a separate verifier environment opened the same way. `flotilla.flow.run` does both in that order.
 - A score never makes a cleanup failure acceptable. Check `CleanupReport.clean` separately and treat an unclean report as an infrastructure problem.
 
 ## Running harbor trials
@@ -176,12 +176,12 @@ finally:
     await env.release()
 ```
 
-Grading is not a flotilla call. A task that ships `tests/` grades by running `bash /tests/test.sh`
+On the runtime alone, grading is your call. A task that ships `tests/` grades by running `bash /tests/test.sh`
 in the environment the task's own declaration picks -- the verifier environment when it declares
 one, the agent environment otherwise -- and reading the reward from `/logs/verifier/reward.txt`
 (or `.json`), falling back to the command's exit code. The [harbor
 adapter](../src/flotilla/integrations/harbor.py) implements that loop completely; drive it through
-harbor, or copy it into your own runner.
+harbor, copy it into your own runner, or let `flotilla.flow.run` do it.
 
 Each outcome's meaning and retry policy is in the [SDK error table](SDK.md#errors-whose-fault-and-what-to-do). In short: `timed_out=True` is a normal observation (the remote process was confirmed stopped); `ExecOutcomeUnknown` discards the episode and is never replayed; `SERVICE` is a task fault; `LOST` and other `retryable` errors are infrastructure and may be retried in a new environment; `CleanupError` is recorded and left for `flotilla gc`.
 

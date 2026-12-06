@@ -104,18 +104,20 @@ def plan_task(
     layout = classify(project.services, _is_file(task_dir, prefix))
     # `svc.environment` includes `env_file` and overrides the image's own ENV.
     env = {name: {**meta[name].env, **svc.environment} for name, svc in project.services.items()}
-    targets = overlay.services if overlay.services is not None else frozenset({MAIN})
-    unknown = targets - set(project.services)
-    if unknown:
-        raise PlanError(f"{task.name}: agent overlay names services the task does not define: {sorted(unknown)}")
-    for name in targets:
-        env[name] = _overlay(env[name], overlay.env)
+    if overlay.env or overlay.services is not None:
+        targets = overlay.services if overlay.services is not None else frozenset({MAIN})
+        unknown = targets - set(project.services)
+        if unknown:
+            raise PlanError(f"{task.name}: agent overlay names services the task does not define: {sorted(unknown)}")
+        for name in targets:
+            env[name] = _overlay(env[name], overlay.env)
 
     plan = TrialPlan(
         task=task.name,
         task_dir=task_dir,
-        # A Harbor task's agent always works in `main`, which `normalize` guarantees exists.
-        agent_service=MAIN,
+        # A Harbor task's agent works in `main`, which `normalize` guarantees exists there; a task
+        # that declares its own Actors names none, and each Actor names the service it works in.
+        agent_service=MAIN if MAIN in project.services else None,
         units={
             name: _unit(images[name], svc, meta[name], env[name], resources[name], layout, prefix)
             for name, svc in project.services.items()
