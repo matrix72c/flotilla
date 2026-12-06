@@ -192,31 +192,6 @@ async def test_cancelling_one_start_waiter_does_not_cancel_shared_start(
 
 
 @pytest.mark.asyncio
-async def test_explicit_development_acceptance_allows_operations_and_records_gaps(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-) -> None:
-    """A waived isolation property is reported as waived, never as one this run verified."""
-    cfg, _platform, _ = deployment
-    gaps = {"inbound_isolation", "exec_auth", "no_auto_mount"}
-    cfg = cfg.model_copy(update={"security": cfg.security.model_copy(update={"accept_insecure": frozenset(gaps)})})
-    from dataclasses import replace
-
-    from flotilla.models.plan import Network
-
-    # A general development waiver does not promise Compose network_mode: none isolation.
-    connected = replace(
-        task(),
-        networks={"default": Network(internal=False, members=frozenset({"main"}), names={})},
-        external_units=frozenset({"main"}),
-    )
-    async with Flotilla(config=cfg) as fleet, environment(fleet, RunRequest(connected, "development")) as env:
-        info = await env.info()
-        assert set(info.accepted_security_gaps) == gaps
-        assert (await env.agent.exec(["true"])).exit_code == 0
-    assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("known,confirmed", [(True, True), (False, False), (True, False)])
 async def test_cancel_confirms_exact_command_or_releases_environment(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],

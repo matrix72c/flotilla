@@ -3,7 +3,7 @@
 Everything here is pure data plus construction checks: creation parameters, instance
 handles and states, execution results, and the error classification callers use to
 decide retries. `flotilla.platform` keeps the Platform and Clock protocols and the
-capability report; `flotilla.platform.base` re-exports these names, so backends may
+`Capabilities` declaration; `flotilla.platform.base` re-exports these names, so backends may
 keep importing from there.
 """
 

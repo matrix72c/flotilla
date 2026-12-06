@@ -7,7 +7,6 @@ The Flotilla wheel contains this project's Python modules, its Apache-2.0 licens
 | HTTPX, Pydantic, PyYAML | Installed dependencies of the base package | PyPI distributions resolved in `uv.lock`; license files remain in their distributions |
 | Harbor and its dependencies | Optional `harbor` extra | Harbor 0.24.0 and its locked dependency graph |
 | BusyBox static | Wheel and source distribution (`flotilla/share/bin/busybox`), and the storage image | Alpine `busybox-static-1.36.1-r31.apk`; binary SHA256 `6d4ae568988ee24beb9dac4afdac4df67f90bbaed6ca47628da35ff5eb632a4c` |
-| Probe image packages | Optional operator-built diagnostic image | Base image digest and installed package inventory must be captured per build |
 
 BusyBox uses GPL version 2. Binary distribution requires the corresponding source, including the applicable configuration and build material; a generic upstream URL is not a substitute for matching the distributed binary. See the [BusyBox license guidance](https://busybox.net/license.html). The full GPLv2 text is included at `third_party/GPL-2.0.txt`.
 

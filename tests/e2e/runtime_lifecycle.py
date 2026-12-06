@@ -1,7 +1,7 @@
 """Live public-runtime acceptance with independent remote cleanup verification.
 
-Requires an accepted capability report, credential environment variable,
-plus a digest-pinned images/probe image. This tests lifecycle, not dataset conversion.
+Requires the platform credential environment variable and a digest-pinned image with the tools
+`tests.e2e.web_app_db` names. This tests lifecycle, not dataset conversion.
 Creates CPU instances (0.5 CPU / 512Mi each) and temporary storage sandboxes, and only cleans its own launch.
 
     python -m tests.e2e.runtime_lifecycle --config <config> --image <digest> --out <directory>

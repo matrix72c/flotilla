@@ -183,44 +183,13 @@ async def test_harbor_borrowed_stop_leaves_the_owner_running(
         await handle.release()
 
 
-@pytest.mark.parametrize("extra", [False, True])
-def test_harbor_advertises_no_network_only_for_declared_dns(
-    tmp_path: Path,
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-    extra: bool,
-) -> None:
-    cfg, _, _ = deployment
-    implicit = ("10.96.0.10:53/tcp,udp",) + (("10.0.0.1:443/tcp",) if extra else ())
-    cfg = cfg.model_copy(
-        update={
-            "platform": cfg.platform.model_copy(update={"cluster_dns": ("10.96.0.10",), "implicit_egress": implicit})
-        }
-    )
-    env = FlotillaEnvironment(
-        environment_dir=source(tmp_path) / "environment",
-        environment_name="task",
-        session_id="harbor-test",
-        trial_paths=TrialPaths(tmp_path / "trial"),
-        task_env_config=EnvironmentConfig(docker_image="r.io/main:1"),
-        cfg=cfg,
-    )
-    assert env.capabilities.disable_internet is not extra
-
-
 @pytest.mark.asyncio
-async def test_harbor_disable_internet_is_fixed_at_open_with_dns_exception(
+async def test_harbor_disable_internet_is_fixed_at_open(
     tmp_path: Path,
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    cfg = cfg.model_copy(
-        update={
-            "network": cfg.network.model_copy(update={"external": "any"}),
-            "platform": cfg.platform.model_copy(
-                update={"cluster_dns": ("10.96.0.10",), "implicit_egress": ("10.96.0.10:53/udp,tcp",)}
-            ),
-        }
-    )
+    cfg = cfg.model_copy(update={"network": cfg.network.model_copy(update={"external": "any"})})
     platform.caps = cfg.platform_capabilities()
     async with Flotilla(config=cfg) as fleet:
         env, handle = await view(tmp_path, cfg, fleet, options=OpenOptions(disable_internet=True))
@@ -238,7 +207,7 @@ async def test_harbor_environment_contract(
     cfg, _, _ = deployment
     async with Flotilla(config=cfg) as fleet:
         env, handle = await view(tmp_path, cfg, fleet)
-        assert env.capabilities.docker_compose
+        assert env.capabilities.docker_compose and env.capabilities.disable_internet
         await env.start()
         result = await env.exec("echo ok", env={"LITERAL": "$(no)"})
         assert result.return_code == 0
@@ -275,7 +244,6 @@ async def test_harbor_prepares_role_logs_once_and_records_the_environment(
             assert set(proc.argv[3:]) == {"/logs/agent", "/logs/user-agent", "/logs/verifier", "/logs/artifacts"}
         info = json.loads((tmp_path / "trial/flotilla/harbor-test/environment.json").read_text())
         assert info["services"][0]["instance_id"]
-        assert "accepted_security_gaps" in info
         await env.stop()
         await handle.release()
     assert fleet.cleanup_report is not None and fleet.cleanup_report.clean

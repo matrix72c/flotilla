@@ -1,8 +1,8 @@
 # Local quick start
 
-This is a local infrastructure reference for OpenSandbox's Docker runtime, not evidence that your deployment passes isolation or filesystem contracts. Do not interpret example security waivers as measurements or a no-network guarantee.
+This is a local infrastructure reference for OpenSandbox's Docker runtime, not evidence that your deployment enforces its network policies or filesystem contracts. Flotilla does not measure either; see [What this setup does not provide](#what-this-setup-does-not-provide).
 
-Tasks are published as static directories and resolved where they run. The storage image is a scratch BusyBox image; no Compose executable, builder or Docker socket is needed anywhere, and a client needs registry read access only. Container `localhost` is not the host registry. Until the capability probe and cleanup pass on your actual deployment, stop before running tasks. See [Deployment](Deployment.md) for installed-package provisioning.
+Tasks are published as static directories and resolved where they run. The storage image is a scratch BusyBox image; no Compose executable, builder or Docker socket is needed anywhere, and a client needs registry read access only. Container `localhost` is not the host registry. See [Deployment](Deployment.md) for installed-package provisioning.
 
 ## Prerequisites
 
@@ -24,7 +24,7 @@ cd "$LOCAL"
 
 ## 1. Start a registry
 
-The storage and probe images you build below need a registry the platform can pull from. Flotilla itself never builds or pushes task images; it only reads them. Docker treats `localhost` registries as trusted, so a plain local registry works:
+The storage image you build below needs a registry the platform can pull from. Flotilla itself never builds or pushes task images; it only reads them. Docker treats `localhost` registries as trusted, so a plain local registry works:
 
 ```sh
 docker run -d --name flotilla-registry -p 127.0.0.1:5000:5000 registry:2
@@ -88,7 +88,7 @@ Flotilla reads the same key from an environment variable. Export it in every she
 export FLOTILLA_OPENSANDBOX_CREDENTIAL="$(cat "$LOCAL/api_key")"
 ```
 
-## 3. Build the storage and probe images
+## 3. Build the storage image
 
 Build the storage image: a scratch image with the verified BusyBox. For this local HTTP registry, build locally and push through the locally configured Docker daemon:
 
@@ -96,10 +96,9 @@ Build the storage image: a scratch image with the verified BusyBox. For this loc
 python -c 'from flotilla.storage_build import StorageBuildOptions, build_storage_image
 build_storage_image(StorageBuildOptions(image="localhost:5000/flotilla/storage:local"))'
 docker push localhost:5000/flotilla/storage:local
-"$FLOTILLA_REPO/images/probe/build.sh" localhost:5000/flotilla/probe:local --push
 ```
 
-The separate probe-image script is an optional operator example; a pre-provisioned compatible probe image also works. It needs Python socket/DNS tooling. Record each pushed remote manifest digest, not a local image ID. The storage image build and self-test need no framework checkout.
+Record the pushed remote manifest digest, not a local image ID. The storage image build and self-test need no framework checkout.
 
 ## 4. Write the platform file
 
@@ -110,7 +109,7 @@ docker network inspect bridge --format '{{(index .IPAM.Config 0).Subnet}} {{(ind
 # 172.17.0.0/16 172.17.0.1
 ```
 
-Write `$LOCAL/platform.toml`, replacing the bridge subnet and gateway, the shared path, and the two image digests:
+Write `$LOCAL/platform.toml`, replacing the bridge subnet and gateway, the shared path, and the storage image digest:
 
 ```toml
 backend = "opensandbox"
@@ -131,10 +130,6 @@ host_path = "/path/to/flotilla-local/shared"
 [network]
 external = []                          # sandboxes get no internet access
 
-[security]
-# A single Docker host cannot provide these; see "What this setup does not provide".
-accept_insecure = ["inbound_isolation", "exec_auth", "no_auto_mount"]
-
 [storage_sandbox]
 image = "localhost:5000/flotilla/storage@sha256:REPLACE_WITH_STORAGE_DIGEST"
 
@@ -148,45 +143,15 @@ memory = "1Gi"
 
 [platform]
 list_visibility_s = 30.0
-
-[probe]
-image = "localhost:5000/flotilla/probe@sha256:REPLACE_WITH_PROBE_DIGEST"
-# Use these services only if approved and reachable for your deployment; there are no
-# built-in targets.
-dns_name = "pypi.org"
-
-[[probe.external_targets]]
-host = "pypi.org"
-port = 443
-protocol = "tcp"
-service = "https"
-
-[[probe.external_targets]]
-host = "time.cloudflare.com"
-port = 123
-protocol = "udp"
-service = "ntp"
 ```
 
 A task's images must be published where the sandboxes can pull from, by digest or by tag.
 
-Nothing here declares what the platform can do: every capability is assumed until a request is refused, and only isolation is measured. An absent control is reported as not shown, never as isolation. Configure TCP/UDP service controls and a DNS query name as described in the [deployment guide](Deployment.md#isolation-measurement). HTTPS and NTP avoid the need to operate raw echo servers; `service="echo"` remains the default. A standard service uses one pinned IP across allow, deny and allow again, and HTTPS requires valid CA trust and hostname verification. The resolvers named in `platform.cluster_dns` may remain reachable. A waiver records that you run without a property; it does not provide it.
+Nothing here declares what the platform can do: every capability is assumed until a request is refused. A single Docker host does not provide inbound isolation or verified exec authentication; see [What this setup does not provide](#what-this-setup-does-not-provide).
 
-## 5. Measure the platform's isolation
+## 5. Run a task
 
-Flotilla writes its pinned BusyBox into every sandbox at `/.flotilla/bin/busybox` once the sandbox runs; nothing needs to be published first.
-
-Commands outside your own process load the same file:
-
-```sh
-flotilla probe --config "$LOCAL/platform.toml"
-```
-
-The probe creates real sandboxes and measures whether egress policy, inbound isolation, read-only and subdirectory mounts, auto-mounting and exec authentication actually hold. It prints each observation and writes nothing; a nonzero exit means something it measured did not hold. This guide does not predict which will hold on your Docker runtime. Read the gaps before naming any of them in `security.accept_insecure` — a waiver records that you run without the property, and does not provide it.
-
-## 6. Run a task
-
-Only after the probe exits zero, create the [README example](../README.md#example), a two-service task with Redis:
+Create the [README example](../README.md#example), a two-service task with Redis:
 
 ```sh
 mkdir -p task/environment
@@ -247,11 +212,11 @@ sudo rm -rf "$LOCAL"   # sandboxes create root-owned files under shared/
 
 - **Inbound isolation.** Any container on the Docker bridge can connect to any sandbox, including sandboxes of other environments.
 - **Verified exec authentication.** Flotilla gives each sandbox's exec daemon an access token, but its ports are published on the host and this setup has not verified that requests without the token are rejected.
-- **Offline tasks.** Only measured network acceptance with controlled TCP/UDP and DNS behavior can authorize them. An empty exception list is not evidence; there is no declaration-based shortcut. See the [deployment guide](Deployment.md#isolation-measurement).
-- **UDP between services.** Enabled only after directed content-bearing UDP and disconnect/reconnect checks pass.
+- **Verified egress isolation.** `external = []` sends a deny-all egress policy; whether this Docker runtime enforces it, for TCP, UDP and DNS alike, is not checked here.
+- **Verified UDP between services.** Whether directed UDP between linked services survives a disconnect and reconnect is not checked here.
 
 For a deployment that does provide these, follow the [deployment guide](Deployment.md).
 
 ## Using sudo
 
-If host Docker needs `sudo`, prefix the infrastructure commands above, or pass `DOCKER="sudo docker"` to `images/probe/build.sh` and `docker=("sudo", "docker")` to `StorageBuildOptions`. Do not pass host credentials or a privileged Docker socket into task sandboxes.
+If host Docker needs `sudo`, prefix the infrastructure commands above, or pass `docker=("sudo", "docker")` to `StorageBuildOptions`. Do not pass host credentials or a privileged Docker socket into task sandboxes.

@@ -80,13 +80,6 @@ host_path = "/shared"
 image = "registry.example.com/team/flotilla-storage@sha256:..."
 ```
 
-Measure the deployment's isolation once, before running anything on it. Commands outside your process
-load the same file:
-
-```sh
-flotilla probe --config platform.toml --env sandbox.env
-```
-
 See [Running tasks](docs/Native_Tasks.md) for path binding and [Deployment](docs/Deployment.md) for credentials and the storage image.
 
 ```python
@@ -130,7 +123,7 @@ does per trial.
 ## Features
 
 - **Compose semantics, checked up front.** `depends_on` with health conditions, healthchecks, multiple and internal networks, aliases, named volumes, bind mounts, `env_file`, `.env` interpolation, resource limits, and `user`. Every key is classified as equivalent, warned, or rejected, and a rejected key fails the task with its field path before anything is created. The Compose subset is parsed by Flotilla itself, with no `docker compose` binary; `flotilla inspect` shows the result locally. See [Compose support](docs/Compose_Support.md).
-- **Explicit isolation.** Network policies are compiled from the Compose networks and the deployment's egress policy: none, an allowlist, or any. A task can turn off internet access entirely. An isolation property `flotilla probe` cannot demonstrate must be accepted by name in the spec.
+- **Explicit isolation.** Network policies are compiled from the Compose networks and the deployment's egress policy: none, an allowlist, or any. A task can turn off internet access entirely. Enforcing the result is the sandbox platform's job: Flotilla sends the policy and does not measure whether it holds.
 - **Confirmed cleanup.** Every sandbox and directory is labeled with its owner. A lost create response is reconciled, capacity is released only after deletion is confirmed, and `flotilla gc` collects what a crashed process left behind.
 - **No silent replays.** A command is never sent twice. `timed_out=True` means the remote process was confirmed stopped; if that cannot be confirmed, you get `ExecOutcomeUnknown` and the environment is retired.
 - **Built for many concurrent environments.** One client manages admission, create and exec rate limits, sandbox renewal, and per-service resource defaults for every environment it opens.
@@ -140,8 +133,7 @@ does per trial.
 
 Flotilla runs on **Linux x86_64 with Python 3.12**. A task's `task.toml` is Harbor's format, so
 `harbor` is a required dependency; nothing needs Docker, a Compose binary or a GPU stack. A
-deployment's isolation must pass `flotilla probe` before use; see the
-[deployment guide](docs/Deployment.md).
+deployment's one-time setup is in the [deployment guide](docs/Deployment.md).
 
 ```sh
 git clone https://github.com/matrix72c/flotilla.git
@@ -172,7 +164,7 @@ Then pick a path:
 
 **Operating a deployment**
 
-- [Deployment guide](docs/Deployment.md): one-time setup of the storage image, the isolation probe, and feature enablement.
+- [Deployment guide](docs/Deployment.md): one-time setup of the storage image and feature enablement.
 - [Configuration reference](docs/Configuration.md): every field of a deployment spec.
 - [OpenSandbox backend](docs/backends/opensandbox.md): the execd protocol, storage/network mapping, and read-only rootfs, tmpfs and shared memory.
 

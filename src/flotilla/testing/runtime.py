@@ -24,7 +24,7 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Platfor
         network={"external": []},
         limits={"create_rate": 10000, "exec_rate": 10000},
         timeouts={"close": 1},
-        platform={"list_visibility_s": 0.01, "implicit_egress": [], "link_max_members": 10},
+        platform={"list_visibility_s": 0.01, "link_max_members": 10},
     )
     cfg = PlatformConfig.from_mapping(data)
     clock = SystemClock()

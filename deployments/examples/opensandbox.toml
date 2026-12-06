@@ -1,7 +1,7 @@
 # Template only: replace every deployment-specific value before use.
 #
 # A platform is a TOML file: copy it next to the rest of your configuration. Every process that
-# needs it -- your code, `flotilla probe`, `flotilla gc`, a harbor worker -- loads the same file,
+# needs it -- your code, `flotilla gc`, a harbor worker -- loads the same file,
 # so nothing else has to name where yours lives.
 
 backend = "opensandbox"
@@ -42,9 +42,6 @@ host_path = "/srv/flotilla"
 
 [network]
 external = []
-
-[security]
-accept_insecure = []
 
 [storage_sandbox]
 # Required by every command that reaches the platform. Replace with the remote manifest digest returned as
@@ -93,21 +90,6 @@ list_visibility_s = 30
 max_label_value_len = 63
 link_max_members = 9
 # max_ttl_s = 21600
-# Egress the platform allows regardless of policy, plus the resolver IPs behind port 53.
-# implicit_egress = ["10.96.0.10:53/udp,tcp"]
-# cluster_dns = ["10.96.0.10"]
-
-[probe]
-# Probe inputs are not isolation claims. Replace every digest placeholder and provide controlled
-# TCP/UDP services before relying on the egress measurements.
-image = "registry.example.com/team/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-# privileged_image = "registry.example.com/team/dind@sha256:<resolved-64-hex>"
-# dns_name = "probe.example.com"
-# [[probe.external_targets]]
-# host = "192.0.2.10"
-# port = 48080
-# protocol = "tcp"
-
 # Where each published dataset is, on both sides. local_root must be absolute.
 # [datasets.example]
 # local_root = "/srv/datasets/example"

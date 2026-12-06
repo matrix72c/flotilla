@@ -22,7 +22,7 @@ from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 LAUNCH = "L1"
 SETTINGS = ReaperSettings()
-VIS = 30.0  # list_visibility_s from the conftest capability report
+VIS = 30.0  # list_visibility_s from the conftest capability declaration
 
 
 def _spec(trial: str, unit: str, launch: str = "L1") -> InstanceSpec:

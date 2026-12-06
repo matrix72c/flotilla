@@ -132,40 +132,34 @@ from flotilla.platform.lifecycle import (
 from flotilla.platform.network import (
     Network as Network,
 )
-from flotilla.platform.network import (
-    non_dns_egress,
-)
 
 # Capability declaration
 
 
 @dataclass(frozen=True)
 class Capabilities:
-    """Capability report from the deployment (produced by `flotilla probe`), loaded at provider `start`.
+    """What a deployment may be asked for, built by `PlatformConfig.platform_capabilities`.
 
-    Fields map one-to-one to the capabilities in `Platform_Requirements.md`, not to any platform field.
-    Only capabilities the first interface version uses are included; the report may record more for evaluation.
+    Everything a platform either does or refuses is assumed available: asking and being refused is a
+    better error than a report that was accurate last month. The values that cannot work that way are the
+    `[platform]` facts, numbers a request has to be built around.
     """
 
     # Lifecycle
     max_label_value_len: int
     list_visibility_s: float
     max_ttl_seconds: int | None
-    # Intra-group linking and inbound isolation
+    # Intra-group linking
     link: bool
     link_udp: bool
     link_max_members: int
-    inbound_isolation: bool  # security
     # External egress
     external_forms: frozenset[str]  # subset of {"none", "any", "allowlist"}
-    implicit_egress: tuple[str, ...]
     # Shared storage
     shared_volume: bool
     # Optional runtimes
     privileged_runtime: bool
     devices: frozenset[str]  # subset of `Device`
-    cluster_dns: tuple[str, ...] = ()  # explicitly declared resolver IPs; only TCP/UDP 53 may be implicit
-    sandbox_ingress: bool = False  # backend configured to enforce ingress using sandbox identity rules
     readonly_rootfs: bool = False
     native_tmpfs: bool = False
     shm_size: bool = False  # explicit `/dev/shm` size per instance
@@ -212,14 +206,6 @@ class Capabilities:
             shm_size_bytes=shm_size_bytes,
             framework=framework_tmpfs,
         )
-
-    @property
-    def supports_no_network(self) -> bool:
-        return "none" in self.external_forms and not non_dns_egress(self.implicit_egress, self.cluster_dns)
-
-    @property
-    def supports_network_none(self) -> bool:
-        return self.supports_no_network and (self.inbound_isolation or self.sandbox_ingress)
 
 
 # Platform interface

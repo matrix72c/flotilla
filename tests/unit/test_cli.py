@@ -45,7 +45,6 @@ def _deployment(tmp_path: Path, **extra: Any) -> Path:
     [
         pytest.param(["gc"], id="gc-missing-deployment"),
         pytest.param(["inspect"], id="inspect-missing-deployment"),
-        pytest.param(["probe"], id="probe-missing-deployment"),
     ],
 )
 def test_missing_arguments_exit_2(argv: list[str]) -> None:
@@ -55,12 +54,12 @@ def test_missing_arguments_exit_2(argv: list[str]) -> None:
     assert exc.value.code == 2
 
 
-def test_only_three_commands_exist() -> None:
+def test_only_two_commands_exist() -> None:
     """Everything a deployment needs from outside its own process, and nothing a caller can do in it."""
     from flotilla.cli import _build_parser
 
     [subparsers] = [a for a in _build_parser()._actions if isinstance(a, argparse._SubParsersAction)]
-    assert sorted(subparsers.choices) == ["gc", "inspect", "probe"]
+    assert sorted(subparsers.choices) == ["gc", "inspect"]
 
 
 # ───────────────────────────── gc dispatch ─────────────────────────────

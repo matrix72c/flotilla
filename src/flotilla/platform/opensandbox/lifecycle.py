@@ -131,7 +131,6 @@ class SandboxApi:
     def __init__(self, http: Http) -> None:
         self._http = http
         self._listing = _ListingGate(http.clock)
-        self.probe_token_disclosure: dict[str, bool] = {}
 
     async def create(self, body: Mapping[str, Any], *, timeout: float | None) -> str:
         """`POST /sandboxes`, returning the instance ID. Not retried (create is not idempotent)."""
@@ -143,12 +142,6 @@ class SandboxApi:
                 category=ErrorCategory.TRANSIENT,
                 retryable=True,
             )
-        if "flotilla/probe" in (body.get("metadata") or {}):
-            import json
-
-            # Do not retain a token or complete response, only the observation.
-            token = (body.get("env") or {}).get("EXECD_ACCESS_TOKEN", "")
-            self.probe_token_disclosure[str(result["id"])] = bool(token and token in json.dumps(result))
         return str(result["id"])
 
     async def get(self, iid: str) -> InstanceState:
@@ -215,30 +208,6 @@ class Lifecycle(_State):
         # Filesystem/device compatibility is decided by admission (core/admission.py) before the
         # create request is sent; the platform only reports what the backend itself rejects.
         return await self._create(spec)
-
-    async def probe_create(self, spec: InstanceSpec) -> InstanceHandle:
-        """Management-only pending operation, without manufacturing capability evidence."""
-        from flotilla.models.filesystem import validate_mounts
-        from flotilla.platform.opensandbox.filesystem import INTERNAL_LIMITS
-
-        if "flotilla/probe" not in spec.labels:
-            raise ValueError("probe_create requires a probe run label")
-        options = spec.readonly_rootfs or spec.tmpfs_mounts or spec.shm_size_bytes is not None
-        if options and (self._filesystem.protocol != "sandbox-system-v1" or spec.privileged):
-            raise ValueError("filesystem probe not applicable to this protocol/runtime combination")
-        validate_mounts(
-            spec.tmpfs_mounts,
-            tuple(v.mount_path for v in spec.mounts),
-            limits=INTERNAL_LIMITS,
-            memory=spec.resources.memory,
-            shm_size_bytes=spec.shm_size_bytes,
-        )
-        return await self._create(spec)
-
-    async def probe_ready(self, handle: InstanceHandle) -> None:
-        """Wait for the configured execd endpoint, not just platform Running."""
-        execd = await self._execd_of(handle.iid)
-        await execd.ready()  # an exhausted readiness budget is an error, not readiness evidence
 
     async def _create(self, spec: InstanceSpec) -> InstanceHandle:
         unit = _Unit(

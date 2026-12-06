@@ -109,7 +109,7 @@ def test_admission_requires_device_evidence(caps: Capabilities) -> None:
     # A device unit runs on the privileged runtime, so a deployment without one is short of both.
     assert _errors(project, caps) == [
         "main: deployment does not support devices ['kvm', 'tun']",
-        "main: deployment has no privileged-runtime isolation evidence",
+        "main: deployment has no privileged runtime",
     ]
     assert _errors(project, replace(_device_caps(caps), devices=frozenset({"kvm"})))
     assert not _errors(project, _device_caps(caps))

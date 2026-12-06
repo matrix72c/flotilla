@@ -1,4 +1,4 @@
-"""Shared unit test fixtures: a hand-written capability report, a matching `FakePlatform`, and the shared tree model."""
+"""Shared unit test fixtures: a hand-written capability declaration, a matching `FakePlatform`, and the shared tree."""
 
 from __future__ import annotations
 
@@ -18,9 +18,7 @@ def caps() -> Capabilities:
         link=True,
         link_udp=False,
         link_max_members=10,
-        inbound_isolation=True,
         external_forms=frozenset({"none", "any"}),
-        implicit_egress=(),
         shared_volume=True,
         privileged_runtime=False,
         devices=frozenset(),

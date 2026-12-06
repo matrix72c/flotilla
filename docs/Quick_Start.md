@@ -32,19 +32,7 @@ host_path = "/shared"
 image = "registry.example.com/team/flotilla-storage@sha256:..."
 ```
 
-## 2. Measure the deployment's isolation
-
-Commands outside your process load the same file, because a crashed launch leaves nobody to call
-the SDK:
-
-```sh
-flotilla probe --config platform.toml --env sandbox.env
-```
-
-The probe measures whether the restrictions a deployment can lack silently actually hold, and requires
-confirmed cleanup. Run it once per deployment, before running any task on it.
-
-## 3. Point the run at your tasks
+## 2. Point the run at your tasks
 
 A dataset is a directory of task directories; keep it wherever the client can read it. Nothing is
 published or staged: the run names a task directory, and Flotilla uploads what each service needs
@@ -52,7 +40,7 @@ into its sandbox. Every image is named by digest or tag (`repo@sha256:...`, `rep
 pinned when planned) and must declare a root `USER`.
 See [Running tasks](Native_Tasks.md) for the task layout and binding rules.
 
-## 4. Execute
+## 3. Execute
 
 ```python
 import asyncio

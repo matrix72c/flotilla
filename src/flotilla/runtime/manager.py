@@ -144,7 +144,7 @@ class Manager:
         plan = request.plan
         if set(request.exec_env) - set(plan.units):
             raise invalid("exec_env contains unknown services")
-        for error in admission_errors(plan, self.platform.caps, disable_internet=request.disable_internet):
+        for error in admission_errors(plan, self.platform.caps):
             raise invalid(error)
         return plan
 
@@ -277,7 +277,6 @@ class Manager:
             ),
             tuple(run.ready.timings.items()),
             "released" if run.released else "ready",
-            tuple(sorted(self.cfg.security.accept_insecure)),
         )
 
     async def operation[T](
