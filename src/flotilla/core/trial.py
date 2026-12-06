@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from flotilla.core import hosts, labels, network, process, volumes
+from flotilla.core import labels, network, process, volumes
 from flotilla.core.reaper import Reaper
 from flotilla.core.storage_sandbox import StorageSandboxSettings, storage_sandbox
 from flotilla.core.waiting import Expired, run_all, wait_running, within
@@ -28,7 +28,6 @@ from flotilla.platform.toolkit import SandboxRoot
 
 log = logging.getLogger(__name__)
 
-HOSTS_PATH = "/etc/hosts"
 # Waits before each recreation of a unit whose create failed. Platform trouble comes in windows of minutes, and a
 # retry that waits for nothing lands in the same one.
 RECREATE_DELAYS_S = (30.0, 60.0, 120.0, 240.0)
@@ -43,9 +42,7 @@ class TrialSettings:
     ttl_s: int = 6 * 3600  # platform TTL per instance; capped at the deployment max_ttl_seconds
     create_timeout_s: float = 600.0
     pending_timeout_s: float | None = None  # per instance: replace one still pending after this long
-    address_timeout_s: float = 30.0
-    wire_timeout_s: float = 60.0
-    hosts_timeout_s: float = 30.0
+    connect_timeout_s: float = 120.0
     upload_timeout_s: float = 300.0
     prepare_timeout_s: float = 600.0
     start_slack_s: float = 120.0
@@ -55,10 +52,9 @@ class TrialSettings:
 
 @dataclass(frozen=True)
 class Ready:
-    """A ready trial: per-unit handles and internal addresses, main process IDs, stage durations (s), recreations."""
+    """A ready trial: per-unit handles, stage durations (s), recreations."""
 
     handles: Mapping[str, InstanceHandle]
-    addresses: Mapping[str, str]
     timings: Mapping[str, float]
     recreated: frozenset[str]
 
@@ -109,7 +105,8 @@ class Trial:
         self._timings: dict[str, float] = {}
         self._recreated: set[str] = set()
         # Units that must be linked share one placement group; recreated units reuse it.
-        self._grouped = network.link_members(plan) if network.topology(plan) is not None else frozenset()
+        self._topology = network.topology(plan)
+        self._grouped = self._topology.members() if self._topology.linked() else frozenset()
         self._group = str(uuid.uuid4()) if self._grouped else None
         self._specs = {unit: self._spec(unit) for unit in sorted(plan.units)}
 
@@ -124,17 +121,8 @@ class Trial:
         work = self._volume_work()
         if work:
             await self._stage("prepare", s.prepare_timeout_s, lambda: run_all(self._prepare_volume(w) for w in work))
-        # A single-unit trial has no peer to look up: skip the address round-trip and the hosts
-        # write, so a backend with no internal address per sandbox runs it (RL's whole shape).
-        # `extra_hosts` are literal addresses, written without any platform lookup.
-        interconnect = len(self._plan.units) > 1
-        addresses = await self._stage("address", s.address_timeout_s, self._addresses) if interconnect else {}
-        topo = network.topology(self._plan)
-        if topo is not None:
-            members = {u: self._handles[u] for u in network.link_members(self._plan)}
-            await self._stage("wire", s.wire_timeout_s, lambda: self._platform.link(members, topo))
-        if interconnect or any(u.extra_hosts for u in self._plan.units.values()):
-            await self._stage("hosts", s.hosts_timeout_s, lambda: self._write_hosts(addresses))
+        members = dict(self._handles)
+        await self._stage("connect", s.connect_timeout_s, lambda: self._platform.connect(members, self._topology))
         if any(u.uploads for u in self._plan.units.values()):
             await self._stage("upload", s.upload_timeout_s, self._upload)
         start_timeout = process.start_timeout(self._plan, slack_s=s.start_slack_s, cap_s=s.start_max_s)
@@ -147,7 +135,6 @@ class Trial:
         )
         return Ready(
             handles=dict(self._handles),
-            addresses=addresses,
             timings=dict(self._timings),
             recreated=frozenset(self._recreated),
         )
@@ -332,7 +319,7 @@ class Trial:
             resources=u.resources,
             requirements=u.requirements,
             mounts=volumes.unit_volumes(self._plan, unit, launch_id=self._launch_id, trial_id=self._trial_id),
-            external=network.external_policy(self._plan, unit, self._settings.external),
+            external=network.egress(self._plan, unit, network.NONE if self._plan.offline else self._settings.external),
             privileged=u.privileged,
             devices=u.devices,
             security=u.security,
@@ -352,27 +339,3 @@ class Trial:
             labels.TASK: labels.sanitize_value(self._plan.task, limit),
             labels.ROLE: labels.ROLE_UNIT,
         }
-
-    async def _addresses(self) -> dict[str, str]:
-        names = sorted(self._plan.units)
-        found = await run_all(self._platform.internal_address(self._handles[u]) for u in names)
-        return dict(zip(names, found, strict=True))
-
-    async def _write_hosts(self, addresses: Mapping[str, str]) -> None:
-        await run_all(self._write_unit_hosts(u, addresses) for u in sorted(self._plan.units))
-
-    async def _write_unit_hosts(self, unit: str, addresses: Mapping[str, str]) -> None:
-        """Read the original hosts, replace the marked block, write, and verify by reading back."""
-        files = self._platform.files(self._handles[unit])
-        key = HOSTS_PATH.lstrip("/")
-        original = (await files.read(key)).decode()
-        content = hosts.merge(original, hosts.block(hosts.entries(self._plan, unit, addresses))).encode()
-        await files.write(key, content, mode=0o644, uid=0, gid=0)
-        if await files.read(key) != content:
-            raise FlotillaError(
-                f"{unit}: /etc/hosts read-back differs from what was written (the platform may rewrite it at runtime)",
-                stage="hosts",
-                category=ErrorCategory.INVALID,
-                retryable=False,
-                service=unit,
-            )

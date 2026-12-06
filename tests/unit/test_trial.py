@@ -1,5 +1,5 @@
-"""Unit tests for `Trial`: stage order, link skipped for single service, recreate before wire, hosts, per-stage
-deadlines and error attribution."""
+"""Unit tests for `Trial`: stage order, connect before start, recreate before connect, per-stage deadlines and error
+attribution."""
 
 from __future__ import annotations
 
@@ -40,7 +40,6 @@ from flotilla.platform.base import (
     Resources,
     SharedVolume,
     TmpfsMount,
-    Topology,
 )
 from flotilla.platform.toolkit import BUSYBOX
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
@@ -49,7 +48,6 @@ CTX = ExecContext(env={"PATH": "/usr/bin:/bin"}, uid=0, gid=0, cwd="/")
 SETTINGS = TrialSettings(
     external=ExternalPolicy(mode="any"), storage=StorageSandboxSettings(image="storage@sha256:abc")
 )
-SYSTEM_HOSTS = b"127.0.0.1\tlocalhost\n10.99.0.1\tsandbox-host\n"
 
 
 def _unit(**kw: object) -> Unit:
@@ -111,11 +109,6 @@ def _new_trial(
     return Trial(platform, clock, LAUNCH, reaper, plan, "t1", settings)
 
 
-def _seed_hosts(platform: FakePlatform) -> None:
-    """The /etc/hosts the platform presets on every new instance."""
-    platform.initial_files["/etc/hosts"] = SYSTEM_HOSTS
-
-
 # ───────────────────────────── Happy path ─────────────────────────────
 
 
@@ -123,17 +116,17 @@ def _seed_hosts(platform: FakePlatform) -> None:
 async def test_three_unit_trial_reaches_ready(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
-    _seed_hosts(platform)
     trial = _new_trial(platform, clock, reaper, _three())
     ready = await clock.run(trial.start())
     assert set(ready.handles) == {"main", "app", "db"}
     assert all(platform.main_pid(handle.iid) for handle in ready.handles.values())
-    assert set(ready.timings) == {"create", "address", "hosts", "wire", "start"}
+    assert set(ready.timings) == {"create", "connect", "start"}
     assert not ready.recreated
-    # One link, members are all units, topology is the default network.
-    assert platform.calls["link"] == 1
+    # One connect, members are all units, topology is the default network.
+    assert platform.calls["connect"] == 1
     topo = platform.topology_of(ready.handles["db"].iid)
-    assert topo == Topology(networks={"default": frozenset({"main", "app", "db"})})
+    assert topo is not None
+    assert {name: net.members for name, net in topo.networks.items()} == {"default": frozenset({"main", "app", "db"})}
     # A normal trial does not list by label: only a create of unknown outcome does.
     lists_before_release = platform.calls["list"]
     reaper.release("t1")
@@ -149,7 +142,6 @@ async def test_readonly_root_gets_the_framework_tmpfs_on_every_attempt(
     shell: Shell,
     tree: SharedTree,
 ) -> None:
-    _seed_hosts(platform)
     platform.caps = replace(platform.caps, readonly_rootfs=True, native_tmpfs=True)
     main = _unit(readonly_rootfs=True, tmpfs_mounts=(TmpfsMount("/tmp"),), context=replace(CTX, uid=1000, gid=1001))
     plan = TrialPlan("ro", Path("/task"), {"main": main})
@@ -219,7 +211,6 @@ async def test_filesystem_readiness_rejection_does_not_retry_or_leak_adopted_ins
 async def test_spec_has_placeholder_entrypoint_labels_and_policy(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
-    _seed_hosts(platform)
     ready = await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     spec = platform.spec_of(ready.handles["app"].iid)
     assert spec.entrypoint == ()  # the backend's own placeholder, if it needs one
@@ -232,44 +223,16 @@ async def test_spec_has_placeholder_entrypoint_labels_and_policy(
 
 
 @pytest.mark.asyncio
-async def test_hosts_block_written_and_system_entries_kept(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
-) -> None:
-    _seed_hosts(platform)
-    ready = await clock.run(_new_trial(platform, clock, reaper, _three()).start())
-    content = (platform.file(ready.handles["main"].iid, "/etc/hosts") or b"").decode()
-    assert content.startswith(SYSTEM_HOSTS.decode())
-    for unit in ("main", "app", "db"):
-        assert f"{ready.addresses[unit]}\t{unit}\n" in content
-
-
-@pytest.mark.asyncio
-async def test_declared_extra_hosts_reach_the_sandbox_hosts_file(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
-) -> None:
-    _seed_hosts(platform)
-    base = _three()
-    main = replace(base.units["main"], extra_hosts={"license": "10.9.9.9"})
-    plan = replace(base, units={**base.units, "main": main})
-    ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    content = (platform.file(ready.handles["main"].iid, "/etc/hosts") or b"").decode()
-    assert "10.9.9.9\tlicense\n" in content
-    peers = (platform.file(ready.handles["db"].iid, "/etc/hosts") or b"").decode()
-    assert "license" not in peers  # declared by main, written only for main
-
-
-@pytest.mark.asyncio
-async def test_business_starts_only_after_wire_and_hosts(
+async def test_business_starts_only_after_connect(
     platform: FakePlatform,
     clock: ManualClock,
     reaper: Reaper,
     shell: Shell,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # PRD N1: main processes start only after the topology is in effect and hosts are written.
-    _seed_hosts(platform)
+    # PRD N1: main processes start only after the topology is in effect.
     order: list[str] = []
-    for name in ("link", "write_file", "start"):
+    for name in ("connect", "start"):
         original = getattr(platform, name)
 
         async def wrapped(*a: object, _orig: object = original, _name: str = name, **kw: object) -> object:
@@ -278,17 +241,13 @@ async def test_business_starts_only_after_wire_and_hosts(
 
         monkeypatch.setattr(platform, name, wrapped)
     await clock.run(_new_trial(platform, clock, reaper, _three()).start())
-    first_start = order.index("start")
-    assert order.index("link") < first_start
-    # The hosts file per unit (BusyBox is the backend's, written before an instance's first command).
-    assert order.count("write_file") == 3 and all(i < first_start for i, op in enumerate(order) if op == "write_file")
+    assert order.index("connect") < order.index("start")
 
 
 @pytest.mark.asyncio
-async def test_single_unit_trial_skips_link(
+async def test_single_unit_trial_has_no_link(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
-    _seed_hosts(platform)
     plan = TrialPlan(
         task="solo",
         task_dir=Path("/task"),
@@ -296,43 +255,17 @@ async def test_single_unit_trial_skips_link(
         networks={"default": Network(internal=False, members=frozenset({"main"}), names={"main": frozenset({"main"})})},
         external_units=frozenset({"main"}),
     )
-    resolved = platform.calls["internal_address"]
     ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    assert platform.calls["link"] == 0
-    assert "wire" not in ready.timings
-    # No peer to look up: the address round-trip and the hosts write are skipped, so a backend
-    # without an internal address per sandbox runs single-service trials.
-    assert "address" not in ready.timings and "hosts" not in ready.timings
-    assert not ready.addresses and platform.calls["internal_address"] == resolved
-    assert platform.spec_of(ready.handles["main"].iid).group is None  # no networking, no group
-
-
-@pytest.mark.asyncio
-async def test_single_unit_with_extra_hosts_still_writes_declared_entries(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
-) -> None:
-    _seed_hosts(platform)
-    plan = TrialPlan(
-        task="solo-hosts",
-        task_dir=Path("/task"),
-        units={"main": _unit(extra_hosts={"license": "10.9.9.9"})},
-        networks={"default": Network(internal=False, members=frozenset({"main"}), names={"main": frozenset({"main"})})},
-        external_units=frozenset({"main"}),
-    )
-    resolved = platform.calls["internal_address"]
-    ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    assert "hosts" in ready.timings and "address" not in ready.timings
-    assert platform.calls["internal_address"] == resolved
-    content = (platform.file(ready.handles["main"].iid, "/etc/hosts") or b"").decode()
-    assert "10.9.9.9\tlicense\n" in content
-    assert "\tmain\n" not in content  # own name unresolved: left to platform DNS, not written
+    # The backend is still told the topology (it owns `extra_hosts` and names); there is no peer to link.
+    [(members, topology)] = platform.connect_calls
+    assert set(members) == {"main"} and not topology.linked()
+    assert platform.spec_of(ready.handles["main"].iid).group is None  # no peer, no group
 
 
 @pytest.mark.asyncio
 async def test_linked_units_share_one_group_per_trial(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
-    _seed_hosts(platform)
     ready = await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     groups = {platform.spec_of(h.iid).group for h in ready.handles.values()}
     assert len(groups) == 1 and None not in groups
@@ -386,7 +319,6 @@ async def test_prepare_gives_undeclared_volumes_their_first_writer_as_owner(
 ) -> None:
     """The platform made the directories root's: the first writer's root changes that, through its BusyBox, and
     the content is then written file by file as that writer. No instance besides the units is involved."""
-    _seed_hosts(platform)
     conf = tmp_path / "binds" / "0" / "conf.d"
     conf.mkdir(parents=True)
     conf.chmod(0o750)
@@ -436,7 +368,6 @@ async def test_prepare_runs_no_command_when_the_platform_declared_every_mount(
 ) -> None:
     """The deployment says ordinary units get their mounts declared: both writers were created with the mount
     point owned by the one identity they share, so prepare has nothing to do."""
-    _seed_hosts(platform)
     platform.declared_ownership = ("ordinary",)
     plan = _with_shared_volume(
         main=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
@@ -454,7 +385,6 @@ async def test_prepare_runs_no_command_when_the_platform_declared_every_mount(
 async def test_prepare_opens_a_volume_to_every_identity_when_its_writers_differ(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, tree: SharedTree, shell: Shell
 ) -> None:
-    _seed_hosts(platform)
     plan = _with_shared_volume(
         main=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
         app=_unit(context=_as(2000, 2000), mounts=(SharedVolume("shared", "/shared", False),)),
@@ -476,7 +406,6 @@ async def test_prepare_leaves_execd_output_directory_alone_when_opening_a_volume
 ) -> None:
     """A unit that mounts the volume at /tmp has execd's command-output directory at its top level: opened to
     every identity, it makes execd refuse every command in that unit."""
-    _seed_hosts(platform)
     tree.make_dir(f"{BASE}/shared/opensandbox-execd", 0o700, 0, 0)
     tree.make_dir(f"{BASE}/shared/data", 0o755, 0, 0)
     for key, mode in ((f"{BASE}/shared/data/note", "0600"), (f"{BASE}/shared/config.txt", "0644")):
@@ -505,7 +434,6 @@ async def test_prepare_tries_ordinary_units_before_privileged_runtime_ones(
 ) -> None:
     """What a privileged runtime unit's root is to storage is not assumed: the ordinary unit is asked first, and
     the volume is opened to every identity whether or not the writers share one."""
-    _seed_hosts(platform)
     platform.caps = replace(platform.caps, privileged_runtime=True, devices=frozenset({"kvm"}))
     plan = replace(
         _with_shared_volume(
@@ -534,7 +462,6 @@ async def test_prepare_tries_ordinary_units_before_privileged_runtime_ones(
 async def test_prepare_passes_over_a_unit_whose_root_cannot_change_ownership(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, tree: SharedTree, shell: Shell
 ) -> None:
-    _seed_hosts(platform)
     plan = _with_shared_volume(
         app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
         db=_unit(
@@ -565,7 +492,6 @@ async def test_prepare_falls_back_to_a_temporary_storage_sandbox(
     """Only a privileged runtime unit writes the volume and its root cannot change ownership: an ordinary
     storage sandbox is created for the work, mounts just the trial's directory, and
     is deleted as soon as the work is done."""
-    _seed_hosts(platform)
     platform.caps = replace(platform.caps, privileged_runtime=True, devices=frozenset({"kvm"}))
     (tmp_path / "seed").mkdir()
     (tmp_path / "seed" / "f").write_text("x")
@@ -625,7 +551,6 @@ async def test_prepare_copies_content_through_a_storage_sandbox_when_no_unit_wri
     shell: Shell,
     tmp_path: Path,
 ) -> None:
-    _seed_hosts(platform)
     (tmp_path / "seed").mkdir()
     (tmp_path / "seed" / "f").write_text("x")
     plan = replace(
@@ -660,7 +585,6 @@ async def test_storage_sandbox_failure_is_a_prepare_infrastructure_error(
         task_dir=tmp_path,
         volumes=(TrialVolume("seed", copy_from="seed"),),
     )
-    _seed_hosts(platform)
     creates = platform.calls["create"]
     make_dir = platform.make_dir
 
@@ -714,7 +638,6 @@ async def test_prepare_prepares_volumes_concurrently_and_owns_them_before_copyin
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Volumes do not queue behind one another; within a volume the owner is set before content goes in."""
-    _seed_hosts(platform)
     for name in ("a", "b"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "f").write_text(name)
@@ -771,7 +694,6 @@ async def test_uploads_are_written_file_by_file_concurrently_in_plan_order(
 ) -> None:
     """Units upload at the same time through the file interface: no archive, no command; within a unit the
     plan's order holds. An upload into a writable mount lands on shared storage as the unit's own identity."""
-    _seed_hosts(platform)
     (tmp_path / "conf.d").mkdir()
     (tmp_path / "conf.d" / "app.conf").write_text("listen 80\n")
     (tmp_path / "entry.sh").write_text("#!/bin/sh\nexec /bin/app\n")
@@ -796,7 +718,7 @@ async def test_uploads_are_written_file_by_file_concurrently_in_plan_order(
 
     async def write(handle: InstanceHandle, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
         await write_file(handle, path, data, mode=mode, uid=uid, gid=gid)
-        if path not in (BUSYBOX, "/etc/hosts"):
+        if path != BUSYBOX:
             writes.append((handle.iid, path))
 
     monkeypatch.setattr(platform, "write_file", write)
@@ -824,7 +746,6 @@ async def test_uploads_are_written_file_by_file_concurrently_in_plan_order(
 async def test_unit_terminal_before_running_is_recreated_after_a_wait(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
-    _seed_hosts(platform)
     created: list[tuple[str, float]] = []
 
     def fail_first_db(iid: str, spec: InstanceSpec) -> None:
@@ -849,7 +770,6 @@ async def test_unit_terminal_every_time_gives_up_after_the_last_wait(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
     # The trouble outlasts the waits: the last recreation's error is the trial's, and every instance is reaped.
-    _seed_hosts(platform)
     created: list[str] = []
 
     def fail_every_db(iid: str, spec: InstanceSpec) -> None:
@@ -875,7 +795,6 @@ async def test_unit_stuck_pending_is_replaced_after_the_pending_limit(
 ) -> None:
     # The platform never starts the first db sandbox. It is replaced after the pending limit, long before the
     # create stage would expire.
-    _seed_hosts(platform)
     stuck: list[str] = []
 
     def stall_first_db(iid: str, spec: InstanceSpec) -> None:
@@ -942,74 +861,49 @@ async def test_create_timeout_reports_create_stage(
     assert not [s for s in platform.instances() if s.labels.get(labels.ROLE) == labels.ROLE_UNIT]
 
 
-# ───────────────────────────── Error attribution for wire / hosts / start ─────────────────────────────
+# ───────────────────────────── Error attribution for connect / start ─────────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_link_rejection_is_wire_invalid(
+async def test_connect_rejection_is_connect_invalid(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
-    _seed_hosts(platform)
-    platform.inject_fault("link", FlotillaError("413", category=ErrorCategory.INVALID, retryable=False))
+    platform.inject_fault("connect", FlotillaError("413", category=ErrorCategory.INVALID, retryable=False))
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
-    assert (exc.value.stage, exc.value.category) == ("wire", ErrorCategory.INVALID)
+    assert (exc.value.stage, exc.value.category) == ("connect", ErrorCategory.INVALID)
     assert platform.calls["spawn"] == 0
 
 
 @pytest.mark.asyncio
-async def test_link_outcome_unknown_is_wire_and_keeps_its_class(
+async def test_connect_outcome_unknown_keeps_its_class(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
     # The platform raises without a stage; the trial sets it on the error itself, so the class and the attributes
     # a caller distinguishes survive.
-    _seed_hosts(platform)
-    lost = ExecOutcomeUnknown("link outcome unknown", stdout=b"partial", command_id="c-9")
-    platform.inject_fault("link", lost)
+    lost = ExecOutcomeUnknown("connect outcome unknown", stdout=b"partial", command_id="c-9")
+    platform.inject_fault("connect", lost)
     with pytest.raises(ExecOutcomeUnknown) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     assert exc.value is lost
-    assert (lost.stage, lost.stdout, lost.command_id) == ("wire", b"partial", "c-9")
+    assert (lost.stage, lost.stdout, lost.command_id) == ("connect", b"partial", "c-9")
     assert platform.calls["spawn"] == 0
 
 
 @pytest.mark.asyncio
-async def test_link_timeout_is_wire_transient(
+async def test_connect_timeout_is_transient(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
-    _seed_hosts(platform)
-    platform.set_latency("link", 1000.0)
+    platform.set_latency("connect", 1000.0)
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
-    assert (exc.value.stage, exc.value.category, exc.value.retryable) == ("wire", ErrorCategory.TRANSIENT, True)
-
-
-@pytest.mark.asyncio
-async def test_hosts_readback_mismatch_fails(
-    platform: FakePlatform,
-    clock: ManualClock,
-    reaper: Reaper,
-    shell: Shell,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _seed_hosts(platform)
-    original = platform.write_file
-
-    async def rewriting(handle, path, data, **kw):  # type: ignore[no-untyped-def]
-        await original(handle, path, data + b"# platform rewrote me\n", **kw)
-
-    monkeypatch.setattr(platform, "write_file", rewriting)
-    with pytest.raises(FlotillaError) as exc:
-        await clock.run(_new_trial(platform, clock, reaper, _three()).start())
-    assert exc.value.stage == "hosts"
-    assert platform.calls["spawn"] == 0
+    assert (exc.value.stage, exc.value.category, exc.value.retryable) == ("connect", ErrorCategory.TRANSIENT, True)
 
 
 @pytest.mark.asyncio
 async def test_unhealthy_service_fails_start_stage(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
-    _seed_hosts(platform)
     shell.health = ExecResult(exit_code=1, stdout=b"", stderr=b"")
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
@@ -1020,7 +914,6 @@ async def test_unhealthy_service_fails_start_stage(
 @pytest.mark.asyncio
 async def test_start_stage_timeout(platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell) -> None:
     # Extreme setting where an always-timing-out healthcheck is never unhealthy: the start stage deadline backstops.
-    _seed_hosts(platform)
     plan = replace(
         _three(),
         units={**_three().units, "db": _unit(healthcheck=Healthcheck(test=("check",), interval_s=2, retries=10_000))},
@@ -1060,7 +953,6 @@ async def test_task_slug_and_user_labels_sanitized(
 ) -> None:
     # A task path with "/" and too long must be sanitized into a value the platform accepts
     # (the fake validates with K8s rules).
-    _seed_hosts(platform)
     plan = replace(_three(), task="fixture-suite/cvebench/" + "y" * 100)
     ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
     got = platform.spec_of(ready.handles["main"].iid).labels

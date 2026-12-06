@@ -134,6 +134,7 @@ def plan_task(
             for name, svc in project.services.items()
             if any(not project.networks[net].internal for net in svc.networks)
         ),
+        offline=task.offline,
     )
     _check_sources(task, plan)
     try:

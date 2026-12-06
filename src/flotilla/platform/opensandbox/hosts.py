@@ -1,38 +1,38 @@
-"""Generate service names from shared networks while preserving unrelated hosts entries."""
+"""Service names written into each instance's `/etc/hosts`, preserving unrelated entries."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
-from flotilla.models.plan import TrialPlan
+from flotilla.platform.base import Topology
 
+PATH = "/etc/hosts"
 BEGIN = "# BEGIN flotilla"
 END = "# END flotilla"
 
 
-def entries(plan: TrialPlan, unit: str, addresses: Mapping[str, str]) -> list[tuple[str, tuple[str, ...]]]:
-    """Hosts entries for a unit: (address, names...), sorted by address then name (deterministic).
+def entries(topology: Topology, member: str, addresses: Mapping[str, str]) -> list[tuple[str, tuple[str, ...]]]:
+    """Hosts entries for a member: (address, names...), sorted by address then name (deterministic).
 
-    Peer names come only from networks shared with this unit; services sharing no network are omitted (lookups
+    Peer names come only from networks shared with this member; services sharing no network are omitted (lookups
     fall through to platform DNS and get NXDOMAIN, matching Compose). A name pointing to the same service on several
     shared networks appears once; a name pointing to several services (replicas) gets one entry per address. The
-    unit's Compose `extra_hosts` are added as declared, independent of network membership.
+    member's `extra_hosts` are added as declared, independent of network membership.
 
-    A service whose address the trial did not resolve is skipped: single-unit trials resolve none
-    (their own network name falls through to platform DNS), so a backend without an internal
-    address per sandbox still runs them.
+    A service whose address was not resolved is skipped: a lone instance resolves none (its own network name falls
+    through to platform DNS).
     """
     names: dict[str, set[str]] = {}  # address -> names
-    for net in plan.networks.values():
-        if unit not in net.members:
+    for net in topology.networks.values():
+        if member not in net.members:
             continue
         for host, services in net.names.items():
             for service in services:
                 if service in addresses:
                     names.setdefault(addresses[service], set()).add(host)
-    # Compose `extra_hosts`: literal addresses the task declared. They join the same block, are
-    # not filtered by network membership, and do not go through the platform's address lookup.
-    for host, address in plan.units[unit].extra_hosts.items():
+    # `extra_hosts`: literal addresses the task declared. They join the same block, are not filtered by network
+    # membership, and do not go through the platform's address lookup.
+    for host, address in topology.extra_hosts.get(member, {}).items():
         names.setdefault(address, set()).add(host)
 
     return [(addr, tuple(sorted(hosts))) for addr, hosts in sorted(names.items())]

@@ -1,4 +1,4 @@
-"""Offline policy survives planning, caller overrides, and service wiring at open."""
+"""Offline policy survives planning, caller overrides, and service wiring at open; phases switch egress both ways."""
 
 from pathlib import Path
 
@@ -37,15 +37,23 @@ async def test_no_network_keeps_peers_and_none_keeps_no_peers(
         services = {s.name: s.instance_id for s in (await env.info()).services}
         assert all(platform.spec_of(iid).external.mode == "none" for iid in services.values())
         topology = platform.topology_of(services["main"])
-        assert topology is not None and topology.networks == {"default": frozenset({"main", "db"})}
-        assert platform.topology_of(services["isolated"]) is None
+        assert topology is not None
+        assert {name: net.members for name, net in topology.networks.items()} == {"default": frozenset({"main", "db"})}
+        assert "isolated" not in topology.members()
         assert platform.spec_of(services["isolated"]).group is None
         assert (await env.agent.exec(["true"])).exit_code == 0
+        # A phase that is public opens the environment to the deployment's policy; `network_mode: none` stays shut.
+        await env.set_internet(True)
+        assert {name: platform.egress_of(iid).mode for name, iid in services.items()} == {
+            "main": "any",
+            "db": "any",
+            "isolated": "none",
+        }
     assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
 
 
 @pytest.mark.asyncio
-async def test_switch_external_egress_preserves_open_links(
+async def test_switch_egress_leaves_links_alone(
     tmp_path: Path, deployment: tuple[PlatformConfig, FakePlatform, SharedTree]
 ) -> None:
     cfg, platform, _ = deployment
@@ -55,8 +63,11 @@ async def test_switch_external_egress_preserves_open_links(
         f"services:\n  main:\n    image: {APP}\n  db:\n    image: r.io/ns/db@{DIGEST2}\n"
     )
     async with Flotilla(config=cfg) as fleet, fleet.environment(planned_environment(tmp_path, cfg)) as env:
+        services = {s.name: s.instance_id for s in (await env.info()).services}
         await env.set_internet(False)
+        assert {platform.egress_of(iid).mode for iid in services.values()} == {"none"}
         await env.set_internet(True)
-        members, topology, _ = platform.link_calls[0]
+        assert all(platform.egress_of(iid) == platform.spec_of(iid).external for iid in services.values())
+        # Egress changes leave the links alone: the group was connected once, at open.
+        [(members, _)] = platform.connect_calls
         assert set(members) == {"main", "db"}
-        assert platform.link_calls == [(members, topology, isolated) for isolated in (False, True, False)]

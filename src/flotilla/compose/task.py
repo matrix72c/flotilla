@@ -31,6 +31,7 @@ class HarborTask:
     env_dir: Path
     project: Project
     findings: tuple[Finding, ...]  # `task.toml`-level findings, alongside `project.findings`
+    offline: bool = False  # `network_mode = "no-network"`: the environment opens with no egress
 
 
 def find_tasks(roots: Iterable[Path]) -> Iterator[Path]:
@@ -99,12 +100,6 @@ def load_environment(
         workdir=environment.get("workdir"),
         implicit_main=implicit_main,
     )
-    if _network_mode(environment) == "no-network":
-        # Preserve peer topology while removing external access from every service. This survives
-        # compilation/publication and cannot be undone by a caller's deployment egress policy.
-        project = replace(
-            project, networks={name: replace(net, internal=True) for name, net in project.networks.items()}
-        )
     tpu = environment.get("tpu")
     requirements = EnvironmentRequirements(
         storage_mb=environment.get("storage_mb"),
@@ -137,6 +132,7 @@ def load_environment(
         env_dir=env_dir,
         project=project,
         findings=findings,
+        offline=_network_mode(environment) == "no-network",
     )
 
 

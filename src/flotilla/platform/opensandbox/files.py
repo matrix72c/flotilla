@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flotilla.platform.base import FileRoot, InstanceHandle, Platform
 from flotilla.platform.opensandbox.base import _State
+from flotilla.platform.opensandbox.execd import SYSTEM_FILES
 from flotilla.platform.toolkit import InstanceRoot
 
 
@@ -30,4 +31,6 @@ class Files(_State):
         await execd.write_file(path, data, mode=mode, uid=uid, gid=gid)
 
     async def read_file(self, handle: InstanceHandle, path: str) -> bytes:
+        if path in SYSTEM_FILES:
+            await self._tool(handle.iid)  # read with BusyBox's base64, which may not be written in yet
         return await (await self._execd_of(handle.iid)).read_file(path)

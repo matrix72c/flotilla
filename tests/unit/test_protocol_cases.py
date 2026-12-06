@@ -20,7 +20,7 @@ from flotilla.deployment import Deployment
 from flotilla.flow.harness import ActorReport, HarnessCapabilities
 from flotilla.flow.run import Refused, RunConfig, run
 from flotilla.integrations.harbor import FlotillaEnvironment
-from flotilla.models.platform import InstanceHandle, InstanceSpec, ProcessSpec, SharedVolume, Topology
+from flotilla.models.platform import ExternalPolicy, InstanceHandle, InstanceSpec, ProcessSpec, SharedVolume
 from flotilla.models.task import ActorSpec
 from flotilla.platform.base import ErrorCategory, FlotillaError
 from flotilla.runtime.environment import Service
@@ -489,19 +489,26 @@ async def test_builtin_scripts_need_the_agent_service(case: Case) -> None:
 
 
 async def test_phase_network_policy(case: Case) -> None:
+    # The environment is declared no-network; the Actors' phase is public, under a deployment that allows any.
+    cfg = case.deployment.config
+    case.deployment = Deployment(cfg.model_copy(update={"network": cfg.network.model_copy(update={"external": "any"})}))
+    case.deployment._image_configs = FakeConfigs()
     case.edit("task.toml", "[verifier]", '[agent]\nnetwork_mode = "public"\n\n[verifier]')
-    links: list[tuple[bool, bool]] = []
-    link = case.platform.link
+    switches: list[tuple[bool, str, str]] = []
+    set_egress = case.platform.set_egress
 
-    async def recording(members: dict[str, InstanceHandle], topology: Topology, isolated: bool = False) -> None:
+    async def recording(handle: InstanceHandle, policy: ExternalPolicy) -> None:
         done = all((case.units[s], "/logs/agent/scripted.log") in case.fs.files for s in ("desk-a", "desk-b"))
-        links.append((done, isolated))
-        await link(members, topology, isolated=isolated)
+        switches.append((done, handle.iid, policy.mode))
+        await set_egress(handle, policy)
 
-    case.patch.setattr(case.platform, "link", recording)
+    case.patch.setattr(case.platform, "set_egress", recording)
     score(await case.play(), 1, 1)
+    assert all(case.specs[s].external.mode == "none" for s in case.specs)  # opened with no egress
     # The Actors work with the internet; the declared isolation is back before anything is collected.
-    assert links == [(False, False), (False, False), (True, True)]
+    opened = {iid for done, iid, mode in switches if not done and mode == "any"}
+    assert {case.units["desk-a"], case.units["desk-b"]} <= opened
+    assert {mode for done, _, mode in switches if done} == {"none"}
 
 
 async def test_resources_override_the_units_named(case: Case) -> None:

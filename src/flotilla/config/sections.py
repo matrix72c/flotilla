@@ -153,9 +153,7 @@ class Timeouts(_Model):
     # sandboxes of a burst, and waiting would hold their quota for the whole `create` budget. The default is
     # off when it is not below `create`.
     pending: PositiveFloat | None = 300.0
-    address: PositiveFloat = 30.0
-    wire: PositiveFloat = 60.0
-    hosts: PositiveFloat = 30.0
+    connect: PositiveFloat = 120.0
     upload: PositiveFloat = 300.0
     prepare: PositiveFloat = 600.0
     start_max: PositiveFloat = 1800.0

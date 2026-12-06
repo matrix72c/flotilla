@@ -99,6 +99,7 @@ class OpenSandboxPlatform(Lifecycle, MainProcesses, Execution, Files, Network):
         self._pending: dict[frozenset[tuple[str, str]], _Unit] = {}  # labels -> sent creates (for reconciliation)
         # iid -> internal address (fixed while alive): the platform's `podIP`, else the address read inside the sandbox
         self._addresses: dict[str, str] = {}
+        self._peers: dict[str, tuple[str, ...]] = {}
         self._ready: set[str] = set()  # instances whose execd has been awaited once
         self._main_pids: dict[str, str] = {}
         self._tooled: set[str] = set()

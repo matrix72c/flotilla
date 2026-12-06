@@ -43,7 +43,7 @@ class ErrorCategory(StrEnum):
 
 
 # Trial stage labels.
-Stage = Literal["prepare", "create", "address", "wire", "hosts", "upload", "start", "run"]
+Stage = Literal["prepare", "create", "connect", "upload", "start", "run"]
 
 
 class InstanceStatus(StrEnum):
@@ -209,7 +209,7 @@ class SharedVolume:
 
 @dataclass(frozen=True)
 class ExternalPolicy:
-    """Egress policy of one instance toward targets outside the group; fixed for the trial."""
+    """Egress policy of one instance toward targets outside the group: given at create, changed by `set_egress`."""
 
     mode: Literal["none", "any", "allowlist"]
     hosts: tuple[str, ...] = ()  # domain names
@@ -425,10 +425,29 @@ class ProcessSpec:
 
 
 @dataclass(frozen=True)
-class Topology:
-    """Intra-group link topology: network name -> member names (keys of members)."""
+class LinkNetwork:
+    """One Compose network of a group: its members, and each name it resolves to the members it names
+    (service name, aliases, `hostname`, `container_name`)."""
 
-    networks: Mapping[str, frozenset[str]]
+    members: frozenset[str]
+    names: Mapping[str, frozenset[str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Topology:
+    """What `connect` makes true for a group: its networks by name, and each member's Compose `extra_hosts`
+    (host -> literal address). Member names are the keys of `connect`'s members."""
+
+    networks: Mapping[str, LinkNetwork] = field(default_factory=dict)
+    extra_hosts: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+
+    def members(self) -> frozenset[str]:
+        """Members on at least one network."""
+        return frozenset().union(*(net.members for net in self.networks.values()))
+
+    def linked(self) -> bool:
+        """Whether any two members share a network, i.e. there is a link to make."""
+        return any(len(net.members) > 1 for net in self.networks.values())
 
 
 # Instance handles and state
@@ -440,7 +459,7 @@ class InstanceHandle:
 
     Contract: a handle can always be rebuilt from `iid` alone -- it carries nothing that cannot be derived from
     `iid`. On the create reconciliation path the core may only get `iid` from `list(labels)` (response lost,
-    instance created), and must then build a handle from `iid` for `internal_address` / `link` / `exec`. Backends
+    instance created), and must then build a handle from `iid` for `connect` / `exec`. Backends
     needing details such as the execd address keep an internal `iid -> details` map (OpenSandbox resolves the
     execd address via iid anyway) rather than stuffing them into the handle. The one exception is
     `mount_ownership_declared`, a fact of the create request: a handle rebuilt from `iid` alone takes its

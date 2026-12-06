@@ -23,6 +23,7 @@ from flotilla.platform.base import (
     ExecAttempt,
     ExecOutcomeUnknown,
     ExecResult,
+    ExternalPolicy,
     FlotillaError,
     InstanceHandle,
     InstanceSpec,
@@ -74,8 +75,8 @@ PlatformMethod = Literal[
     "make_dir",
     "write_file",
     "read_file",
-    "internal_address",
-    "link",
+    "connect",
+    "set_egress",
 ]
 
 
@@ -252,12 +253,12 @@ class _Instance:
     status: InstanceStatus
     visible_at: float  # list shows it from this moment on (monotonic)
     expires_at: datetime | None
-    address: str
     files: dict[str, bytes] = field(default_factory=dict)
     dirs: set[str] = field(default_factory=set)
     processes: dict[str, _Process] = field(default_factory=dict)
     main_pid: str | None = None  # the main process `start` started
-    topology: Topology | None = None  # topology applied by the most recent link
+    topology: Topology | None = None  # topology applied by the most recent connect
+    egress: ExternalPolicy | None = None  # set by `set_egress`; None is still the create-time policy
     reason: str | None = None
 
 
@@ -267,10 +268,10 @@ class FakePlatform:
     Shares virtual time with the injected `ManualClock`. Instances, files and processes live in memory; errors are
     injected via `inject_fault`. Every method call is recorded in `self.calls` (a `Counter`) so core tests can assert "a
     call did not happen" (release does not call list, liveness confirmation does not call list). Test helpers:
-    `instances()`, `finish_process()`, `set_process_logs()`, `set_status()`, `spec_of()`, `topology_of()`, `pids()`,
-    `process_spec()`, `file()`, `lose_processes()`, `set_exec_handler()`, `set_latency()`, `clear_faults()`,
-    `create_status`, `initial_files`, `on_create`, `calls`. `declared_ownership` is the deployment's
-    `opensandbox.volume_ownership`: the classes of instance whose create declares mount point ownership.
+    `instances()`, `finish_process()`, `set_process_logs()`, `set_status()`, `spec_of()`, `topology_of()`,
+    `egress_of()`, `pids()`, `process_spec()`, `file()`, `lose_processes()`, `set_exec_handler()`, `set_latency()`,
+    `clear_faults()`, `create_status`, `initial_files`, `on_create`, `calls`. `declared_ownership` is the
+    deployment's `opensandbox.volume_ownership`: the classes of instance whose create declares mount point ownership.
     """
 
     def __init__(
@@ -296,7 +297,7 @@ class FakePlatform:
         #: Number of calls to each Platform method, for asserting call volume in tests.
         self.calls: Counter[PlatformMethod] = Counter()
         self.log: list[tuple[str, str | None]] = []
-        self.link_calls: list[tuple[dict[str, InstanceHandle], Topology, bool]] = []
+        self.connect_calls: list[tuple[dict[str, InstanceHandle], Topology]] = []
         #: Initial status of new instances.
         self.create_status = InstanceStatus.RUNNING
         #: Initial files of new instances (content already in the platform image, e.g. `/etc/hosts`).
@@ -395,8 +396,13 @@ class FakePlatform:
         return self._instances[iid].spec
 
     def topology_of(self, iid: str) -> Topology | None:
-        """Topology most recently applied to the instance by `link`; `None` if never linked."""
+        """Topology most recently applied to the instance by `connect`; `None` if never connected."""
         return self._instances[iid].topology
+
+    def egress_of(self, iid: str) -> ExternalPolicy:
+        """The instance's current egress: the last `set_egress`, else the one it was created with."""
+        instance = self._instances[iid]
+        return instance.egress or instance.spec.external
 
     def set_status(self, iid: str, status: InstanceStatus, *, reason: str | None = None) -> None:
         """Overwrite instance status (simulates platform-side failure / termination, for core lost-detection tests)."""
@@ -466,7 +472,6 @@ class FakePlatform:
 
     def _do_create(self, spec: InstanceSpec, *, arrived_at: float) -> InstanceHandle:
         iid = f"i{self._iid_counter}"
-        address = f"10.0.{self._iid_counter // 256}.{self._iid_counter % 256}"
         self._iid_counter += 1
         expires_at = self.clock.now() + timedelta(seconds=spec.timeout_seconds)
         self._instances[iid] = _Instance(
@@ -475,7 +480,6 @@ class FakePlatform:
             status=self.create_status,
             visible_at=arrived_at + self.caps.list_visibility_s,
             expires_at=expires_at,
-            address=address,
             files=dict(self.initial_files),
         )
         # The platform creates the directory a volume mounts when it is missing; the owner is the volume's declared
@@ -750,19 +754,19 @@ class FakePlatform:
             )
         return data
 
-    async def internal_address(self, handle: InstanceHandle) -> str:
-        fault = await self._call("internal_address", handle.iid)
-        if fault is not None:
-            raise fault.error
-        return self._require(handle.iid).address
-
-    async def link(self, members: Mapping[str, InstanceHandle], topology: Topology, isolated: bool = False) -> None:
-        self.link_calls.append((dict(members), topology, isolated))
-        fault = await self._call("link")
+    async def connect(self, members: Mapping[str, InstanceHandle], topology: Topology) -> None:
+        self.connect_calls.append((dict(members), topology))
+        fault = await self._call("connect")
         if fault is not None:
             raise fault.error
         for handle in members.values():
             self._require(handle.iid).topology = topology
+
+    async def set_egress(self, handle: InstanceHandle, policy: ExternalPolicy) -> None:
+        fault = await self._call("set_egress", handle.iid)
+        if fault is not None:
+            raise fault.error
+        self._require(handle.iid).egress = policy
 
 
 class FakeRoot:
