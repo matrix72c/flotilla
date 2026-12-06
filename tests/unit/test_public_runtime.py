@@ -201,7 +201,7 @@ async def test_cancel_confirms_exact_command_or_releases_environment(
 ) -> None:
     import threading
 
-    from flotilla.platform.base import ExecAttempt, InstanceHandle
+    from flotilla.platform.base import ExecAttempt, ExecOutcomeUnknown, InstanceHandle
 
     cfg, platform, _ = deployment
     started = threading.Event()
@@ -213,17 +213,18 @@ async def test_cancel_confirms_exact_command_or_releases_environment(
         assert attempt is not None
         attempt.sent = True
         if known:
-            attempt.command_id = await platform.start_process(handle, proc)
+            attempt.command_id = await platform.spawn(handle, proc)
         started.set()
         await asyncio.Future()
         raise AssertionError("unreachable")
 
-    async def broken_interrupt(handle: InstanceHandle, pid: str) -> None:
+    async def broken_stop(handle: InstanceHandle, pid: str, *, timeout: float) -> None:
         platform.lose_processes(handle.iid)
+        raise ExecOutcomeUnknown("the stop reached no process", command_id=pid)
 
     monkeypatch.setattr(platform, "exec", execute)
     if not confirmed:
-        monkeypatch.setattr(platform, "interrupt", broken_interrupt)
+        monkeypatch.setattr(platform, "stop_process", broken_stop)
     async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "cancel"))
         call = asyncio.create_task(env.agent.exec(["hang"]))
@@ -260,9 +261,9 @@ async def test_command_local_deadline_is_confirmed_timeout(
             # What Execd does once the command's budget passes: stop it, confirm it stopped, report the timeout.
             assert attempt is not None and proc.timeout_s is not None
             attempt.sent = True
-            attempt.command_id = await platform.start_process(handle, proc)
+            attempt.command_id = await platform.spawn(handle, proc)
             await asyncio.sleep(proc.timeout_s)
-            await platform.interrupt(handle, attempt.command_id)
+            await platform.stop_process(handle, attempt.command_id, timeout=1)
             return ExecResult(-1, b"", b"", timed_out=True)
         if proc.argv[-1:] == ("unclamped",):
             deadlines.append(proc.timeout_s)
@@ -346,7 +347,7 @@ async def test_unconfirmed_deadline_reports_unknown_outcome_and_releases_the_env
         # What Execd does when it cannot confirm that a timed-out command stopped.
         assert attempt is not None
         attempt.sent = True
-        attempt.command_id = await platform.start_process(handle, proc)
+        attempt.command_id = await platform.spawn(handle, proc)
         platform.lose_processes(handle.iid)
         raise ExecOutcomeUnknown("command deadline exceeded; stop unconfirmed", command_id=attempt.command_id)
 
@@ -401,7 +402,7 @@ async def test_environment_expiry_gives_an_in_flight_command_a_definite_error(
         deadlines.append(proc.timeout_s)
         if sent:
             attempt.sent = True
-            attempt.command_id = await platform.start_process(handle, proc)
+            attempt.command_id = await platform.spawn(handle, proc)
         started.set()
         await asyncio.Future()  # runs (sent) or still waits for a connection (unsent) until the environment expires
         raise AssertionError("unreachable")
@@ -443,7 +444,7 @@ async def test_command_waiting_for_an_execution_slot_expires_unsent(
             return await original(handle, proc, attempt=attempt)
         assert attempt is not None
         attempt.sent = True
-        attempt.command_id = await platform.start_process(handle, proc)
+        attempt.command_id = await platform.spawn(handle, proc)
         started.set()
         await asyncio.Future()
         raise AssertionError("unreachable")
@@ -511,7 +512,7 @@ async def test_cancellation_keeps_the_environment_when_health_is_only_unconfirme
 ) -> None:
     import threading
 
-    from flotilla.platform.base import ExecAttempt, InstanceHandle
+    from flotilla.platform.base import ExecAttempt, InstanceHandle, MainState
 
     cfg, platform, _ = deployment
     cfg = cfg.model_copy(update={"runtime": cfg.runtime.model_copy(update={"check_timeout_s": 0.1})})
@@ -522,14 +523,19 @@ async def test_cancellation_keeps_the_environment_when_health_is_only_unconfirme
         if proc.argv == ("hang",):
             assert attempt is not None
             attempt.sent = True
-            attempt.command_id = await platform.start_process(handle, proc)
+            attempt.command_id = await platform.spawn(handle, proc)
             started.set()
             await asyncio.Future()
-        if proc.argv[1:] == ("true",) and proc.argv[0].endswith("busybox"):
-            await asyncio.sleep(5)  # the health probe never gets a connection, so it is never sent
         return await original(handle, proc, attempt=attempt)
 
+    state = platform.state
+
+    async def unanswered(handle: InstanceHandle) -> MainState:
+        await asyncio.sleep(5)  # the platform does not answer the health read in time
+        return await state(handle)
+
     monkeypatch.setattr(platform, "exec", execute)
+    monkeypatch.setattr(platform, "state", unanswered)
     async with Flotilla(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "unconfirmed"))
         call = asyncio.create_task(env.agent.exec(["hang"]))

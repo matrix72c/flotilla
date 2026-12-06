@@ -7,14 +7,10 @@ place. Its record lives here, by instance; `state` reports what execd knows of i
 
 from __future__ import annotations
 
-import logging
-
-from flotilla.platform.base import InstanceHandle, MainState, ProcessSpec
+from flotilla.platform.base import ExecOutcomeUnknown, InstanceHandle, MainState, ProcessSpec
 from flotilla.platform.clock import SystemClock
-from flotilla.platform.execution import confirm_stopped
 from flotilla.platform.opensandbox.base import _State
-
-log = logging.getLogger(__name__)
+from flotilla.platform.toolkit import confirm_stopped
 
 #: The sandbox's own process while the service's main process is not running: the image's `tail`.
 PLACEHOLDER_ENTRYPOINT = ("tail", "-f", "/dev/null")
@@ -51,7 +47,7 @@ class MainProcesses(_State):
 
     async def stop(self, handle: InstanceHandle) -> None:
         """execd's interrupt, confirmed within the grace period. execd chooses the signal itself, so `stop_signal`
-        is not sent (`Capabilities.stop_signal` is False); an instance that does not stop is deleted next."""
+        is not sent (`Capabilities.stop_signal` is False). A stop execd cannot confirm raises `ExecOutcomeUnknown`."""
         main = (await self._unit_of(handle.iid)).main
         pid = self._main_pids.get(handle.iid)
         if main is None or pid is None:
@@ -59,6 +55,6 @@ class MainProcesses(_State):
         execd = await self._execd_of(handle.iid, wait=False)
         stopped = await confirm_stopped(SystemClock(), pid, execd.interrupt, execd.process_status, main.stop_grace_s)
         if not stopped:
-            log.warning(
-                "instance %s: main process %s not confirmed stopped within %.0fs", handle.iid, pid, main.stop_grace_s
+            raise ExecOutcomeUnknown(
+                f"main process {pid} could not be confirmed stopped within {main.stop_grace_s:.0f}s", command_id=pid
             )

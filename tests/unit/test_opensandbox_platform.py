@@ -557,7 +557,7 @@ async def test_process_logs_routes_to_execd_without_readiness_wait(clock: Manual
 
     platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
     handle = await clock.run(platform.create(_spec("db")))
-    logs = await clock.run(platform.process_logs(handle, "cmd-9", nbytes=9))
+    logs = await clock.run(platform.output(handle, "cmd-9", nbytes=9))
     assert logs == b"abc"
     # No readiness wait: a logs read must not wait for the exec daemon to come up.
     assert paths == ["/v1/sandboxes/sb-1/proxy/44772/command/cmd-9/logs"] * 2
@@ -950,8 +950,8 @@ async def test_first_request_to_an_instance_waits_for_execd(clock: ManualClock, 
     assert clock.monotonic() == pytest.approx(2.0)  # two refused readiness queries, one second apart
     await clock.run(platform.write_file(handle, "/tmp/f", b"x", mode=0o644, uid=0, gid=0))
     await clock.run(platform.read_file(handle, "/tmp/f"))
-    pid = await clock.run(platform.start_process(handle, ProcessSpec(("sleep", "1"), 0, 0, "/", {}, None)))
-    await clock.run(platform.process_status(handle, pid))
+    pid = await clock.run(platform.spawn(handle, ProcessSpec(("sleep", "1"), 0, 0, "/", {}, None)))
+    await clock.run(platform.status(handle, pid))
     assert pid == "cmd"
     assert sent[4:] == [
         f"POST {PROXY}/v1/filesystem/0/0/files/upload",
@@ -959,23 +959,6 @@ async def test_first_request_to_an_instance_waits_for_execd(clock: ManualClock, 
         f"POST {PROXY}/command",
         f"GET {PROXY}/command/status/cmd",
     ]
-
-
-@pytest.mark.asyncio
-async def test_ping_is_one_liveness_request_behind_no_readiness_wait(clock: ManualClock, caps: Capabilities) -> None:
-    # Liveness sits behind no readiness gate, and a refused route (409) is not repeated; only a lost answer is.
-    sent: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        sent.append(f"{request.method} {request.url.path}")
-        return ROUTE_NOT_ACTIVE
-
-    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
-    handle = await clock.run(platform.create(_spec("db")))
-    with pytest.raises(FlotillaError):
-        await clock.run(platform.ping(handle))
-    assert sent == [f"GET {PROXY}/ping"]
-    assert clock.monotonic() == 0.0
 
 
 @pytest.mark.asyncio
@@ -1005,15 +988,14 @@ async def test_stop_confirmation_does_not_wait_for_execd(clock: ManualClock, cap
         path = request.url.path
         sent.append(f"{request.method} {path}")
         if path.startswith(f"{PROXY}/command"):
-            return httpx.Response(200, json={"running": True, "exit_code": None})
+            stopped = any(line.startswith("DELETE") for line in sent)
+            return httpx.Response(200, json={"running": not stopped, "exit_code": 143 if stopped else None})
         return ROUTE_NOT_ACTIVE
 
     platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
     handle = await clock.run(platform.create(_spec("db")))
-    await clock.run(platform.interrupt(handle, "cmd"))
-    assert (await clock.run(platform.process_status(handle, "cmd"))).running
+    await clock.run(platform.stop_process(handle, "cmd", timeout=5))
     assert sent == [f"DELETE {PROXY}/command", f"GET {PROXY}/command/status/cmd"]
-    assert clock.monotonic() == 0.0
 
 
 @pytest.mark.asyncio
@@ -1028,7 +1010,7 @@ async def test_deleted_sandbox_is_not_found_through_the_proxy(clock: ManualClock
 
     platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
     handle = await clock.run(platform.create(_spec("db")))
-    assert (await clock.run(platform.process_status(handle, "cmd"))).found is False
+    assert (await clock.run(platform.status(handle, "cmd"))).found is False
     with pytest.raises(FlotillaError) as error:
         await clock.run(platform.exec(handle, ProcessSpec(("hang",), 0, 0, "/", {}, 5)))
     assert error.value.category is ErrorCategory.NOT_FOUND and not error.value.retryable
@@ -1183,7 +1165,7 @@ async def test_long_command_cannot_starve_lifecycle_or_status(caps: Capabilities
         async with asyncio.timeout(2):
             await entered.wait()
             assert (await platform.get(handle.iid)).iid == handle.iid
-            assert (await platform.process_status(handle, "long-command")).running
+            assert (await platform.status(handle, "long-command")).running
     finally:
         if command is not None:
             command.cancel()
@@ -1259,9 +1241,7 @@ async def test_user_commands_open_a_fresh_connection_each(caps: Capabilities) ->
             result = await platform.exec(handle, ProcessSpec(("true",), 0, 0, "/", {}, 30), attempt=ExecAttempt())
             assert result.exit_code == 0
             # A user's background start is a user command as well: not the trial's own service start.
-            pid = await platform.start_process(
-                handle, ProcessSpec(("true",), 0, 0, "/", {}, None), attempt=ExecAttempt()
-            )
+            pid = await platform.spawn(handle, ProcessSpec(("true",), 0, 0, "/", {}, None), attempt=ExecAttempt())
             assert pid == "cmd"
         commands = [paths for paths in paths_by_connection if any(path.endswith("/command") for path in paths)]
         assert len(commands) == 4

@@ -221,7 +221,7 @@ class Service:
                 assert run.ready is not None
                 handle = run.ready.handles[self.name]
                 try:
-                    return await manager.platform.start_process(
+                    return await manager.platform.spawn(
                         handle, self._spec(run, args, None, cwd, env, uid, gid), attempt=attempt
                     )
                 except asyncio.CancelledError:
@@ -362,7 +362,7 @@ class Process:
         async def call(manager: Manager) -> ProcessStatus:
             async def get(run: Run) -> ProcessStatus:
                 assert run.ready is not None
-                result = await manager.platform.process_status(run.ready.handles[service.name], self.id)
+                result = await manager.platform.status(run.ready.handles[service.name], self.id)
                 if not result.found and run.monitor:
                     raise run.monitor.mark_lost("background process record disappeared")
                 return result

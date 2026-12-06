@@ -190,36 +190,36 @@ async def test_calls_count_every_invocation_including_faulted(platform: FakePlat
 @pytest.mark.asyncio
 async def test_background_process_lifecycle(platform: FakePlatform) -> None:
     handle = await platform.create(_spec())
-    pid = await platform.start_process(handle, _proc(("sleep", "100"), timeout_s=None))
-    status = await platform.process_status(handle, pid)
+    pid = await platform.spawn(handle, _proc(("sleep", "100"), timeout_s=None))
+    status = await platform.status(handle, pid)
     assert status.found and status.running and status.exit_code is None
     platform.finish_process(handle.iid, pid, exit_code=0)
-    status = await platform.process_status(handle, pid)
+    status = await platform.status(handle, pid)
     assert status.found and not status.running and status.exit_code == 0
 
 
 @pytest.mark.asyncio
 async def test_process_status_not_found(platform: FakePlatform) -> None:
     handle = await platform.create(_spec())
-    status = await platform.process_status(handle, "p-missing")
+    status = await platform.status(handle, "p-missing")
     assert not status.found  # execd restart lost the record -> core treats it as lost
 
 
 @pytest.mark.asyncio
 async def test_process_logs_returns_the_tail(platform: FakePlatform) -> None:
     handle = await platform.create(_spec())
-    pid = await platform.start_process(handle, _proc(("server",), timeout_s=None))
+    pid = await platform.spawn(handle, _proc(("server",), timeout_s=None))
     platform.set_process_logs(handle.iid, pid, b"hello world")
-    assert await platform.process_logs(handle, pid, nbytes=5) == b"world"
-    assert await platform.process_logs(handle, pid, nbytes=100) == b"hello world"
-    assert await platform.process_logs(handle, pid, nbytes=0) == b""
+    assert await platform.output(handle, pid, nbytes=5) == b"world"
+    assert await platform.output(handle, pid, nbytes=100) == b"hello world"
+    assert await platform.output(handle, pid, nbytes=0) == b""
 
 
 @pytest.mark.asyncio
 async def test_process_logs_missing_process_raises(platform: FakePlatform) -> None:
     handle = await platform.create(_spec())
     with pytest.raises(FlotillaError) as exc:
-        await platform.process_logs(handle, "p-missing", nbytes=5)
+        await platform.output(handle, "p-missing", nbytes=5)
     assert exc.value.category is ErrorCategory.NOT_FOUND
 
 
@@ -295,8 +295,8 @@ async def test_full_trial_walkthrough(platform: FakePlatform, clock: ManualClock
     assert await platform.read_file(web, "/etc/hosts") == hosts
 
     # start: launch the workload in the background; health checks go through exec.
-    pid = await platform.start_process(db, _proc(("mysqld",), timeout_s=None))
-    assert (await platform.process_status(db, pid)).running
+    pid = await platform.spawn(db, _proc(("mysqld",), timeout_s=None))
+    assert (await platform.status(db, pid)).running
     assert (await platform.exec(db, _proc(("true",)))).exit_code == 0
 
     # Running: reconciliation via list must wait for the visibility delay.

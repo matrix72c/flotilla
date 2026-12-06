@@ -210,7 +210,7 @@ async def test_identical_source_paths_have_distinct_destinations(case: Case) -> 
 
 async def test_actor_services_stop_before_ledger_snapshot(case: Case) -> None:
     case.separate()
-    start, read = case.platform.start_process, case.platform.read_file
+    start, read = case.platform.spawn, case.platform.read_file
 
     async def start_with_child(h: InstanceHandle, proc: ProcessSpec, **kw: Any) -> str:
         pid = await start(h, proc, **kw)
@@ -225,7 +225,7 @@ async def test_actor_services_stop_before_ledger_snapshot(case: Case) -> None:
             case.fs.write(h.iid, path, json.dumps(ledger).encode())
         return await read(h, path)
 
-    case.patch.setattr(case.platform, "start_process", start_with_child)
+    case.patch.setattr(case.platform, "spawn", start_with_child)
     case.patch.setattr(case.platform, "read_file", snapshot)
     score(await case.play(), 1, 1)
     assert [b["id"] for b in json.loads((case.out / "artifacts/ledger.json").read_bytes())["boxes"]] == ["B-19"]
@@ -242,7 +242,7 @@ async def test_collect_script_conflicts_with_artifacts(case: Case) -> None:
 
 
 async def test_roles_receive_only_their_own_tools(case: Case) -> None:
-    start = case.platform.start_process
+    start = case.platform.spawn
     skills_at_start: dict[str, set[str]] = {}
 
     async def snapshot(h: InstanceHandle, proc: ProcessSpec, **kw: Any) -> str:
@@ -250,7 +250,7 @@ async def test_roles_receive_only_their_own_tools(case: Case) -> None:
             skills_at_start[h.iid] = {p for iid, p in case.fs.files if iid == h.iid and p.startswith("/skills/")}
         return await start(h, proc, **kw)
 
-    case.patch.setattr(case.platform, "start_process", snapshot)
+    case.patch.setattr(case.platform, "spawn", snapshot)
     score(await case.play(), 1, 1)
     assert len(case.harness.received) == 2
     specs = {a.name: a for a in case.harness.received}
@@ -593,13 +593,13 @@ async def test_the_flow_stops_what_a_timed_out_harness_left_running(case: Case) 
             raise AssertionError("unreachable")
 
     stopped: list[tuple[str, str]] = []
-    interrupt = case.platform.interrupt
+    stop = case.platform.stop_process
 
-    async def recorded(handle: InstanceHandle, pid: str) -> None:
+    async def recorded(handle: InstanceHandle, pid: str, *, timeout: float) -> None:
         stopped.append((handle.iid, pid))
-        await interrupt(handle, pid)
+        await stop(handle, pid, timeout=timeout)
 
-    case.patch.setattr(case.platform, "interrupt", recorded)
+    case.patch.setattr(case.platform, "stop_process", recorded)
     case.config = replace(case.config, harnesses=dict.fromkeys(case.scripts, Abandoning()))
     v = await case.play()
     assert v["status"] == "scored"

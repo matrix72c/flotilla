@@ -25,8 +25,8 @@ from flotilla.platform.base import (
     ProcessStatus,
     refused_before_effect,
 )
-from flotilla.platform.execution import confirm_stopped
-from flotilla.platform.opensandbox.http import Http, RetryPolicy
+from flotilla.platform.opensandbox.http import Http
+from flotilla.platform.toolkit import confirm_stopped
 
 BUSYBOX = "/.flotilla/bin/busybox"  # static busybox written into each unit; applets sh, env, ip, chown, chmod, base64
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # variable names referenceable as "$K" in sh
@@ -36,11 +36,6 @@ _ENV_ALIAS = "FLOTILLA_ENV_"
 _SYSTEM_FILES = frozenset({"/etc/hosts", "/etc/resolv.conf"})
 _SYSTEM_FILE_LIMIT = 1024 * 1024
 _SYSTEM_FILE_TIMEOUT_S = 30.0
-#: Liveness (`GET /ping`) answers in well under a second. A connection the platform is still reconnecting (10-30 s of
-#: TCP retries when a packet is lost) is abandoned after this long and asked again over a new one, `attempts` in all;
-#: the daemon counts as gone only when every attempt has failed.
-PING_TIMEOUT_S = 3.0
-PING_RETRY = RetryPolicy(attempts=3, initial_s=1.0, cap_s=2.0)
 #: Response header of `GET /command/{id}/logs`: the next read position. A byte offset in this
 #: deployment; the upstream spec writes a line number, so a different backend converts here.
 LOGS_CURSOR_HEADER = "EXECD-COMMANDS-TAIL-CURSOR"
@@ -391,11 +386,6 @@ class Execd:
         waits behind this query. It is not part of the `Platform` contract.
         """
         await self._http.request("GET", "/ready", idempotent=True)
-
-    async def ping(self) -> None:
-        """`GET /ping`; liveness. Each attempt gives up after `PING_TIMEOUT_S`; raises `FlotillaError` when all
-        `PING_RETRY.attempts` have failed."""
-        await self._http.request("GET", "/ping", idempotent=True, timeout=PING_TIMEOUT_S, retry=PING_RETRY)
 
     async def interrupt(self, pid: str) -> None:
         await self._http.request("DELETE", "/command", params={"id": pid}, idempotent=False)

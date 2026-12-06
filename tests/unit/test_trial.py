@@ -954,7 +954,7 @@ async def test_link_rejection_is_wire_invalid(
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     assert (exc.value.stage, exc.value.category) == ("wire", ErrorCategory.INVALID)
-    assert platform.calls["start_process"] == 0
+    assert platform.calls["spawn"] == 0
 
 
 @pytest.mark.asyncio
@@ -970,7 +970,7 @@ async def test_link_outcome_unknown_is_wire_and_keeps_its_class(
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     assert exc.value is lost
     assert (lost.stage, lost.stdout, lost.command_id) == ("wire", b"partial", "c-9")
-    assert platform.calls["start_process"] == 0
+    assert platform.calls["spawn"] == 0
 
 
 @pytest.mark.asyncio
@@ -1002,7 +1002,7 @@ async def test_hosts_readback_mismatch_fails(
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     assert exc.value.stage == "hosts"
-    assert platform.calls["start_process"] == 0
+    assert platform.calls["spawn"] == 0
 
 
 @pytest.mark.asyncio

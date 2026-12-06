@@ -186,7 +186,7 @@ async def test_cancelled_scripted_harness_stops_its_process(tmp_path: Path, depl
         service = handle.service("main")
         iid = (await handle.info()).services[0].instance_id
         running = asyncio.create_task(harness.run(actor, service, tmp_path / "actor"))
-        while ("start_process", iid) not in platform.log:
+        while ("spawn", iid) not in platform.log:
             await asyncio.sleep(0.001)
         await clock.advance(3)
         running.cancel()
@@ -196,7 +196,7 @@ async def test_cancelled_scripted_harness_stops_its_process(tmp_path: Path, depl
         assert platform.file(iid, "/late") is None
         await handle.release()
         assert (
-            platform.log.index(("start_process", iid))
-            < platform.log.index(("process_status", iid))
+            platform.log.index(("spawn", iid))
+            < platform.log.index(("status", iid))
             < platform.log.index(("delete", iid))
         )

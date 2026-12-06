@@ -23,7 +23,6 @@ from flotilla.platform.base import (
 log = logging.getLogger(__name__)
 
 TAIL_BYTES = 4096
-_OWN_TIMEOUT_S = 30.0  # the orchestration core's own execs (no-op liveness probes in core/runtime.py)
 
 
 def service_spec(unit: Unit, argv: tuple[str, ...], *, timeout_s: float | None) -> ProcessSpec:
@@ -40,11 +39,6 @@ def main_process(unit: Unit) -> MainProcess | None:
     return MainProcess(
         unit.command, ctx.uid, ctx.gid, ctx.cwd, ctx.env, stop_signal=unit.stop_signal, stop_grace_s=unit.stop_grace_s
     )
-
-
-def own_spec(argv: tuple[str, ...], *, timeout_s: float = _OWN_TIMEOUT_S) -> ProcessSpec:
-    """The orchestration core's own operations: empty env, root, `/`."""
-    return ProcessSpec(argv=argv, uid=0, gid=0, cwd="/", env={}, timeout_s=timeout_s)
 
 
 async def launch(platform: Platform, handle: InstanceHandle, service: str) -> None:
