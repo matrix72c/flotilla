@@ -75,7 +75,7 @@ Platform properties a request cannot discover. Everything else a platform either
 | Key | Default | Meaning |
 |---|---|---|
 | `list_visibility_s` | `30` | Worst-case delay before a created instance appears in listings. GC waits this out, so a value below the truth can collect a live launch. Subject to `list_visibility_s < reaper.gc_window` |
-| `max_ttl_s` | unset | Largest TTL the platform grants an instance, if it caps them. A trial's TTL is clamped to it; a value above the truth lets a sandbox expire mid-trial. `storage_sandbox.ttl_s` must not exceed it |
+| `max_ttl_s` | unset | Largest TTL the platform grants an instance, if it caps them. A trial's TTL is clamped to it; a value above the truth lets a sandbox expire mid-trial. `storage.sandbox.ttl_s` must not exceed it |
 | `max_label_value_len` | `63` | Longest label value the platform stores; longer values are truncated to fit |
 | `link_max_members` | `9` | Largest group the platform links; a task with more services is rejected before any create |
 
@@ -121,7 +121,7 @@ Per-stage startup deadlines. The whole startup, from admission to ready, is also
 
 | Key | Default | Stage |
 |---|---|---|
-| `prepare` | `600` | Giving each trial volume its owner and its content, through a unit's own root or a temporary storage sandbox |
+| `prepare` | `600` | Writing the content of the trial volumes that start with some, before the trial's instances are created |
 | `create` | `600` | Creating all sandboxes |
 | `create_request` | `60` | One create request. When no response arrives in time (for example, the gateway drops it under load), the sandbox is looked up by its labels and adopted. Must be below `create` |
 | `pending` | `300` | One sandbox staying pending. It is deleted and created again once; if the replacement also stays pending, the open fails. An explicit numeric value must be below `create`; the default is off when `create` is not above it. Set to `None` to disable pending replacement |
@@ -158,13 +158,13 @@ The CPU and memory settings above do not replace the task's `storage_mb`, `gpus`
 or `os`. OpenSandbox sends only CPU and memory in its per-instance resource request and runs Linux;
 it does not accept task-specific disk limits, accelerator requests or a non-Linux OS.
 
-### `[storage_sandbox]`
+### `[storage.sandbox]`
 
-The image and TTL of the temporary storage sandboxes: ordinary instances, `0.5` CPU and `6Gi` each, that mount a directory of shared storage for the moments a process has to act on it directly. A trial creates one to arrange a volume no unit's root can; `flotilla gc` takes one whenever it reads or changes the work root. Each is deleted as soon as its caller is done with it.
+How the work storage is reached for file operations: each one (seeding a trial volume with content, a `flotilla gc` listing or removal) runs in a storage sandbox, an ordinary instance, `0.5` CPU and `6Gi`, that mounts the work root and is deleted as soon as the operation ends. Only `[storage]` has one; an input root is mounted, never written.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `image` | required | Storage image by remote digest (`repo@sha256:...`), built with `flotilla.storage_build.build_storage_image`. Required by every command that reaches the platform: opening environments and `flotilla gc` |
+| `image` | required for file operations | Storage image by remote digest (`repo@sha256:...`), built with `flotilla.storage_build.build_storage_image`. Without it the work storage still mounts; seeding a volume fails, and `flotilla gc` collects sandboxes only |
 | `ttl_s` | `600` | TTL requested for each storage sandbox: the bound on one whose deletion fails, since it is deleted when its caller is done. Must not exceed `platform.max_ttl_s` when that is declared |
 
 ### `runtime_params` and `[agent_overlay]`

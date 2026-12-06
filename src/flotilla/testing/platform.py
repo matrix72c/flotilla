@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
+from flotilla import _io
 from flotilla.platform.base import (
     WORK_ROOT,
     Capabilities,
@@ -184,6 +185,10 @@ class ManualClock:
                 if deadline is None:
                     raise RuntimeError("task is waiting on something other than virtual time, and no sleep can wake it")
                 raise TimeoutError(f"task still unfinished after advancing virtual time by {limit}s")
+            # A worker thread's completion is due long before any virtual deadline: let file work posted through
+            # `owned_io` finish before the jump.
+            if await self._drain_io(task):
+                continue
             await self.advance(deadline - self._elapsed)
             if not task.done():
                 # Advancing virtual time pumps only zero-delay callbacks; a worker thread
@@ -191,6 +196,18 @@ class ManualClock:
                 # completion, which the pure virtual clock would otherwise spin straight past.
                 await self._settle(task)
         return task.result()
+
+    async def _drain_io[T](self, task: asyncio.Future[T]) -> bool:
+        """Wait (real time, at most 10 s) while `owned_io` work is in flight, then pump. True when the work finished
+        (something may now be ready before the next deadline) or `task` did."""
+        if not _io.in_flight:
+            return False
+        for _ in range(10_000):
+            if not _io.in_flight or task.done():
+                break
+            await asyncio.sleep(0.001)
+        await self._pump()
+        return task.done() or not _io.in_flight
 
     async def _settle[T](self, task: asyncio.Future[T], *, rounds: int = 5) -> bool:
         """Give real wall time for a pending worker-thread completion, then pump. True when `task` finished."""
@@ -490,7 +507,7 @@ class FakePlatform:
             self.shared_tree.mount_dirs(spec.mounts, declared)
         if self.on_create is not None:
             self.on_create(iid, spec)
-        return InstanceHandle(iid=iid, mount_ownership_declared=declared)
+        return InstanceHandle(iid=iid)
 
     # ───────────────────────────── Platform ─────────────────────────────
 
@@ -935,10 +952,10 @@ class SharedTree:
 
     def mount_dirs(self, volumes: tuple[SharedVolume, ...], declared: bool) -> None:
         """Create the directory each work-root volume mounts, root:root 0755 or, when the create declared
-        ownership, owned by the volume's owner. What exists is left alone."""
+        ownership, owned by the volume's one writer. What exists is left alone."""
         for volume in volumes:
             if volume.root == WORK_ROOT:
-                uid, gid = volume.owner if declared and volume.owner is not None else (0, 0)
+                uid, gid = next(iter(volume.writers)) if declared and len(volume.writers) == 1 else (0, 0)
                 self.make_dir(volume.key, 0o755, uid, gid)
 
     def make_dir(self, key: str, mode: int, uid: int, gid: int) -> None:

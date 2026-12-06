@@ -3,7 +3,6 @@ attribution."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,9 +11,8 @@ import pytest
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper, ReaperSettings
-from flotilla.core.storage_sandbox import StorageSandboxSettings
 from flotilla.core.trial import RECREATE_DELAYS_S, Trial, TrialSettings
-from flotilla.core.volumes import FRAMEWORK_TMPFS
+from flotilla.core.volumes import FRAMEWORK_DIR
 from flotilla.models.plan import (
     Dependency,
     ExecContext,
@@ -27,7 +25,6 @@ from flotilla.models.plan import (
 )
 from flotilla.platform.base import (
     ErrorCategory,
-    ExecAttempt,
     ExecOutcomeUnknown,
     ExecResult,
     ExternalPolicy,
@@ -42,12 +39,12 @@ from flotilla.platform.base import (
     TmpfsMount,
 )
 from flotilla.platform.toolkit import BUSYBOX
+from flotilla.storage.sandbox import SandboxSettings, SandboxStorage
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 CTX = ExecContext(env={"PATH": "/usr/bin:/bin"}, uid=0, gid=0, cwd="/")
-SETTINGS = TrialSettings(
-    external=ExternalPolicy(mode="any"), storage=StorageSandboxSettings(image="storage@sha256:abc")
-)
+SETTINGS = TrialSettings(external=ExternalPolicy(mode="any"))
+STORAGE = SandboxSettings(image="storage@sha256:abc")
 
 
 def _unit(**kw: object) -> Unit:
@@ -106,7 +103,13 @@ def _new_trial(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, plan: TrialPlan, settings: TrialSettings = SETTINGS
 ) -> Trial:
     reaper.track("t1")
-    return Trial(platform, clock, LAUNCH, reaper, plan, "t1", settings)
+    return Trial(platform, clock, LAUNCH, reaper, plan, "t1", settings, storage=_storage(platform, clock))
+
+
+def _storage(platform: FakePlatform, clock: ManualClock) -> SandboxStorage:
+    return SandboxStorage(
+        "work", platform, clock, STORAGE, labels={labels.LAUNCH: LAUNCH, labels.ROLE: labels.ROLE_STORAGE}
+    )
 
 
 # ───────────────────────────── Happy path ─────────────────────────────
@@ -156,8 +159,11 @@ async def test_readonly_root_gets_the_framework_tmpfs_on_every_attempt(
     ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
     assert ready.recreated == {"main"} and len(attempts) == 2
     assert all(spec.readonly_rootfs and not spec.mounts for spec in attempts)
-    assert all(spec.tmpfs_mounts == (*main.tmpfs_mounts, FRAMEWORK_TMPFS) for spec in attempts)
-    assert FRAMEWORK_TMPFS.mount_path == "/.flotilla" and FRAMEWORK_TMPFS.mode == 0o1777
+    framework = attempts[0].tmpfs_mounts[-1]
+    assert all(spec.tmpfs_mounts == (*main.tmpfs_mounts, framework) for spec in attempts)
+    assert framework.mount_path == FRAMEWORK_DIR and framework.mode == 0o1777
+    # Room for the largest transfer the deployment states, plus headroom.
+    assert framework.size_bytes == (platform.caps.max_transfer_bytes or 512 * 1024 * 1024) + 32 * 1024 * 1024
     handle = ready.handles["main"]
     with pytest.raises(FlotillaError, match="read-only"):
         await platform.write_file(handle, "/root-write", b"no", mode=0o600, uid=0, gid=0)
@@ -270,7 +276,9 @@ async def test_linked_units_share_one_group_per_trial(
     groups = {platform.spec_of(h.iid).group for h in ready.handles.values()}
     assert len(groups) == 1 and None not in groups
     reaper.track("t2")
-    other = await clock.run(Trial(platform, clock, LAUNCH, reaper, _three(), "t2", SETTINGS).start())
+    other = await clock.run(
+        Trial(platform, clock, LAUNCH, reaper, _three(), "t2", SETTINGS, storage=_storage(platform, clock)).start()
+    )
     assert platform.spec_of(other.handles["main"].iid).group not in groups  # one group per trial
 
 
@@ -288,44 +296,37 @@ def _with_shared_volume(**units: Unit) -> TrialPlan:
     return replace(_three(), volumes=(TrialVolume("shared"),), units={**_three().units, **units})
 
 
-def _refusing_root(platform: FakePlatform, tree: SharedTree, match: Callable[[InstanceSpec], bool]) -> None:
-    """Every instance `match` accepts gets a root that cannot change ownership on storage, as a privileged
-    runtime unit's cannot."""
+def _storage_specs(platform: FakePlatform, monkeypatch: pytest.MonkeyPatch) -> list[InstanceSpec]:
+    """Every storage sandbox created from here on, by its spec."""
+    created: list[InstanceSpec] = []
+    original = platform.create
 
-    def on_create(iid: str, spec: InstanceSpec) -> None:
-        if match(spec):
-            tree.refuse_ownership.add(iid)
+    async def create(spec: InstanceSpec) -> InstanceHandle:
+        if spec.labels.get(labels.ROLE) == labels.ROLE_STORAGE:
+            created.append(spec)
+        return await original(spec)
 
-    platform.on_create = on_create
-
-
-def _ownership_changes(shell: Shell) -> list[tuple[str, ProcessSpec]]:
-    """The ownership changes units and storage sandboxes were asked for, in issue order."""
-    return [(iid, proc) for iid, proc in shell.unit_calls if "chown" in proc.argv]
-
-
-def _opened(tree: SharedTree) -> list[str]:
-    return [e[len("open ") :] for e in tree.events if e.startswith("open ")]
+    monkeypatch.setattr(platform, "create", create)
+    return created
 
 
 @pytest.mark.asyncio
-async def test_prepare_gives_undeclared_volumes_their_first_writer_as_owner(
+async def test_seeding_writes_content_before_any_unit_exists_as_its_one_writer(
     platform: FakePlatform,
     clock: ManualClock,
     reaper: Reaper,
     tree: SharedTree,
     shell: Shell,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The platform made the directories root's: the first writer's root changes that, through its BusyBox, and
-    the content is then written file by file as that writer. No instance besides the units is involved."""
+    """A volume with content is written into the work storage by a storage sandbox before the units are created,
+    owned by the volume's one writer and with the source's permission bits; the sandbox goes once it is done."""
     conf = tmp_path / "binds" / "0" / "conf.d"
     conf.mkdir(parents=True)
     conf.chmod(0o750)
     (conf / "app.conf").write_text("listen 80\n")
     (conf / "app.conf").chmod(0o640)
-    (tmp_path / "binds" / "0" / "run.sh").write_text("#!/bin/sh\n")
-    (tmp_path / "binds" / "0" / "run.sh").chmod(0o755)
     app = _unit(
         context=_as(1234, 2345),
         mounts=(SharedVolume("static", "/srv", False), SharedVolume("binds/0", "/etc/x", False)),
@@ -336,220 +337,63 @@ async def test_prepare_gives_undeclared_volumes_their_first_writer_as_owner(
         volumes=(TrialVolume("static"), TrialVolume("binds/0", copy_from="binds/0"), TrialVolume("unused")),
         units={**_three().units, "app": app},
     )
-    creates = platform.calls["create"]
+    created = _storage_specs(platform, monkeypatch)
+    units_at_seeding: list[int] = []
+    put = tree.make_dir
+
+    def make_dir(key: str, mode: int, uid: int, gid: int) -> None:
+        units_at_seeding.append(sum(1 for i in platform.instances() if i.labels.get(labels.ROLE) == labels.ROLE_UNIT))
+        put(key, mode, uid, gid)
+
+    monkeypatch.setattr(tree, "make_dir", make_dir)
     ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    assert platform.calls["create"] - creates == 3
-    assert tree.owners[f"{BASE}/static"] == "1234:2345"
-    assert tree.owners[f"{BASE}/binds/0"] == "1234:2345"
-    assert tree.content(f"{BASE}/binds/0/conf.d/app.conf") == b"listen 80\n"
-    assert (tree.owners[f"{BASE}/binds/0/conf.d/app.conf"], tree.modes[f"{BASE}/binds/0/conf.d/app.conf"]) == (
-        "1234:2345",
-        "0640",
-    )
-    assert (tree.modes[f"{BASE}/binds/0/conf.d"], tree.modes[f"{BASE}/binds/0/run.sh"]) == ("0750", "0755")
-    assert f"{BASE}/unused" not in tree.dirs  # nothing mounts it: the platform never created it
+    assert list(ready.timings)[:2] == ["prepare", "create"]
+    [spec] = created
+    assert (spec.image, spec.entrypoint, spec.privileged) == ("storage@sha256:abc", ("/bin/sleep", "2147483647"), False)
+    assert spec.labels == {labels.LAUNCH: LAUNCH, labels.ROLE: labels.ROLE_STORAGE}
+    assert spec.mounts == (SharedVolume(key="", mount_path="/flotilla-root", read_only=False),)
+    assert spec.external.mode == "none" and spec.timeout_seconds == 600
+    assert units_at_seeding[0] == 0
+    key = f"{BASE}/binds/0/conf.d/app.conf"
+    assert (tree.content(key), tree.owners[key], tree.modes[key]) == (b"listen 80\n", "1234:2345", "0640")
+    assert tree.modes[f"{BASE}/binds/0/conf.d"] == "0750"
+    assert f"{BASE}/unused" not in tree.dirs  # nothing mounts or seeds it
     assert platform.file(ready.handles["app"].iid, "/etc/x/conf.d/app.conf") == b"listen 80\n"  # via its mount
-    assert not any(f.endswith(".tar") for f in tree.files)
-    changes = _ownership_changes(shell)
-    assert [proc.argv for _, proc in changes] == [
-        (BUSYBOX, "chown", "1234:2345", "--", "/srv"),
-        (BUSYBOX, "chown", "1234:2345", "--", "/etc/x"),
-    ]
-    assert {iid for iid, _ in changes} == {ready.handles["app"].iid}
-    assert not _opened(tree)  # one writer: nobody else has to write it
-    reaper.release("t1")
-    await clock.run(reaper.close())
-    assert {"launches", f"launches/{LAUNCH}", BASE, f"{BASE}/static", f"{BASE}/binds/0"} <= tree.dirs  # for gc
-
-
-@pytest.mark.asyncio
-async def test_prepare_runs_no_command_when_the_platform_declared_every_mount(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, tree: SharedTree, shell: Shell
-) -> None:
-    """The deployment says ordinary units get their mounts declared: both writers were created with the mount
-    point owned by the one identity they share, so prepare has nothing to do."""
-    platform.declared_ownership = ("ordinary",)
-    plan = _with_shared_volume(
-        main=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
-        app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
-    )
-    ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    assert "prepare" not in ready.timings
-    assert (tree.owners[f"{BASE}/shared"], tree.modes[f"{BASE}/shared"]) == ("1000:1000", "0755")
-    assert not _ownership_changes(shell) and not _opened(tree)
+    assert not any(i.labels.get(labels.ROLE) == labels.ROLE_STORAGE for i in platform.instances())
     reaper.release("t1")
     await clock.run(reaper.close())
 
 
 @pytest.mark.asyncio
-async def test_prepare_opens_a_volume_to_every_identity_when_its_writers_differ(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, tree: SharedTree, shell: Shell
+async def test_mounts_carry_every_identity_that_writes_the_volume(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Making a volume writable is the backend's: the core states who writes it, and seeds nothing that is empty."""
     plan = _with_shared_volume(
         main=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
         app=_unit(context=_as(2000, 2000), mounts=(SharedVolume("shared", "/shared", False),)),
-    )
-    await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    assert tree.owners[f"{BASE}/shared"] == "1000:1000"  # the first writer in plan order owns it
-    assert tree.modes[f"{BASE}/shared"] == "0777"
-    assert _opened(tree) == [f"{BASE}/shared"]
-    assert [proc.argv for _, proc in shell.unit_calls if "chmod" in proc.argv] == [
-        (BUSYBOX, "chmod", "a+rwX", "--", "/shared")  # nothing below the top level: nothing more to open
-    ]
-    reaper.release("t1")
-    await clock.run(reaper.close())
-
-
-@pytest.mark.asyncio
-async def test_prepare_leaves_execd_output_directory_alone_when_opening_a_volume(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, tree: SharedTree, shell: Shell
-) -> None:
-    """A unit that mounts the volume at /tmp has execd's command-output directory at its top level: opened to
-    every identity, it makes execd refuse every command in that unit."""
-    tree.make_dir(f"{BASE}/shared/opensandbox-execd", 0o700, 0, 0)
-    tree.make_dir(f"{BASE}/shared/data", 0o755, 0, 0)
-    for key, mode in ((f"{BASE}/shared/data/note", "0600"), (f"{BASE}/shared/config.txt", "0644")):
-        tree.files.add(key)
-        tree.owners[key], tree.modes[key] = "0:0", mode
-    plan = _with_shared_volume(
-        main=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
-        app=_unit(context=_as(2000, 2000), mounts=(SharedVolume("shared", "/shared", False),)),
-    )
-    await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    opened = [f"{BASE}/shared", f"{BASE}/shared/config.txt", f"{BASE}/shared/data", f"{BASE}/shared/data/note"]
-    assert [tree.modes[key] for key in opened] == ["0777", "0666", "0777", "0666"]
-    assert tree.modes[f"{BASE}/shared/opensandbox-execd"] == "0700"
-    assert [proc.argv for _, proc in shell.unit_calls if "chmod" in proc.argv] == [
-        (BUSYBOX, "chmod", "a+rwX", "--", "/shared"),
-        (BUSYBOX, "chmod", "-R", "a+rwX", "--", "/shared/config.txt"),
-        (BUSYBOX, "chmod", "-R", "a+rwX", "--", "/shared/data"),
-    ]
-    reaper.release("t1")
-    await clock.run(reaper.close())
-
-
-@pytest.mark.asyncio
-async def test_prepare_tries_ordinary_units_before_privileged_runtime_ones(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, tree: SharedTree, shell: Shell
-) -> None:
-    """What a privileged runtime unit's root is to storage is not assumed: the ordinary unit is asked first, and
-    the volume is opened to every identity whether or not the writers share one."""
-    platform.caps = replace(platform.caps, privileged_runtime=True, devices=frozenset({"kvm"}))
-    plan = replace(
-        _with_shared_volume(
-            app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
-            main=_unit(
-                privileged=True,
-                devices=frozenset({"kvm"}),
-                context=_as(1000, 1000),
-                mounts=(SharedVolume("shared", "/shared", False), SharedVolume("ro", "/ro", True)),
-            ),
-        ),
-        volumes=(TrialVolume("shared"), TrialVolume("ro")),
-    )
-    _refusing_root(platform, tree, lambda spec: spec.privileged)
-    ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    assert [iid for iid, _ in _ownership_changes(shell)] == [ready.handles["app"].iid]
-    assert (tree.owners[f"{BASE}/shared"], tree.modes[f"{BASE}/shared"]) == ("1000:1000", "0777")
-    assert _opened(tree) == [f"{BASE}/shared"]  # the read-only mount is nobody's to write
-    spec = platform.spec_of(ready.handles["main"].iid)
-    assert spec.privileged and spec.devices == {"kvm"}
-    reaper.release("t1")
-    await clock.run(reaper.close())
-
-
-@pytest.mark.asyncio
-async def test_prepare_passes_over_a_unit_whose_root_cannot_change_ownership(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, tree: SharedTree, shell: Shell
-) -> None:
-    plan = _with_shared_volume(
-        app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("shared", "/shared", False),)),
         db=_unit(
             healthcheck=Healthcheck(test=("check",), interval_s=2),
-            context=_as(2000, 2000),
-            mounts=(SharedVolume("shared", "/shared", False),),
+            context=_as(3000, 3000),
+            mounts=(SharedVolume("shared", "/shared", True),),
         ),
     )
-    _refusing_root(platform, tree, lambda spec: spec.labels.get(labels.UNIT) == "app")
+    created = _storage_specs(platform, monkeypatch)
     ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    assert [iid for iid, _ in _ownership_changes(shell)] == [ready.handles["app"].iid, ready.handles["db"].iid]
-    assert tree.owners[f"{BASE}/shared"] == "1000:1000"  # still the first writer's identity
-    assert tree.modes[f"{BASE}/shared"] == "0777"
+    mounts = {unit: platform.spec_of(handle.iid).mounts for unit, handle in ready.handles.items()}
+    assert {unit: [m.writers for m in ms] for unit, ms in mounts.items()} == {
+        "main": [frozenset({(1000, 1000), (2000, 2000)})],
+        "app": [frozenset({(1000, 1000), (2000, 2000)})],
+        "db": [frozenset()],  # read-only
+    }
+    assert "prepare" not in ready.timings and not created
     reaper.release("t1")
     await clock.run(reaper.close())
 
 
 @pytest.mark.asyncio
-async def test_prepare_falls_back_to_a_temporary_storage_sandbox(
-    platform: FakePlatform,
-    clock: ManualClock,
-    reaper: Reaper,
-    tree: SharedTree,
-    shell: Shell,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Only a privileged runtime unit writes the volume and its root cannot change ownership: an ordinary
-    storage sandbox is created for the work, mounts just the trial's directory, and
-    is deleted as soon as the work is done."""
-    platform.caps = replace(platform.caps, privileged_runtime=True, devices=frozenset({"kvm"}))
-    (tmp_path / "seed").mkdir()
-    (tmp_path / "seed" / "f").write_text("x")
-    plan = replace(
-        _with_shared_volume(
-            main=_unit(
-                privileged=True,
-                devices=frozenset({"kvm"}),
-                context=_as(1000, 1000),
-                mounts=(SharedVolume("seed", "/seed", False),),
-            )
-        ),
-        task_dir=tmp_path,
-        volumes=(TrialVolume("seed", copy_from="seed"),),
-    )
-    _refusing_root(platform, tree, lambda spec: spec.privileged)
-    created: list[InstanceSpec] = []
-    original = platform.create
-
-    async def create(spec: InstanceSpec) -> InstanceHandle:
-        handle = await original(spec)
-        if spec.labels.get(labels.ROLE) == labels.ROLE_STORAGE:
-            created.append(spec)
-        return handle
-
-    monkeypatch.setattr(platform, "create", create)
-    ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    [(unit, _), (sandbox, second)] = _ownership_changes(shell)
-    assert unit == ready.handles["main"].iid and sandbox not in {h.iid for h in ready.handles.values()}
-    assert second.argv == ("chown", "1000:1000", "--", "/flotilla-root/seed")  # the image's own chown
-    [spec] = created
-    assert (spec.image, spec.entrypoint, spec.privileged, spec.devices) == (
-        "storage@sha256:abc",
-        ("/bin/sleep", "2147483647"),
-        False,
-        frozenset(),
-    )
-    assert spec.labels == {labels.LAUNCH: "L1", labels.TRIAL: "t1", labels.ROLE: labels.ROLE_STORAGE}
-    assert spec.mounts == (SharedVolume(key=BASE, mount_path="/flotilla-root", read_only=False),)
-    assert spec.external.mode == "none" and spec.timeout_seconds == 600
-    assert (tree.owners[f"{BASE}/seed"], tree.modes[f"{BASE}/seed"]) == ("1000:1000", "0777")
-    assert (tree.content(f"{BASE}/seed/f"), tree.owners[f"{BASE}/seed/f"]) == (b"x", "1000:1000")
-    assert platform.file(ready.handles["main"].iid, "/seed/f") == b"x"
-    await clock.advance(1.0)
-    assert sandbox not in platform.iids()
-    reaper.release("t1")
-    await clock.run(reaper.close())
-    assert not platform.iids()
-
-
-@pytest.mark.asyncio
-async def test_prepare_copies_content_through_a_storage_sandbox_when_no_unit_writes_the_volume(
-    platform: FakePlatform,
-    clock: ManualClock,
-    reaper: Reaper,
-    tree: SharedTree,
-    shell: Shell,
-    tmp_path: Path,
+async def test_content_of_a_volume_with_several_writers_or_none_is_written_as_root(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper, tree: SharedTree, shell: Shell, tmp_path: Path
 ) -> None:
     (tmp_path / "seed").mkdir()
     (tmp_path / "seed" / "f").write_text("x")
@@ -558,18 +402,15 @@ async def test_prepare_copies_content_through_a_storage_sandbox_when_no_unit_wri
         task_dir=tmp_path,
         volumes=(TrialVolume("seed", copy_from="seed"),),
     )
-    creates = platform.calls["create"]
     ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    assert platform.calls["create"] - creates == 4
-    assert not _ownership_changes(shell)  # nobody writes it: there is no owner to arrange
-    assert (tree.content(f"{BASE}/seed/f"), tree.owners[f"{BASE}/seed/f"]) == (b"x", "0:0")  # as root
+    assert (tree.content(f"{BASE}/seed/f"), tree.owners[f"{BASE}/seed/f"]) == (b"x", "0:0")
     assert platform.file(ready.handles["app"].iid, "/seed/f") == b"x"
     reaper.release("t1")
     await clock.run(reaper.close())
 
 
 @pytest.mark.asyncio
-async def test_storage_sandbox_failure_is_a_prepare_infrastructure_error(
+async def test_storage_failure_is_a_prepare_infrastructure_error_before_any_unit(
     platform: FakePlatform,
     clock: ManualClock,
     reaper: Reaper,
@@ -577,15 +418,13 @@ async def test_storage_sandbox_failure_is_a_prepare_infrastructure_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The sandbox's own failure is neither the task's nor final: retryable, at prepare; the trial's instances
-    are reaped as after any failure."""
+    """The storage's own failure is neither the task's nor final: retryable, at prepare, and no unit was created."""
     (tmp_path / "seed").mkdir()
     plan = replace(
         _with_shared_volume(app=_unit(mounts=(SharedVolume("seed", "/seed", True),))),
         task_dir=tmp_path,
         volumes=(TrialVolume("seed", copy_from="seed"),),
     )
-    creates = platform.calls["create"]
     make_dir = platform.make_dir
 
     async def refusing_dir(handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
@@ -597,10 +436,9 @@ async def test_storage_sandbox_failure_is_a_prepare_infrastructure_error(
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, plan).start())
     assert (exc.value.stage, exc.value.category, exc.value.retryable) == ("prepare", ErrorCategory.TRANSIENT, True)
-    assert platform.calls["create"] - creates == 4  # the units first, then the sandbox
+    assert not platform.iids()  # the storage sandbox went with its operation; no unit was created
     reaper.release("t1")
     await clock.run(reaper.close())
-    assert not platform.iids()
 
 
 @pytest.mark.asyncio
@@ -629,15 +467,13 @@ async def test_content_the_client_cannot_copy_is_the_tasks_error(
 
 
 @pytest.mark.asyncio
-async def test_prepare_prepares_volumes_concurrently_and_owns_them_before_copying_into_them(
+async def test_volumes_are_seeded_concurrently(
     platform: FakePlatform,
     clock: ManualClock,
     reaper: Reaper,
     shell: Shell,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Volumes do not queue behind one another; within a volume the owner is set before content goes in."""
     for name in ("a", "b"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "f").write_text(name)
@@ -653,28 +489,9 @@ async def test_prepare_prepares_volumes_concurrently_and_owns_them_before_copyin
         task_dir=tmp_path,
         volumes=(TrialVolume("a", copy_from="a"), TrialVolume("b", copy_from="b")),
     )
-    platform.set_latency("exec", 5.0)
-    issued: list[tuple[float, str, str]] = []  # (time, operation, path) as the platform sees it
-    execute, write_file = platform.exec, platform.write_file
-
-    async def exec_(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
-        if proc.argv[-1] in ("/a", "/b"):
-            issued.append((clock.monotonic(), "chown", proc.argv[-1]))
-        return await execute(handle, proc, attempt=attempt)
-
-    async def write(handle: InstanceHandle, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
-        issued.append((clock.monotonic(), "write", path))
-        await write_file(handle, path, data, mode=mode, uid=uid, gid=gid)
-
-    monkeypatch.setattr(platform, "exec", exec_)
-    monkeypatch.setattr(platform, "write_file", write)
+    platform.set_latency("write_file", 5.0)
     ready = await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    assert ready.timings["prepare"] == pytest.approx(5.0)  # both ownership changes at once, then the writes
-    steps = [(at, op, path) for at, op, path in issued if path in ("/a", "/a/f", "/b", "/b/f")]
-    began = steps[0][0]
-    steps = [(at - began, op, path) for at, op, path in steps]
-    assert [step for step in steps if step[2] in ("/a", "/a/f")] == [(0.0, "chown", "/a"), (5.0, "write", "/a/f")]
-    assert [step for step in steps if step[2] in ("/b", "/b/f")] == [(0.0, "chown", "/b"), (5.0, "write", "/b/f")]
+    assert ready.timings["prepare"] == pytest.approx(5.0)  # one file each, at the same time
     reaper.release("t1")
     await clock.run(reaper.close())
 
@@ -943,7 +760,7 @@ async def test_bad_unit_label_rejected_before_any_create(
     reaper.track("t1")
     creates = platform.calls["create"]
     with pytest.raises(ValueError):
-        Trial(platform, clock, LAUNCH, reaper, plan, "t1", SETTINGS)
+        Trial(platform, clock, LAUNCH, reaper, plan, "t1", SETTINGS, storage=_storage(platform, clock))
     assert platform.calls["create"] == creates
 
 

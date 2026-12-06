@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +10,10 @@ import pytest
 from pydantic import ValidationError
 
 from flotilla.config import ConfigError, PlatformConfig
-from flotilla.core.storage_sandbox import StorageSandboxSettings
-from flotilla.platform.base import ExternalPolicy
+from flotilla.platform.base import ExternalPolicy, FlotillaError
+from flotilla.storage.sandbox import SandboxSettings
 from flotilla.testing.config import config, config_data
+from flotilla.testing.platform import FakePlatform, ManualClock
 
 # ───────────────────────────── Loading ─────────────────────────────
 
@@ -197,7 +199,7 @@ def test_gc_window_must_exceed_declared_visibility() -> None:
 
 def test_storage_sandbox_ttl_must_fit_a_declared_platform_cap() -> None:
     with pytest.raises(ValidationError, match="max_ttl_s"):
-        config(platform={"max_ttl_s": 300}, storage_sandbox={"ttl_s": 600})
+        config(platform={"max_ttl_s": 300}, storage={"host_path": "/mnt/shared", "sandbox": {"ttl_s": 600}})
     assert config(platform={"max_ttl_s": 7200}).platform_capabilities().max_ttl_seconds == 7200
     assert config().platform_capabilities().max_ttl_seconds is None  # uncapped unless declared
 
@@ -245,7 +247,6 @@ def test_translates_to_core_and_backend_settings() -> None:
     assert trial.external.mode == "allowlist"
     assert cfg.reaper_settings().close_timeout_s == 5
     assert cfg.monitor_settings().ttl_s == 7200
-    assert trial.storage.image.startswith("reg/flotilla@") and trial.storage.ttl_s == 600
     assert cfg.execd_settings().output_limit_bytes == cfg.runtime.exec_output_limit_bytes
     assert cfg.network_settings().sandbox_cidrs == ("10.0.0.0/16",)
     assert cfg.resources.effective("task", "main", {})["memory"] == "2Gi"
@@ -287,12 +288,19 @@ def test_pending_timeout_full_snapshot_roundtrip(timeouts: dict[str, float | Non
     assert restored.model_dump(mode="json") == snapshot
 
 
-def test_storage_sandbox_image_is_required_where_a_sandbox_is_created() -> None:
-    cfg = config(storage_sandbox={})  # a gc-only or inspect-only deployment file names no image
-    with pytest.raises(ConfigError, match=r"storage_sandbox\.image"):
-        cfg.storage_sandbox_settings()
-    with pytest.raises(ConfigError, match=r"storage_sandbox\.image"):
-        cfg.trial_settings()
+def test_storage_without_a_sandbox_mounts_but_cannot_run_file_operations() -> None:
+    cfg = config(storage={"host_path": "/mnt/shared"})  # a gc-only or inspect-only deployment file names no image
+    storage = cfg.work_storage(FakePlatform(cfg.platform_capabilities(), clock=ManualClock()), ManualClock(), labels={})
+    assert storage.mount("k", "/srv", read_only=False).root == "work"
+    with pytest.raises(FlotillaError, match=r"storage\.sandbox\.image"):
+        asyncio.run(storage.files.list(""))
+
+
+def test_storage_sandbox_moved_under_storage() -> None:
+    with pytest.raises(ValidationError, match=r"\[storage\.sandbox\]"):
+        config(storage_sandbox={"image": "reg/x"})
+    with pytest.raises(ValidationError, match="only mounted"):
+        config(inputs={"datasets": {"host_path": "/mnt/datasets", "sandbox": {"image": "reg/x"}}})
 
 
 @pytest.mark.parametrize("ttl", [1, 180, 1800, 21600])
@@ -377,16 +385,19 @@ def test_the_filesystem_protocol_decides_the_filesystem_capabilities() -> None:
 
 def test_storage_sandbox_settings_roundtrip() -> None:
     image = "reg/storage@sha256:" + "b" * 64
-    cfg = config(storage_sandbox={"image": image, "ttl_s": 900})
+    cfg = config(storage={"host_path": "/mnt/shared", "sandbox": {"image": image, "ttl_s": 900}})
     restored = PlatformConfig.from_mapping(cfg.model_dump(mode="json"))
-    assert restored.storage_sandbox == cfg.storage_sandbox
-    assert restored.storage_sandbox_settings() == StorageSandboxSettings(image=image, ttl_s=900)
+    assert restored.storage == cfg.storage
+    storage = restored.work_storage(
+        FakePlatform(cfg.platform_capabilities(), clock=ManualClock()), ManualClock(), labels={}
+    )
+    assert storage._settings == SandboxSettings(image=image, ttl_s=900)
 
 
-@pytest.mark.parametrize("storage_sandbox", [{"ttl_s": 0}, {"image": "reg/x", "extra": 1}])
-def test_invalid_storage_sandbox_configuration_is_rejected(storage_sandbox: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError, match="storage_sandbox"):
-        config(storage_sandbox=storage_sandbox)
+@pytest.mark.parametrize("sandbox", [{"ttl_s": 0}, {"image": "reg/x", "extra": 1}])
+def test_invalid_storage_sandbox_configuration_is_rejected(sandbox: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="sandbox"):
+        config(storage={"host_path": "/mnt/shared", "sandbox": sandbox})
 
 
 @pytest.mark.parametrize(

@@ -486,8 +486,8 @@ def test_unit_volumes_follow_mount_order() -> None:
         ("launches/L1/t1/static", "/srv/static", False),
         ("launches/L1/t1/binds/0", "/etc/app.conf", True),
     ]
-    # Writable mounts carry the service identity for platforms that declare volume ownership.
-    assert [v.owner for v in vols] == [(33, 33), None]
+    # Writable mounts carry every identity that writes them; read-only ones none.
+    assert [v.writers for v in vols] == [frozenset({(33, 33)}), frozenset()]
 
 
 def test_unit_volumes_reject_bad_key() -> None:

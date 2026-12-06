@@ -36,9 +36,9 @@ from flotilla.config.sections import (
     Transfer,
     _Model,
 )
+from flotilla.core.labels import ROLE, ROLE_STORAGE
 from flotilla.core.reaper import ReaperSettings
 from flotilla.core.runtime import MonitorSettings
-from flotilla.core.storage_sandbox import StorageSandboxSettings
 from flotilla.core.trial import TrialSettings
 from flotilla.platform.base import (
     DEVICES,
@@ -52,6 +52,7 @@ from flotilla.platform.opensandbox import ExecdSettings, NetworkSettings, Storag
 from flotilla.platform.opensandbox.backend import OpenSandboxBackend
 from flotilla.platform.opensandbox.filesystem import FilesystemSettings
 from flotilla.platform.opensandbox.settings import OpenSandbox, OpenSandboxNetwork
+from flotilla.storage.sandbox import SandboxSettings, SandboxStorage
 
 if TYPE_CHECKING:
     # Modules, not packages: importing this file must not pull the Compose parser in at runtime.
@@ -77,7 +78,6 @@ class PlatformConfig(_Model):
     # read-only with this deployment, or a consumer's runtime layers). Launch and trial state always
     # stay on `storage`.
     inputs: dict[str, Storage] = Field(default_factory=dict)
-    storage_sandbox: StorageSandbox = StorageSandbox()
     platform: PlatformFacts = PlatformFacts()
     registry: Registry = Registry()
     network: Network = Network()
@@ -101,8 +101,9 @@ class PlatformConfig(_Model):
                 f"requires platform.list_visibility_s < reaper.gc_window ({visibility} >= {self.reaper.gc_window})"
             )
         max_ttl = self.platform.max_ttl_s
-        if max_ttl is not None and self.storage_sandbox.ttl_s > max_ttl:
-            problems.append(f"storage_sandbox.ttl_s {self.storage_sandbox.ttl_s} exceeds platform.max_ttl_s {max_ttl}")
+        sandbox = self.storage.sandbox
+        if max_ttl is not None and sandbox is not None and sandbox.ttl_s > max_ttl:
+            problems.append(f"storage.sandbox.ttl_s {sandbox.ttl_s} exceeds platform.max_ttl_s {max_ttl}")
         if problems:
             raise ValueError("; ".join(problems))
         return self
@@ -114,6 +115,8 @@ class PlatformConfig(_Model):
             raise ValueError(
                 "[preparation] was removed: open no longer builds images. Move timeout_s to runtime.startup_timeout_s"
             )
+        if isinstance(data, Mapping) and "storage_sandbox" in data:
+            raise ValueError("[storage_sandbox] moved to [storage.sandbox]: it is the work storage's driver config")
         if isinstance(data, Mapping) and "datasets" in data:
             raise ValueError(
                 "[datasets] was removed: task files are read from the task directory the run names and "
@@ -128,6 +131,8 @@ class PlatformConfig(_Model):
             check_root_name(name)
             if name == WORK_ROOT:
                 raise ValueError(f"[inputs.{WORK_ROOT}] is reserved for [storage]")
+            if self.inputs[name].sandbox is not None:
+                raise ValueError(f"[inputs.{name}.sandbox]: an input is only mounted, so it has no storage sandbox")
         backend = backend_of(self.backend)
         if self.backend == BUILTIN:
             if self.backends:
@@ -277,11 +282,12 @@ class PlatformConfig(_Model):
             self.backend_settings, self, clock=clock, credential=self.credential(), caps=caps, command_gate=command_gate
         )
 
-    def storage_sandbox_settings(self) -> StorageSandboxSettings:
-        """The temporary storage sandboxes: a trial's, and the ones `flotilla gc` starts."""
-        if not self.storage_sandbox.image:
-            raise ConfigError(["storage_sandbox.image is not set"])
-        return StorageSandboxSettings(image=self.storage_sandbox.image, ttl_s=self.storage_sandbox.ttl_s)
+    def work_storage(self, platform: Platform, clock: Clock, *, labels: Mapping[str, str]) -> SandboxStorage:
+        """The work storage, its file operations run in storage sandboxes carrying `labels` (with the storage role).
+        Without `[storage.sandbox]` it still mounts; a file operation on it fails."""
+        sandbox = self.storage.sandbox
+        settings = None if sandbox is None else SandboxSettings(image=sandbox.image, ttl_s=sandbox.ttl_s)
+        return SandboxStorage(WORK_ROOT, platform, clock, settings, labels={**labels, ROLE: ROLE_STORAGE})
 
     def reaper_settings(self) -> ReaperSettings:
         return ReaperSettings(
@@ -295,7 +301,6 @@ class PlatformConfig(_Model):
         t = self.timeouts
         return TrialSettings(
             external=self.network.policy(),
-            storage=self.storage_sandbox_settings(),
             ttl_s=self.reaper.trial_ttl,
             create_timeout_s=t.create,
             pending_timeout_s=t.pending,

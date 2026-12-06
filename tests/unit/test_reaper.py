@@ -394,42 +394,6 @@ async def test_delete_not_confirmed_while_still_visible(
 
 
 @pytest.mark.asyncio
-async def test_storage_sandbox_needs_its_own_labels_and_is_deleted_on_release(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper
-) -> None:
-    reaper.track("t1")
-    with pytest.raises(ValueError):
-        await clock.run(reaper.create_storage("t1", _spec("t1", "web")))  # a unit's labels, not a storage sandbox's
-    assert not _units(platform) and not _storage(platform)
-    handle = await clock.run(reaper.create_storage("t1", _storage_spec("t1")))
-    assert _storage(platform) == [handle.iid] and not _units(platform)
-    reaper.release("t1")
-    await _drain(clock, reaper, "t1")
-    assert not _storage(platform)
-    assert reaper.completed["t1"].clean
-
-
-@pytest.mark.asyncio
-async def test_storage_sandbox_of_unknown_create_outcome_is_not_reconciled_but_swept(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper
-) -> None:
-    """Nothing waits for a lost response to a create that only a moment's work needs; the sweep on release
-    still removes what the platform may have made."""
-    reaper.track("t1")
-    lists = platform.calls["list"]
-    platform.inject_create_then_fail(_err(ErrorCategory.TRANSIENT))
-    with pytest.raises(FlotillaError) as exc:
-        await clock.run(reaper.create_storage("t1", _storage_spec("t1")))
-    assert exc.value.stage == "create" and exc.value.retryable
-    assert platform.calls["list"] == lists
-    [orphan] = _storage(platform)
-    reaper.release("t1")
-    await _drain(clock, reaper, "t1")
-    assert orphan not in _storage(platform)
-    assert reaper.completed["t1"].clean
-
-
-@pytest.mark.asyncio
 async def test_clean_record_has_no_reason(platform: FakePlatform, clock: ManualClock, reaper: Reaper) -> None:
     reaper.track("t1")
     await clock.run(reaper.create("t1", "web", _spec("t1", "web")))

@@ -197,14 +197,17 @@ class SharedVolume:
     mount_path: str
     read_only: bool
     root: StorageRoot = WORK_ROOT
-    #: uid/gid the mount point is owned by when the platform declares volume ownership (backend setting);
-    #: None keeps the platform default. Read-only mounts never set it.
-    owner: tuple[int, int] | None = None
+    #: Every identity (`uid`, `gid`) that writes this volume, across all the instances mounting it. When the
+    #: main process starts, each of them can read and write what the volume holds and create entries in it;
+    #: how (mount point owner, permissions) is the backend's. Read-only mounts have none.
+    writers: frozenset[tuple[int, int]] = frozenset()
 
     def __post_init__(self) -> None:
         check_root_name(self.root)
         if self.root != WORK_ROOT and not self.read_only:
             raise ValueError("input storage volumes must be read-only")
+        if self.read_only and self.writers:
+            raise ValueError("a read-only mount has no writers")
 
 
 @dataclass(frozen=True)
@@ -461,15 +464,10 @@ class InstanceHandle:
     `iid`. On the create reconciliation path the core may only get `iid` from `list(labels)` (response lost,
     instance created), and must then build a handle from `iid` for `connect` / `exec`. Backends
     needing details such as the execd address keep an internal `iid -> details` map (OpenSandbox resolves the
-    execd address via iid anyway) rather than stuffing them into the handle. The one exception is
-    `mount_ownership_declared`, a fact of the create request: a handle rebuilt from `iid` alone takes its
-    default, and the core then arranges mount point ownership itself.
+    execd address via iid anyway) rather than stuffing them into the handle.
     """
 
     iid: str
-    #: Whether create declared the owner of this instance's writable mount points (the owner the platform
-    #: gives the directories it creates for them). `False` says nothing about who owns them.
-    mount_ownership_declared: bool = False
 
 
 @dataclass(frozen=True)

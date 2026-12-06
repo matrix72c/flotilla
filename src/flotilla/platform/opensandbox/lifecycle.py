@@ -222,6 +222,9 @@ class Lifecycle(_State):
             security=replace(spec.security, group_add=tuple(sorted(spec.security.group_add))),
             main=spec.main,
             tools=not spec.entrypoint,
+            mounts=spec.mounts,
+            privileged=spec.privileged,
+            declared=self._declares_ownership(spec),
         )
         body = self._create_body(spec, unit.token)
         body["metadata"] = {**spec.labels, "flotilla/create-id": secrets.token_hex(8)}
@@ -234,7 +237,7 @@ class Lifecycle(_State):
                 self._pending.pop(key, None)  # platform explicitly rejected: no instance, nothing to reconcile
             raise
         self._units[iid] = self._pending.pop(key, unit)
-        return InstanceHandle(iid=iid, mount_ownership_declared=self._declares_ownership(spec))
+        return InstanceHandle(iid=iid)
 
     def _declares_ownership(self, spec: InstanceSpec) -> bool:
         """Whether create declares mount point ownership for this instance: by instance class."""
@@ -300,6 +303,8 @@ class Lifecycle(_State):
             self._units.clear()
             self._addresses.clear()
             self._peers.clear()
+            self._granted.clear()
+            self._grant_locks.clear()
             self._ready.clear()
 
     def _create_body(self, spec: InstanceSpec, token: str) -> dict[str, Any]:

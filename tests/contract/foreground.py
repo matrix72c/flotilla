@@ -18,13 +18,12 @@ from typing import Any
 from flotilla import Flotilla
 from flotilla.config import Network, PlatformConfig
 from flotilla.core import labels
-from flotilla.core.storage_sandbox import work_root
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.models.plan import Network as PlanNetwork
 from flotilla.platform.base import ErrorCategory, FlotillaError, Resources
 from flotilla.platform.clock import SystemClock
+from flotilla.platform.fileroot import FileRoot
 from flotilla.platform.opensandbox import build
-from flotilla.platform.toolkit import SandboxRoot
 from flotilla.testing.environments import FixtureRequest as RunRequest
 from flotilla.testing.environments import open_fixture
 
@@ -243,13 +242,12 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
             # The launch directory stays on shared storage for `flotilla gc`: collect it here, as gc would.
             directory = f"launches/{cleanup.launch_id}"
 
-            async def collect(root: SandboxRoot) -> None:
+            async def collect(root: FileRoot) -> None:
                 if await root.stat(directory) is not None:
                     await root.remove(directory)
                 result["independent_directory_absent"] = await root.stat(directory) is None
 
-            async with work_root(observer, SystemClock(), cfg.storage_sandbox_settings()) as root:
-                await collect(root)
+            await collect(cfg.work_storage(observer, SystemClock(), labels={}).files)
             if not (result["independent_directory_absent"] and not remaining):
                 result["clean"] = False
         except Exception as error:

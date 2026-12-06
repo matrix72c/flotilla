@@ -13,14 +13,12 @@ import asyncio
 import json
 import sys
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
 from flotilla.config import ConfigError, PlatformConfig
 from flotilla.core.deletion import Deleter
 from flotilla.core.gc import Gc, GcReport
-from flotilla.core.storage_sandbox import work_root
 from flotilla.core.volumes import LAUNCHES
 from flotilla.platform.base import FlotillaError
 from flotilla.platform.clock import SystemClock
@@ -94,43 +92,42 @@ def _inspect(args: argparse.Namespace) -> int:
 async def _gc(args: argparse.Namespace) -> int:
     """Clean up leftover launches.
 
-    A one-shot process keeps no storage sandbox: each observation starts a temporary one for the directory
-    listing and removal, and falls back to deleting sandboxes by label when none can start. The temporary sandbox
-    carries no launch label, so gc never takes it for a launch's unit. `--launch` skips the two-observation wait
+    A one-shot process keeps no storage sandbox: each directory listing and removal starts a temporary one, and
+    gc falls back to deleting sandboxes by label when none can start. `--launch` skips the two-observation wait
     (the operator confirms the launch has exited); `Gc.collect` refuses while a unit of the launch is still listed.
     """
     cfg = PlatformConfig.from_toml(args.config)
     clock = SystemClock()
     platform = cfg.build_platform(clock=clock, caps=cfg.platform_capabilities())
-    storage = cfg.storage_sandbox_settings()
+    # gc's storage sandboxes carry no launch label, so gc never takes one for a launch's unit.
+    storage = cfg.work_storage(platform, clock, labels={}) if cfg.storage.sandbox is not None else None
     gc = Gc(platform, clock, None, Deleter(platform, clock), window_s=cfg.reaper.gc_window)
     try:
 
-        async def through_storage[T](action: Callable[[Gc], Awaitable[T]], *, list_directories: bool) -> tuple[T, bool]:
-            """Run `action` while a storage sandbox of this process mounts the work root. Returns its result and
-            whether there was one; without one gc runs platform-only."""
-            async with AsyncExitStack() as stack:
-                root = None
+        async def through_storage[T](action: Callable[[Gc], Awaitable[T]]) -> tuple[T, bool]:
+            """Run `action` with the work storage's files, each operation in a storage sandbox of its own. Returns
+            its result and whether storage was reachable; without it gc runs platform-only."""
+            root = None if storage is None else storage.files
+            if root is not None:
                 try:
-                    root = await stack.enter_async_context(work_root(platform, clock, storage))
-                    if list_directories:
-                        # `Gc.run_once` first lists `launches/`; if it is missing, `ls` exits non-zero and the
-                        # round is abandoned.
-                        await root.mkdir(LAUNCHES)
+                    # Reaches the storage before anything is deleted, and `Gc.run_once` first lists `launches/`: if
+                    # it were missing, `ls` would exit non-zero and the round be abandoned.
+                    await root.mkdir(LAUNCHES)
                 except FlotillaError as exc:
-                    # Without a storage sandbox nothing on shared storage can be touched, but sandboxes can still
-                    # be deleted by label.
+                    # Without storage nothing on it can be touched, but sandboxes can still be deleted by label.
                     print(
                         f"storage sandbox unavailable, collecting sandboxes only (directories are left): {exc}",
                         file=sys.stderr,
                     )
                     root = None
-                gc.root = root
-                return await action(gc), root is not None
+            if storage is None:
+                print("no [storage.sandbox]: collecting sandboxes only (directories are left)", file=sys.stderr)
+            gc.root = root
+            return await action(gc), root is not None
 
         if args.launch:
             try:
-                done, with_storage = await through_storage(lambda g: g.collect(args.launch), list_directories=False)
+                done, with_storage = await through_storage(lambda g: g.collect(args.launch))
             except FlotillaError as exc:
                 print(f"refusing to collect {args.launch}: {exc}", file=sys.stderr)
                 return 1
@@ -142,11 +139,11 @@ async def _gc(args: argparse.Namespace) -> int:
             return 0 if done else 1
         window = cfg.reaper.gc_window
         print(f"first observation (candidates are removed only after a second observation {window:.0f}s later)")
-        first, _ = await through_storage(lambda g: g.run_once(), list_directories=True)
+        first, _ = await through_storage(lambda g: g.run_once())
         _print_gc(first)
         await clock.sleep(window)
         print("second observation")
-        second, with_storage = await through_storage(lambda g: g.run_once(), list_directories=True)
+        second, with_storage = await through_storage(lambda g: g.run_once())
         _print_gc(second)
         if not with_storage:
             return 1  # directories were not collected

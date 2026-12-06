@@ -71,14 +71,12 @@ bits it has in the task directory; links and special files are refused.
   several, it is trial-owned shared storage.
 
 Only the second and third shapes touch platform storage, under `launches/<launch>/<trial>/`. The
-platform creates such a directory with the first sandbox that mounts it. The trial then gives it an
-owner its writers can use — the first service that mounts it writable — and opens its contents to
-every identity when the writers' identities differ or one of them runs on the privileged runtime.
-When the platform declared the mount point's ownership for every writer
-(`[opensandbox].volume_ownership`) and the writers share one identity on the ordinary runtime,
-prepare runs no command at all. Content is copied in through a sandbox that mounts the volume: a
-unit's own root, or a temporary storage sandbox of the storage image when no unit's root can do it
-or no unit mounts the volume writable. The directory stays under the launch directory after the client
+content a volume starts with is written into the work storage before any of the trial's sandboxes is
+created (on OpenSandbox, by a storage sandbox of the storage image), as the volume's one writer or as
+root; an empty volume's directory is created by the platform with the first sandbox that mounts it.
+Every identity that writes the volume can write it once its service starts: how is the backend's
+(on OpenSandbox, a declared mount point owner, or the first writer owning the directory, opened to
+every identity when the writers differ). The directory stays under the launch directory after the client
 closes; `flotilla gc` removes the launch directory, from a client that closed or one that crashed alike.
 
 ## Running one

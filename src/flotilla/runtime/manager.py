@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from flotilla.config import PlatformConfig
-from flotilla.core import network
+from flotilla.core import labels, network
 from flotilla.core.admission import admission_errors
 from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper
@@ -92,6 +92,7 @@ class Manager:
             clock=self.clock, caps=cfg.platform_capabilities(), command_gate=command_rate.acquire
         )
         self.launch_id = f"run-{uuid.uuid4().hex[:16]}"
+        self.storage = cfg.work_storage(self.platform, self.clock, labels={labels.LAUNCH: self.launch_id})
         self.deleter = Deleter(self.platform, self.clock, concurrency=cfg.limits.reap_concurrency)
         self.reaper = Reaper(self.platform, self.clock, self.launch_id, self.deleter, cfg.reaper_settings())
         self.runs: dict[str, Run] = {}
@@ -196,7 +197,9 @@ class Manager:
                 settings = replace(settings, ttl_s=max(settings.ttl_s, startup_ttl))
                 if request.disable_internet:
                     settings = replace(settings, external=ExternalPolicy(mode="none"))
-                trial = Trial(self.platform, self.clock, self.launch_id, self.reaper, plan, eid, settings)
+                trial = Trial(
+                    self.platform, self.clock, self.launch_id, self.reaper, plan, eid, settings, storage=self.storage
+                )
                 try:
                     run.ready = await trial.start()
                 finally:

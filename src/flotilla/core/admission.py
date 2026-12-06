@@ -36,7 +36,7 @@ def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
                 volume_paths=tuple(m.mount_path for m in unit.mounts)
                 + tuple(m.mount_path for m in plan.external_mounts.get(name, ())),
                 shm_size_bytes=unit.shm_size_bytes,
-                framework_tmpfs=volumes.framework_tmpfs(unit),
+                framework_tmpfs=volumes.framework_tmpfs(unit, caps.max_transfer_bytes),
             )
         except ValueError as exc:
             yield f"{name}: {exc}"

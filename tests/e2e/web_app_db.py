@@ -247,7 +247,10 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, object], list[Result]
     began = time.monotonic()
     try:
         reaper.track(trial_id)
-        trial = Trial(platform, clock, launch_id, reaper, web_app_db(args.image), trial_id, cfg.trial_settings())
+        storage = cfg.work_storage(platform, clock, labels={labels.LAUNCH: launch_id})
+        trial = Trial(
+            platform, clock, launch_id, reaper, web_app_db(args.image), trial_id, cfg.trial_settings(), storage=storage
+        )
         try:
             ready = await trial.start()
         except FlotillaError as exc:

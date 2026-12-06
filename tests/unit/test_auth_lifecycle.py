@@ -2,32 +2,28 @@
 
 from __future__ import annotations
 
-from contextlib import AbstractAsyncContextManager
-
 import pytest
 
 from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.core.deletion import Deleter
-from flotilla.core.storage_sandbox import StorageSandboxSettings, work_root
 from flotilla.core.waiting import wait_running
 from flotilla.platform.base import ErrorCategory, FlotillaError
-from flotilla.platform.toolkit import SandboxRoot
+from flotilla.storage.sandbox import SandboxSettings, SandboxStorage
 from flotilla.testing.environments import FixtureRequest, open_fixture
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 from flotilla.testing.runtime import deployment as deployment
 from flotilla.testing.runtime import task
 
-STORAGE = StorageSandboxSettings(image="storage@sha256:abc")
+STORAGE = SandboxSettings(image="storage@sha256:abc")
 
 
 def denied() -> FlotillaError:
     return FlotillaError("HTTP 401", category=ErrorCategory.INVALID, retryable=False)
 
 
-async def _enter(cm: AbstractAsyncContextManager[SandboxRoot]) -> None:
-    async with cm:
-        pass
+def _storage(platform: FakePlatform, clock: ManualClock) -> SandboxStorage:
+    return SandboxStorage("work", platform, clock, STORAGE, labels={})
 
 
 @pytest.mark.asyncio
@@ -54,8 +50,8 @@ async def test_rejected_readiness_does_not_wait_for_startup_timeout(platform: Fa
 async def test_storage_sandbox_with_rejected_readiness_is_released(platform: FakePlatform, clock: ManualClock) -> None:
     platform.inject_fault("get", denied())
     with pytest.raises(FlotillaError) as error:
-        await clock.run(_enter(work_root(platform, clock, STORAGE)))
-    assert error.value.category is ErrorCategory.INVALID and error.value.stage == "prepare"
+        await clock.run(_storage(platform, clock).files.list(""))
+    assert error.value.category is ErrorCategory.INVALID and not error.value.retryable
     assert not platform.instances()
     assert clock.monotonic() == 0
 
@@ -66,7 +62,7 @@ async def test_storage_sandbox_with_a_lost_create_response_is_left_to_the_ttl(
 ) -> None:
     platform.inject_create_then_fail(FlotillaError("response lost", category=ErrorCategory.TRANSIENT, retryable=True))
     with pytest.raises(FlotillaError, match="response lost"):
-        await clock.run(_enter(work_root(platform, clock, STORAGE)))
+        await clock.run(_storage(platform, clock).files.list(""))
     assert len(platform.instances()) == 1  # no handle to delete it by
     assert clock.monotonic() == 0
 

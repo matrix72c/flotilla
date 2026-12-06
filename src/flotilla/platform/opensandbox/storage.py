@@ -110,7 +110,8 @@ def _entry(
     entry: dict[str, Any] = {"name": f"v{i}", **backend, "mountPath": vol.mount_path, "readOnly": vol.read_only}
     if sub_path:
         entry["subPath"] = sub_path
-    if ownership and vol.owner is not None:
-        entry["uid"], entry["gid"] = vol.owner
+    if ownership and len(vol.writers) == 1:
+        # The platform creates a missing mount directory owned by the volume's one writer.
+        entry["uid"], entry["gid"] = next(iter(vol.writers))
         entry["mode"] = "0755"
     return entry
