@@ -131,7 +131,7 @@ async def test_candidate_whose_unit_appears_is_forgotten(
 async def test_storage_sandbox_is_not_a_launch(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
 ) -> None:
-    # A temporary storage sandbox (another gc round, a probe) belongs to no launch: neither alive nor a candidate.
+    # A temporary storage sandbox (another gc round) belongs to no launch: neither alive nor a candidate.
     async with work_root(platform, clock, STORAGE):
         await clock.advance(VIS)
         report = await clock.run(gc.run_once())

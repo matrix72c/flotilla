@@ -12,10 +12,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from flotilla.capabilities import ExternalTarget
 from flotilla.models.platform import cpu, memory
 from flotilla.platform.base import RESERVED_MOUNTS, ExternalPolicy, Resources, overlaps
-from flotilla.platform.network import cluster_dns_address
 from flotilla.platform.opensandbox.storage import StorageSettings, check_claim_name, check_host_path, check_root_subpath
 
 PositiveFloat = Annotated[float, Field(gt=0)]
@@ -119,10 +117,6 @@ class Network(_Model):
         cidrs = tuple(t for t in self.external if _as_network(t) is not None)
         hosts = tuple(t for t in self.external if _as_network(t) is None)
         return ExternalPolicy(mode="allowlist", hosts=hosts, cidrs=cidrs)
-
-
-class Security(_Model):
-    accept_insecure: frozenset[Literal["inbound_isolation", "exec_auth", "no_auto_mount"]] = frozenset()
 
 
 class AgentOverlay(_Model):
@@ -261,29 +255,6 @@ class StorageSandbox(_Model):
     ttl_s: PositiveInt = 600  # platform TTL; a sandbox is deleted as soon as its caller is done with it
 
 
-class ProbeTarget(_Model):
-    host: str
-    port: Annotated[int, Field(ge=1, le=65535)]
-    protocol: Literal["tcp", "udp"] = "tcp"
-
-    service: Literal["echo", "https", "ntp"] = "echo"
-
-    @model_validator(mode="after")
-    def _service(self) -> ProbeTarget:
-        ExternalTarget(self.host, self.port, self.protocol, self.service)
-        return self
-
-    @field_validator("host")
-    @classmethod
-    def _host(cls, value: str) -> str:
-        try:
-            ipaddress.ip_address(value)
-        except ValueError:
-            if not _is_hostname(value) or value.startswith("*."):
-                raise ValueError("probe target host must be an IP address or exact hostname") from None
-        return value
-
-
 class PlatformFacts(_Model):
     """Platform properties a request cannot discover, so the deployment states them.
 
@@ -304,32 +275,6 @@ class PlatformFacts(_Model):
     max_label_value_len: Annotated[int, Field(ge=63)] = 63
     #: Most instances the platform will put in one connected group.
     link_max_members: Annotated[int, Field(ge=2)] = 9
-    #: Egress the platform allows regardless of policy, as `host:port/protocol`. A task asking for
-    #: no network is refused when anything here is not just cluster DNS.
-    implicit_egress: tuple[str, ...] = ()
-    #: Resolver addresses the platform's own DNS uses; only TCP/UDP 53 to these may be implicit.
-    cluster_dns: tuple[str, ...] = ()
-
-    @field_validator("cluster_dns")
-    @classmethod
-    def _cluster_dns(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(cluster_dns_address(ip) for ip in value)
-
-
-class Probe(_Model):
-    image: str = ""
-    privileged_image: str = ""
-    total_timeout_s: PositiveFloat = 3600.0
-    cleanup_timeout_s: PositiveFloat = 180.0
-    external_targets: tuple[ProbeTarget, ...] = ()
-    dns_name: str = ""
-
-    @field_validator("image", "privileged_image")
-    @classmethod
-    def _image(cls, value: str) -> str:
-        if value and not re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", value):
-            raise ValueError("probe images must be pinned repo@sha256:<64 lowercase hex> references")
-        return value
 
 
 def _as_network(target: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:

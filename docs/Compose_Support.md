@@ -31,7 +31,7 @@ task/
 | `[environment].network_mode` | `"public"` or `"no-network"`; the latter removes external access from all services while preserving their Compose networks |
 | `[environment].allow_internet` | `false` selects `no-network`, `true` selects `public`. Explicit `network_mode` takes precedence; otherwise ignored when `allowed_hosts` is present |
 
-`OpenOptions(disable_internet=True)` and Harbor's `no-network` policy also remove external access. A task-level restriction cannot be relaxed by a caller or deployment default. Cluster DNS may remain reachable (see [Networking](#networking)).
+`OpenOptions(disable_internet=True)` and Harbor's `no-network` policy also remove external access. A task-level restriction cannot be relaxed by a caller or deployment default; [Networking](#networking) describes the policy it sends.
 
 ## Reading a project
 
@@ -93,7 +93,7 @@ A field marked `mixed` spans categories: some of its values belong in one, some 
 | `ports`, `expose` | Equivalent: nothing is published, and services on a shared network reach every port. Port ranges and protocols other than TCP/UDP are rejected; UDP requires the deployment's `link_udp` capability |
 | `restart` | `no` is supported. `always`, `unless-stopped`, `on-failure` and `on-failure:N` are equivalent: services are not restarted, and the run is marked void if a service exits in a way Docker would have restarted |
 | `read_only` | Service root filesystem protection; `true` requires the `sandbox-system-v1` filesystem protocol. Independent of volume read-only flags |
-| `privileged` | Runs the service on the privileged runtime (`opensandbox.privileged_extensions`, e.g. sysbox): root holds all capabilities inside its own user namespace, which is not Docker privileged mode on the host (warning). A platform without a privileged runtime refuses the create; run the probe with `probe.privileged_image` to measure its isolation. Read-only rootfs, tmpfs and `shm_size` are not available; writable trial volumes are opened as for devices |
+| `privileged` | Runs the service on the privileged runtime (`opensandbox.privileged_extensions`, e.g. sysbox): root holds all capabilities inside its own user namespace, which is not Docker privileged mode on the host (warning). A platform without a privileged runtime refuses the create. Read-only rootfs, tmpfs and `shm_size` are not available; writable trial volumes are opened as for devices |
 | `hostname`, `container_name` | Added as names other services can resolve. `hostname` is a warning: `gethostname()` inside the sandbox still returns the platform's name |
 | `extra_hosts` | Literal IPv4/IPv6 addresses only, in mapping or `name:address` list form. They join the `/etc/hosts` block flotilla already writes to publish service names, are not filtered by network membership, and do not go through the platform's address lookup. Reachability is still the egress policy's decision. `host-gateway` is rejected at the value level (`no-model`): a sandbox has no host to reach |
 | `links` | `service` or `service:alias`. The alias is published on a network both services are on; when they share none both join `default`. Unlike Docker, the alias is visible to every member of that network, not only the service that declared the link |
@@ -106,7 +106,7 @@ A field marked `mixed` spans categories: some of its values belong in one, some 
 | `ulimits` | `nofile` (1..1048576) and `nproc` (1..65536), one value or `soft` equal to `hard`; the platform applies a single value to both. Other limits are rejected |
 | `pids_limit` | 1..65536; `0` and `-1` (unlimited) are the same as not declaring one |
 | `sysctls` | Rejected (unsafe, mixed): namespaced sysctls (`net.*`, `kernel.shm*`, `fs.mqueue.*`) affect only this sandbox, but the rest reach the host and its neighbours; the whole field is rejected |
-| `dns`, `dns_search`, `dns_opt` | Rejected (docker-internal): cluster DNS is fixed and always reachable; a task-supplied resolver would fight the egress policy |
+| `dns`, `dns_search`, `dns_opt` | Rejected (docker-internal): the sandbox's resolver is the platform's, the API exposes no resolver configuration, and a task-supplied resolver would fight the egress policy |
 | `platform`, `memswap_limit`, `domainname` | Rejected (docker-internal): planning pins every image to a digest, which fixes `platform`; swap is not separately accountable; an NIS domain has no counterpart |
 | `pid`, `ipc`, `userns_mode`, `runtime`, `cgroup` | Rejected (no-model): one sandbox runs exactly one container, so `pid`/`ipc` sharing has no peer and the sandbox is already the isolation domain. The runtime and cgroup placement are deployment properties |
 | `tty`, `stdin_open` | Rejected (platform-gap): both require a pty, and the sandbox API exposes no terminal allocation |
@@ -149,9 +149,9 @@ The upload path a secret takes follows the bind rules above: the target director
 
 Services that share a Compose network can reach each other by service name, aliases, `hostname`, and `container_name`. Services on at least one non-`internal` network get the outbound policy from the deployment's `[network].external`; services only on internal networks, or with `network_mode: none`, get no outbound access. `OpenOptions.disable_internet=True` removes outbound access for every service. Multi-service tasks must stay within `[platform].link_max_members`.
 
-Offline policies tolerate only explicitly declared cluster DNS resolvers on TCP/UDP port 53. The deployment lists their concrete IPs in `[platform].cluster_dns` and every exception in `[platform].implicit_egress`. Other implicit destinations, ports, and unrecognized declarations reject offline services during inspection and at runtime. This applies to task-level `no-network`, internal networks, Compose `none`, and the runtime option.
+An offline policy is compiled to `defaultAction = "deny"` with no rule for the platform's resolver, so whether DNS stays reachable under it is the platform's own behavior, which Flotilla does not measure. This applies to task-level `no-network`, internal networks, Compose `none`, and the runtime option.
 
-Compose `network_mode: none` also excludes the service from peer links and requires inbound isolation: either the deployment's recorded capability or explicit sandbox ingress enforcement. It isolates service traffic while preserving declared cluster DNS and platform management access; it does not remove the sandbox's network interface. See [OpenSandbox network configuration](backends/opensandbox.md#storage-and-network).
+Compose `network_mode: none` also excludes the service from peer links, so nothing is linked to it and its own policy admits no peer. It isolates service traffic while preserving platform management access; it does not remove the sandbox's network interface. See [OpenSandbox network configuration](backends/opensandbox.md#storage-and-network).
 
 ## Variable interpolation
 

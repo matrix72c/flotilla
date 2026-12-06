@@ -1,17 +1,17 @@
 """End-to-end: run a web + app + db trial on one deployment (Architecture section 14, "End-to-end").
 
 Starts a real trial through `Reaper` / `Trial`, runs checks in the units once ready, then hands off to the
-reaper and confirms all instances are deleted. Requires a deployment config and capability report from a prior
-`flotilla probe`; no provider startup validation is done, and gaps in the report are only printed.
+reaper and confirms all instances are deleted. Requires a deployment config.
 
     mkdir -p artifacts/e2e
     uv run python -m tests.e2e.web_app_db \\
         --config deployments/local/platform.toml \\
-        --image '<registry>/flotilla:probe@sha256:<digest>' \\
+        --image '<registry>/flotilla:local@sha256:<digest>' \\
         --out artifacts/e2e/report.json
 
 All three units use `--image` (it needs `/bin/sh`, `nc` (OpenBSD flavor, supporting `-l -q -u -z`), `getent`, `timeout`,
-`grep`; the `images/probe` image qualifies). The topology matches a typical three-tier Compose service:
+`grep`; an Ubuntu image with `netcat-openbsd` installed qualifies). The topology matches a typical three-tier
+Compose service:
 
 | Unit | Networks | Behavior | Depends on |
 |---|---|---|---|
@@ -230,10 +230,10 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, object], list[Result]
         create_fields=cfg.opensandbox_settings().create_fields,
         group_extension=cfg.opensandbox_settings().group_extension,
     )
-    out: dict[str, object] = {"accepted_gaps": sorted(cfg.security.accept_insecure)}
     launch_id = f"e2e-{uuid.uuid4().hex[:12]}"
     trial_id = f"t{uuid.uuid4().hex[:12]}"
     reaper = Reaper(platform, clock, launch_id, Deleter(platform, clock), cfg.reaper_settings())
+    out: dict[str, object] = {"deployment": launch_id}
     results: list[Result] = []
     began = time.monotonic()
     try:
@@ -270,7 +270,7 @@ async def _leftover(platform: Platform, launch_id: str) -> list[str]:
 
 
 def _print(out: dict[str, object], results: list[Result]) -> None:
-    print(f"deployment {out['deployment']}; isolation gaps accepted by config: {out['accepted_gaps']}")
+    print(f"deployment {out['deployment']}")
     if "error" in out:
         print(f"trial startup failed: {out['error']}")
     else:

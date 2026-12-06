@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ipaddress
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from flotilla.platform.base import Capabilities, Clock, Platform
@@ -43,7 +42,6 @@ class OpenSandboxBackend:
         return problems
 
     def capabilities(self, settings: OpenSandbox, cfg: PlatformConfig, caps: Capabilities) -> Capabilities:
-        caps = replace(caps, sandbox_ingress=caps.sandbox_ingress and settings.network.ingress == "sandbox")
         return FilesystemSettings(settings.filesystem_protocol).capabilities(caps)
 
     def image_configs(self, settings: OpenSandbox, cfg: PlatformConfig) -> ImageConfigSource:

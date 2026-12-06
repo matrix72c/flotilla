@@ -1,4 +1,4 @@
-"""Compose `shm_size` survives parsing, planning and admission; only probed internal deployments accept it."""
+"""Compose `shm_size` survives parsing, planning and admission; only internal-protocol deployments accept it."""
 
 from __future__ import annotations
 

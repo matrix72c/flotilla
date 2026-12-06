@@ -6,20 +6,9 @@ import pytest
 
 from flotilla import Flotilla, OpenOptions
 from flotilla.config import PlatformConfig
-from flotilla.platform.base import FlotillaError
 from flotilla.testing.planning import APP, DIGEST2, planned_environment
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as deployment
-
-
-def _with_cluster_dns(cfg: PlatformConfig, platform: FakePlatform, *, extra: bool = False) -> PlatformConfig:
-    """A deployment whose resolver reaches out, plus optionally one address nobody declared."""
-    egress = ["10.96.0.10:53/udp,tcp"] + (["169.254.169.254:80/tcp"] if extra else [])
-    cfg = cfg.model_copy(
-        update={"platform": cfg.platform.model_copy(update={"cluster_dns": ["10.96.0.10"], "implicit_egress": egress})}
-    )
-    platform.caps = cfg.platform_capabilities()
-    return cfg
 
 
 @pytest.mark.asyncio
@@ -33,7 +22,6 @@ async def test_no_network_keeps_peers_and_none_keeps_no_peers(
 ) -> None:
     cfg, platform, _ = deployment
     cfg = cfg.model_copy(update={"network": cfg.network.model_copy(update={"external": "any"})})
-    cfg = _with_cluster_dns(cfg, platform)
     source = tmp_path / "offline"
     (source / "environment").mkdir(parents=True)
     policy = {"task": 'network_mode = "no-network"', "legacy": "allow_internet = false", "option": ""}[mode]
@@ -72,26 +60,3 @@ async def test_switch_external_egress_preserves_open_links(
         members, topology, _ = platform.link_calls[0]
         assert set(members) == {"main", "db"}
         assert platform.link_calls == [(members, topology, isolated) for isolated in (False, True, False)]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["task", "compose", "option"])
-async def test_unknown_implicit_egress_rejects_each_offline_entrypoint(
-    tmp_path: Path,
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-    mode: str,
-) -> None:
-    cfg, platform, _ = deployment
-    cfg = _with_cluster_dns(cfg, platform, extra=True)
-    source = tmp_path / "offline"
-    (source / "environment").mkdir(parents=True)
-    policy = 'network_mode = "no-network"' if mode == "task" else ""
-    (source / "task.toml").write_text(f"[environment]\n{policy}\n")
-    compose = f"services:\n  main:\n    image: {APP}\n"
-    if mode == "compose":
-        compose += "    network_mode: none\n"
-    (source / "environment/docker-compose.yaml").write_text(compose)
-    async with Flotilla(config=cfg) as fleet:
-        with pytest.raises((ValueError, FlotillaError), match="cluster DNS"):
-            await fleet.open(planned_environment(source, cfg), OpenOptions(disable_internet=mode == "option"))
-        assert not platform.instances()  # a refused plan creates nothing; a client keeps no sandbox of its own

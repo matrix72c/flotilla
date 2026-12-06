@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from typing import Any
 
@@ -218,69 +217,6 @@ async def test_undeclared_options_are_not_verified(clock: Any, caps: Capabilitie
     handle = await clock.run(platform.create(_spec("db")))
     assert (await clock.run(platform.get(handle.iid))).status is InstanceStatus.RUNNING
     await platform.aclose()
-
-
-@pytest.mark.asyncio
-async def test_probe_reads_nproc_from_procfs_and_pids_from_either_knob(clock: Any, caps: Capabilities) -> None:
-    # The image's sh may lack `ulimit -u`; kata puts pids-limit in the guest kernel's pid_max, runc and sysbox in
-    # the pod's cgroup.
-    from flotilla.capabilities import ProbeSettings
-    from flotilla.core.storage_sandbox import StorageSandboxSettings
-    from flotilla.probe import _Run
-    from flotilla.probe.checks import container_security
-
-    declared: dict[str, str] = {}
-    alive: set[str] = set()
-    answers = iter(
-        (
-            "caps=0000000000000000\nnnp=1\n",
-            "groups=0 4242\nnofile=4321\nnproc=4322\npids_max=4757\npid_max=4323\n",
-        )
-    )
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        path = request.url.path
-        if request.method == "POST" and path == "/v1/sandboxes":
-            declared.clear()
-            declared.update(json.loads(request.content).get("extensions") or {})
-            alive.add("unit")
-            return httpx.Response(200, json={"id": "unit"})
-        if request.method == "DELETE":
-            alive.clear()
-            return httpx.Response(200)
-        if request.method == "GET" and path.endswith("/sandboxes/unit"):
-            if "unit" not in alive:
-                return httpx.Response(404, json={"code": "NOT_FOUND", "message": "gone"})
-            return httpx.Response(
-                200,
-                json={
-                    "id": "unit",
-                    "status": {"state": "Running"},
-                    "readOnlyRootFilesystem": False,
-                    "tmpfsMounts": [],
-                    "extensions": {"project": "p1", **declared},
-                },
-            )
-        if path.endswith("/command"):
-            events = [
-                {"type": "init", "text": "c"},
-                {"type": "stdout", "text": next(answers)},
-                {"type": "execution_complete"},
-            ]
-            return httpx.Response(200, content="".join(json.dumps(e) + "\n\n" for e in events).encode())
-        return httpx.Response(200, json={})
-
-    platform = _platform(handler, clock, caps=replace(caps, container_security=True), filesystem=INTERNAL)
-    try:
-        settings = ProbeSettings(image="reg/unit@sha256:" + "b" * 64, endpoint="http://os.test")
-        run = _Run(platform, clock, settings, "Lq", StorageSandboxSettings(image="storage@sha256:abc"), "p1")
-        evidence = await clock.run(container_security(run))
-    finally:
-        await platform.aclose()
-    assert evidence.observed == (
-        "no capabilities applied, no-new-privileges applied, group applied, nofile applied, nproc applied, pids applied"
-    )
-    assert evidence.held and not run._created
 
 
 def test_uploads_as_a_non_root_user_need_setuid_and_setgid(caps: Capabilities) -> None:

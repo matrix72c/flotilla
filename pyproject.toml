@@ -57,7 +57,7 @@ path = "hatch_build.py"
 [tool.hatch.build.targets.sdist]
 # Only public source roots may enter a source release.
 include = [
-  "/src/flotilla", "/tests", "/docs", "/images", "/scripts", "/deployments/examples",
+  "/src/flotilla", "/tests", "/docs", "/scripts", "/deployments/examples",
   "/.github", "/.gitignore", "/README.md", "/README_zh.md", "/CONTRIBUTING.md", "/LICENSE",
   "/pyproject.toml", "/hatch_build.py", "/uv.lock", "/SECURITY.md", "/THIRD_PARTY.md", "/third_party",
   "/CODE_OF_CONDUCT.md", "/RELEASING.md",
@@ -153,9 +153,7 @@ forbidden_modules = [
   "flotilla.backends",
   "flotilla.compose",
   "flotilla.share",
-  "flotilla.capabilities",
   "flotilla.config",
-  "flotilla.probe",
   "flotilla.integrations",
   "flotilla.cli",
   "flotilla.runtime",
@@ -184,9 +182,7 @@ forbidden_modules = [
   "flotilla.core",
   "flotilla.compose",
   "flotilla.share",
-  "flotilla.capabilities",
   "flotilla.config",
-  "flotilla.probe",
   "flotilla.integrations",
   "flotilla.cli",
   "flotilla.runtime",
@@ -198,7 +194,7 @@ forbidden_modules = [
   "flotilla.verifier",
 ]
 
-# These may read capability report types from platform.base but never touch a backend; without a
+# These may read capability types from platform.base but never touch a backend; without a
 # backend they cannot construct a Platform instance.
 [[tool.importlinter.contracts]]
 name = "offline path (compose) does not call the platform"
@@ -223,9 +219,7 @@ forbidden_modules = [
   "flotilla.runtime",
   "flotilla.backends",
   "flotilla.share",
-  "flotilla.capabilities",
   "flotilla.config",
-  "flotilla.probe",
   "flotilla.integrations",
   "flotilla.cli",
   "flotilla.inspect",
@@ -238,20 +232,18 @@ forbidden_modules = [
 
 # Internal packages below stay free of the consumer surface.
 [[tool.importlinter.contracts]]
-name = "integrations, probe, cli, and testing are outermost and not imported by internal packages"
+name = "integrations, cli, and testing are outermost and not imported by internal packages"
 type = "forbidden"
 source_modules = [
   "flotilla.core",
   "flotilla.platform",
   "flotilla.compose",
   "flotilla.share",
-  "flotilla.capabilities",
   "flotilla.config",
 ]
 forbidden_modules = [
   "flotilla.integrations",
   "flotilla.cli",
-  "flotilla.probe",
   "flotilla.testing",
   "flotilla.deployment",
 ]
@@ -263,7 +255,6 @@ source_modules = ["flotilla.runtime"]
 forbidden_modules = [
   "flotilla.integrations",
   "flotilla.cli",
-  "flotilla.probe",
   "flotilla.testing",
   "flotilla.deployment",
   "flotilla.flow",
@@ -294,7 +285,7 @@ allow_indirect_imports = true
 name = "verifier does not depend on flow"
 type = "forbidden"
 source_modules = ["flotilla.verifier"]
-forbidden_modules = ["flotilla.flow", "flotilla.cli", "flotilla.probe", "flotilla.testing"]
+forbidden_modules = ["flotilla.flow", "flotilla.cli", "flotilla.testing"]
 
 [[tool.mypy.overrides]]
 module = ["harbor.*"]

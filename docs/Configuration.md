@@ -2,7 +2,7 @@
 
 A platform is a TOML file, loaded with `PlatformConfig.from_toml(path)`. Every section below is a table of it, so loading reports a missing or misspelled one before anything runs. A worked example is in [`deployments/examples/`](../deployments/examples/).
 
-Commands outside the calling process -- `flotilla probe`, `gc`, `inspect` -- take `--config <path>` and load the same file. That is how `flotilla gc` reaches the platform a crashed launch was using: nothing is left to read the SDK, but the file it loaded is still on disk. A program holding the values constructs the model directly; nothing distinguishes the two afterwards.
+Commands outside the calling process -- `flotilla gc`, `flotilla inspect` -- take `--config <path>` and load the same file. That is how `flotilla gc` reaches the platform a crashed launch was using: nothing is left to read the SDK, but the file it loaded is still on disk. A program holding the values constructs the model directly; nothing distinguishes the two afterwards.
 
 This page names each field as a bracketed path, the shape the TOML file itself takes:
 `[opensandbox.network]` is the network table of `[opensandbox]`, and
@@ -60,7 +60,7 @@ Filesystem checks run when the explicitly selected backend protocol can express 
 
 Same keys as `[storage]`. Each section declares a named read-only root for external read-only payloads such as an Agent runtime, for example an owner's storage shared read-only with this deployment. Names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters; `work` is reserved for `[storage]`. A caller names the root on each mount it passes (`root` of a `SharedVolume` in `OpenOptions.external_mounts`); task instances mount files from an input root read-only, and only then. Nothing is written, cleaned or garbage-collected there.
 
-Runtime upload is outside Flotilla. Run `flotilla probe` again after changing these sections.
+Runtime upload is outside Flotilla.
 
 ### `[network]`
 
@@ -78,14 +78,6 @@ Platform properties a request cannot discover. Everything else a platform either
 | `max_ttl_s` | unset | Largest TTL the platform grants an instance, if it caps them. A trial's TTL is clamped to it; a value above the truth lets a sandbox expire mid-trial. `storage_sandbox.ttl_s` must not exceed it |
 | `max_label_value_len` | `63` | Longest label value the platform stores; longer values are truncated to fit |
 | `link_max_members` | `9` | Largest group the platform links; a task with more services is rejected before any create |
-| `implicit_egress` | `[]` | Destinations a sandbox reaches regardless of policy, as `host:port/proto` (for example `10.96.0.10:53/udp,tcp`). An entry outside `cluster_dns` on port 53 forbids offline tasks |
-| `cluster_dns` | `[]` | Exact resolver IPs behind the port-53 entries of `implicit_egress`. Only concrete unicast addresses; a CIDR or a name is rejected |
-
-### `[security]`
-
-| Key | Default | Meaning |
-|---|---|---|
-| `accept_insecure` | `[]` | Isolation properties you accept running without: any of `"inbound_isolation"`, `"exec_auth"`, `"no_auto_mount"`. `flotilla probe` exits nonzero on a gap not named here; it reports a waiver that matches no gap as unused. Confirmed cleanup is not waivable |
 
 ### `[reaper]`
 
@@ -170,11 +162,11 @@ it does not accept task-specific disk limits, accelerator requests or a non-Linu
 
 ### `[storage_sandbox]`
 
-The image and TTL of the temporary storage sandboxes: ordinary instances, `0.5` CPU and `6Gi` each, that mount a directory of shared storage for the moments a process has to act on it directly. A trial creates one to arrange a volume no unit's root can; `flotilla probe` and `flotilla gc` take one whenever they read or change the work root. Each is deleted as soon as its caller is done with it.
+The image and TTL of the temporary storage sandboxes: ordinary instances, `0.5` CPU and `6Gi` each, that mount a directory of shared storage for the moments a process has to act on it directly. A trial creates one to arrange a volume no unit's root can; `flotilla gc` takes one whenever it reads or changes the work root. Each is deleted as soon as its caller is done with it.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `image` | required | Storage image by remote digest (`repo@sha256:...`), built with `flotilla.storage_build.build_storage_image`. Required by every command that reaches the platform: opening environments, `flotilla probe` and `flotilla gc` |
+| `image` | required | Storage image by remote digest (`repo@sha256:...`), built with `flotilla.storage_build.build_storage_image`. Required by every command that reaches the platform: opening environments and `flotilla gc` |
 | `ttl_s` | `600` | TTL requested for each storage sandbox: the bound on one whose deletion fails, since it is deleted when its caller is done. Must not exceed `platform.max_ttl_s` when that is declared |
 
 ### `runtime_params` and `[agent_overlay]`
@@ -184,24 +176,3 @@ The image and TTL of the temporary storage sandboxes: ordinary instances, `0.5` 
 | `runtime_params` | Deployment-wide interpolation values for task Compose files, applied when a task is prepared or inspected; a per-call value for the same name wins |
 | `agent_overlay.env` | Environment variables added to the agent service. `${VAR}` refers to the service's original value, e.g. `PATH = "/opt/tools/bin:${PATH}"` |
 | `agent_overlay.services` | Services that receive the overlay instead of only the main service |
-
-### `[probe]`
-
-All probe inputs are fields of the spec. Images must be pinned `repo@sha256:<64 lowercase hex>` references; empty optional images skip the corresponding phase.
-
-| Key | Default | Meaning |
-|---|---|---|
-| `image` | `""` | Required ordinary probe image |
-| `privileged_image` | `""` | Image for the configured privileged create path. Enables the privileged phase, which measures the same storage, egress, inbound and exec-channel restrictions again inside the privileged runtime |
-| `total_timeout_s` | `3600` | Total check budget; cleanup has its own budget |
-| `cleanup_timeout_s` | `180` | Bounded reconciliation and deletion confirmation |
-| `external_targets` | `[]` | Explicit `{host, port, protocol, service}` controls: `service = "echo"` (default, TCP/UDP), `"https"` (TCP), or `"ntp"` (UDP); `protocol` defaults to `"tcp"`; never inferred from workload egress |
-| `dns_name` | `""` | DNS query name for explicit TCP/UDP resolver checks |
-
-For external isolation, provide TCP and UDP service controls (for example HTTPS and NTP, without operating echo servers) and a DNS query name. HTTPS/NTP resolve once under an allowing policy and use the same pinned IP for allow, deny and allow again; HTTPS retains certificate hostname verification and SNI. Missing positives, invalid responses, certificate errors and restore failures never prove isolation. The `platform.cluster_dns` resolvers are allowed on TCP/UDP 53; that is not complete network disconnection. See the [deployment guide](Deployment.md#isolation-measurement). Probe targets do not extend `[network].external` for tasks.
-
-The probe image needs the configured execd interface, shell and file utilities, and Python 3's standard socket/TLS libraries with a CA trust store for HTTPS.
-
-## Isolation evidence
-
-`flotilla probe` prints one line per isolation property with what was observed, and exits nonzero if any of them did not hold without being named in `security.accept_insecure`, or if cleanup was not confirmed. It writes no file: the observations exist only for the length of the run, and a client in another process cannot re-derive them, so running the probe and reading its exit status is the gate. See the [deployment guide](Deployment.md#isolation-measurement).

@@ -10,7 +10,7 @@
 | Service | One Compose service; the main service is `env.agent`, others are sidecars |
 | Trial | Flotilla's internal unit for one environment's sandboxes, labels, and lifecycle |
 | Launch | One running Flotilla client process; every resource it creates carries its launch ID |
-| Storage sandbox | A temporary sandbox of the storage image, mounting a directory of shared storage for the moments a process has to act on it directly: a trial creates one on its own trial directory to arrange a volume no unit's root can; `flotilla gc` and `flotilla probe` create one on the work root. Deleted as soon as its caller is done with it |
+| Storage sandbox | A temporary sandbox of the storage image, mounting a directory of shared storage for the moments a process has to act on it directly: a trial creates one on its own trial directory to arrange a volume no unit's root can; `flotilla gc` creates one on the work root. Deleted as soon as its caller is done with it |
 | BusyBox | The pinned static binary shipped in the package and written into every unit at `/.flotilla/bin/busybox` once it runs; every command goes through it |
 | Dataset | A directory of task directories; ordinary files, named by the run rather than declared in a spec |
 | Upload | A file or directory the client writes into a sandbox itself: a single-file source, a bind source with one reference or all references read-only, and Compose secrets and configs |
@@ -18,8 +18,6 @@
 | Harness | The consumer's object that starts and stops an Actor's process; the flow calls it once per Actor |
 | Verdict | The one result of a run (`verdict.json`): `scored` with its rewards, or `infra` or `invalid` with the phase, the origin and the reason |
 | Grading | The phase after the Actors: evidence is collected, then the task's tests run in the environment the task's declaration picks -- the agent environment, or a separate verifier environment -- and write rewards |
-| Isolation evidence | What `flotilla probe` measured, in memory for the length of the run: seven properties a deployment can lack silently, plus what was observed for each |
-| Waiver | An isolation property the operator accepts running without, named in `security.accept_insecure`; the probe exits nonzero on any gap not named there |
 | execd | The OpenSandbox daemon inside each sandbox that runs commands and transfers files |
 | GC | Explicit collection of resources left by crashed launches (`flotilla gc`) |
 
@@ -36,14 +34,14 @@ Bottom up; each layer may import the layers below it, and the import contracts i
 | `compose` | Task resolution: Compose project in, `TrialPlan` out; offline and stateless | `compose resolves tasks and nothing else`, `offline path (compose) does not call the platform` |
 | `runtime` | Admission, environment handles, monitoring, the maintenance loop | `runtime does not plan or grade tasks`, `runtime does not import adapters`, `runtime does not inspect` |
 | `config` | The platform spec; plans tasks lazily through `plan_for` | the `compose` and `runtime` contracts above, read from below |
-| `deployment` | The consumer entry point; wraps `config` in `plan`, `plan_environment`, clients, validation | `integrations, probe, cli, and testing are outermost` |
+| `deployment` | The consumer entry point; wraps `config` in `plan`, `plan_environment`, clients, validation | `integrations, cli, and testing are outermost` |
 | `verifier` | The grading SDK: what `tests/setup.py`, `collect.py` and `verify.py` import | `verifier does not depend on flow` |
 | `flow` | One task's run end to end: planning with the consumer's harnesses, the nine steps, the verdict | listed by the `core`, `models`, `compose` and `runtime` contracts |
-| integrations, probe, cli, testing | Consumers of the whole stack; nothing internal imports them | same contract |
+| integrations, cli, testing | Consumers of the whole stack; nothing internal imports them | same contract |
 
 Two edges are deliberately lazy rather than forbidden: `config` imports `compose` and
 `deployment` imports `compose.task` only inside the functions that need them, so importing a
-spec (for `flotilla gc`, a probe, or metadata use) does not pull the Compose parser in.
+spec (for `flotilla gc` or metadata use) does not pull the Compose parser in.
 
 ## Components
 
@@ -72,7 +70,7 @@ flowchart LR
 
 `runtime` owns admission, environment handles, monitoring, and cleanup. Each client has one maintenance loop in a separate thread. Diagnostic callbacks use a bounded dispatcher thread; local file reads use owned thread work that is joined when the client closes.
 
-`backends` defines the settings table and the `Backend` protocol; `BACKENDS` in the `flotilla/config` package selects the platform: the built-in OpenSandbox backend or another in-tree backend, and every caller (runtime, probe, GC) constructs it through `PlatformConfig.build_platform`. The OpenSandbox backend runs few listings at a time and pauses for a growing interval after repeated failures, so a listing the platform keeps failing cannot hold the connections that create, get and renew need. See [Writing a backend](Writing_a_Backend.md).
+`backends` defines the settings table and the `Backend` protocol; `BACKENDS` in the `flotilla/config` package selects the platform: the built-in OpenSandbox backend or another in-tree backend, and every caller (runtime, GC) constructs it through `PlatformConfig.build_platform`. The OpenSandbox backend runs few listings at a time and pauses for a growing interval after repeated failures, so a listing the platform keeps failing cannot hold the connections that create, get and renew need. See [Writing a backend](Writing_a_Backend.md).
 
 `core` depends on the Platform protocol and the injected Clock, and keeps no sandbox of its own: every instance it creates is a trial's unit or a storage sandbox. Launch and trial labels allow reconciliation after uncertain creates; a create response timeout does not imply that creation failed. A unit whose create failed is deleted and recreated after growing waits (30 s doubling to 240 s); the trial fails when the waits run out or the failure is not retryable. Startup gates on the dependencies' actual state. Cleanup releases capacity only after deletion is confirmed.
 

@@ -7,7 +7,6 @@ schema that ties them together, the backend registry, and the `flotilla.config` 
 
 from __future__ import annotations
 
-import logging
 import os
 import re
 import tomllib
@@ -18,22 +17,18 @@ from typing import TYPE_CHECKING, Any
 from pydantic import Field, ValidationError, model_validator
 
 from flotilla.backends import BUILTIN, Backend, BackendSettings
-from flotilla.capabilities import ExternalTarget, IsolationEvidence, ProbeSettings
 from flotilla.config.sections import (
     AgentOverlay,
     ConfigError,
     Limits,
     Network,
     PlatformFacts,
-    Probe,
-    ProbeTarget,
     Process,
     Reaper,
     Registry,
     Resource,
     ResourceDefaults,
     Runtime,
-    Security,
     Storage,
     StorageSandbox,
     TaskResources,
@@ -84,10 +79,8 @@ class PlatformConfig(_Model):
     inputs: dict[str, Storage] = Field(default_factory=dict)
     storage_sandbox: StorageSandbox = StorageSandbox()
     platform: PlatformFacts = PlatformFacts()
-    probe: Probe = Probe()
     registry: Registry = Registry()
     network: Network = Network()
-    security: Security = Security()
     runtime_params: dict[str, str] = Field(default_factory=dict)
     agent_overlay: AgentOverlay = AgentOverlay()
     runtime: Runtime = Runtime()
@@ -253,33 +246,16 @@ class PlatformConfig(_Model):
             link=True,
             link_udp=True,
             link_max_members=facts.link_max_members,
-            inbound_isolation=True,
             external_forms=frozenset({"none", "any", "allowlist"}),
-            implicit_egress=facts.implicit_egress,
             shared_volume=True,
             privileged_runtime=True,
             devices=frozenset(DEVICES),
-            cluster_dns=facts.cluster_dns,
-            sandbox_ingress=True,
             readonly_rootfs=True,
             native_tmpfs=True,
             shm_size=True,
             container_security=True,
         )
         return backend_of(self.backend).capabilities(self.backend_settings, self, caps)
-
-    def probe_settings(self) -> ProbeSettings:
-        if not self.probe.image:
-            raise ConfigError(["probe.image must be a pinned image reference"])
-        return ProbeSettings(
-            **self.probe.model_dump(exclude={"external_targets"}),
-            external_targets=tuple(ExternalTarget(**t.model_dump()) for t in self.probe.external_targets),
-            endpoint=self.backend_settings.endpoint,
-            create_timeout_s=self.timeouts.create,
-            ttl_s=self.reaper.trial_ttl,
-            list_visibility_s=self.platform.list_visibility_s,
-            test_external_any=self.network.external == "any",
-        )
 
     def filesystem_settings(self) -> FilesystemSettings:
         return FilesystemSettings(self.opensandbox_settings().filesystem_protocol)
@@ -301,38 +277,8 @@ class PlatformConfig(_Model):
             self.backend_settings, self, clock=clock, credential=self.credential(), caps=caps, command_gate=command_gate
         )
 
-    def check_isolation(self, evidence: IsolationEvidence) -> None:
-        """What `flotilla probe` measured, against what this deployment accepts missing.
-
-        This runs where the probe runs, not at client start: the evidence is values in memory, and
-        a client in another process has no way to re-derive them. So isolation is a step an
-        operator takes against a deployment, and its result is this call's exit status.
-        """
-        problems: list[str] = [*evidence.notes]  # why properties went unmeasured: an interrupted probe says so
-        gaps: set[str] = set(evidence.gaps())
-        accepted: set[str] = set(self.security.accept_insecure)
-        for name in sorted(gaps - accepted):
-            problems.append(
-                f"deployment did not demonstrate isolation property {name} "
-                f"({getattr(evidence, name).observed or 'not measured'}); "
-                "accept it explicitly in security.accept_insecure to run anyway"
-            )
-        for name in sorted(accepted - gaps):
-            logging.getLogger(__name__).warning("Unused security waiver: %s", name)
-        if not evidence.cleanup.held:
-            problems.append(f"probe could not confirm cleanup: {evidence.cleanup.observed or 'not measured'}")
-
-        form = self.network.policy().mode
-        if form != "none" and form not in evidence.external_forms:
-            problems.append(
-                f"network.external form {form} was not exercised; probe observed {sorted(evidence.external_forms)}"
-            )
-
-        if problems:
-            raise ConfigError(problems)
-
     def storage_sandbox_settings(self) -> StorageSandboxSettings:
-        """The temporary storage sandboxes: a trial's, and the ones `flotilla probe` and `flotilla gc` start."""
+        """The temporary storage sandboxes: a trial's, and the ones `flotilla gc` starts."""
         if not self.storage_sandbox.image:
             raise ConfigError(["storage_sandbox.image is not set"])
         return StorageSandboxSettings(image=self.storage_sandbox.image, ttl_s=self.storage_sandbox.ttl_s)
@@ -428,15 +374,12 @@ __all__ = [
     "OpenSandboxNetwork",
     "PlatformConfig",
     "PlatformFacts",
-    "Probe",
-    "ProbeTarget",
     "Process",
     "Reaper",
     "Registry",
     "Resource",
     "ResourceDefaults",
     "Runtime",
-    "Security",
     "Storage",
     "StorageSandbox",
     "TaskResources",

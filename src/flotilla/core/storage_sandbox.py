@@ -90,8 +90,7 @@ async def work_root(
     *,
     labels: Mapping[str, str] | None = None,
 ) -> AsyncIterator[SandboxRoot]:
-    """Yield the work root as a running storage sandbox mounts it, for a process outside a run (`flotilla gc`,
-    `flotilla probe`).
+    """Yield the work root as a running storage sandbox mounts it, for a process outside a run (`flotilla gc`).
 
     The sandbox belongs to no launch: it carries the storage role label and no launch label, so no listing of a
     launch's units includes it. It is deleted on leaving; one that cannot be deleted expires by TTL.

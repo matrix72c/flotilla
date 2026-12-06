@@ -156,10 +156,10 @@ class MyCloudBackend:
 |---|---|
 | `build` | Return a new `Platform`. The caller owns it and calls `aclose()`. Await `command_gate` (when given) before each user command request; it is the client's `limits.exec_rate` limiter |
 | `check` | Cross-field checks between your table and the rest of the config, run at load time. Return messages; Flotilla raises them together |
-| `capabilities` | Adjust the report's capabilities for what this configuration enforces or cannot provide; return them unchanged when nothing applies. OpenSandbox uses it to turn off read-only rootfs, tmpfs and `shm_size` unless `filesystem_protocol = "sandbox-system-v1"` is selected |
+| `capabilities` | Narrow the capabilities for what this configuration cannot provide; return them unchanged when nothing applies. OpenSandbox uses it to turn off read-only rootfs, tmpfs and `shm_size` unless `filesystem_protocol = "sandbox-system-v1"` is selected |
 | `image_configs` | Return where compose reads each image's `Entrypoint`, `Cmd`, `WorkingDir` and `User` from: the built-in backend returns `flotilla.registry.ImageConfigs`, configured by `[registry]`; a backend with its own image store returns its own reader. Called once per planning client, runtime client and CLI command, each of which calls the reader's `close()` when done; a reader of your own implements `close()` too |
 
-`build` is called once per runtime client and once per CLI command (`probe`, `gc`). The same factory serves all of them, so a setting cannot apply to the runtime and silently not apply to the probe.
+`build` is called once per runtime client and once per `flotilla gc`. The same factory serves both, so a setting cannot apply to the runtime and silently not apply to the command.
 
 ## The four protocols
 
@@ -208,7 +208,7 @@ Never include raw response bodies, credentials, environment values, or command o
 
 **Other.** `caps` is the `Capabilities` passed to `build`. `forget_creates` drops local bookkeeping for unresolved creates and has no remote effect. `aclose` closes your HTTP clients; the runtime and each CLI command call it when they are done with the platform.
 
-## Capabilities and the probe
+## Capabilities
 
 `Backend.capabilities` describes what the deployment can be asked for. For task resource requests,
 `storage_limit`, `gpus` (count), `gpu_types` (type selection) and `tpu` are opt-in; `supported_os`
@@ -216,16 +216,12 @@ defaults to Linux. Declare a capability only if `create` can honor it using
 `InstanceSpec.requirements`. OpenSandbox uses these defaults. For the isolation and
 filesystem capabilities the deployment supplies, narrow them according to the selected protocol.
 
-`flotilla probe` measures isolation through your `Platform` and reports it through its output and exit status; it writes nothing. A check your backend cannot express must raise `NotImplementedError`, which the probe records as not-shown. Never fabricate a success. See the [deployment guide](Deployment.md#isolation-measurement).
-
-The probe follows the normal [deployment guide](Deployment.md): build and push the storage and probe images, run `flotilla probe`, and read its output and exit status. Common checks use the Platform contract. Current independent ingress, execd authentication and privileged-runtime checks also use explicit OpenSandbox helpers; another backend must provide equivalent measured controls before those capabilities can be enabled. The probe's sandboxes go through the same create path as any client's: nothing is created with capabilities the config does not select.
-
 ## Testing
 
 1. **Unit tests without a platform.** Test request mapping and error classification with a mock transport, as the OpenSandbox tests do with `httpx.MockTransport` ([`tests/unit/test_opensandbox_platform.py`](../tests/unit/test_opensandbox_platform.py)). Cover lost create responses, timeouts during exec, unconfirmable interrupts, and rejected deletes.
 2. **Configuration.** Load a config with `backend = "<name>"` and check that table errors carry field paths and that `check` problems are reported. [`tests/unit/test_backends.py`](../tests/unit/test_backends.py) shows how to register a backend in a test the same way the real table is built.
 3. **Reference behavior.** `flotilla.testing.platform.FakePlatform` is an in-memory `Platform` used by Flotilla's own runtime tests. Compare its behavior to yours when a contract is unclear.
-4. **A real deployment.** Run `flotilla probe`, then open a single-service and a multi-service task with the [library quick start](Quick_Start.md), and confirm that `cleanup_report.clean` is true and that an independent listing of the platform shows no labeled instances afterwards.
+4. **A real deployment.** Open a single-service and a multi-service task with the [library quick start](Quick_Start.md), and confirm that `cleanup_report.clean` is true and that an independent listing of the platform shows no labeled instances afterwards.
 
 The opt-in real-platform contracts in `tests/contract/` currently construct OpenSandbox clients directly and do not yet run against third-party backends.
 
@@ -236,5 +232,5 @@ The opt-in real-platform contracts in `tests/contract/` currently construct Open
 - [ ] Labels are filterable by `list`, and the deployment's declared `[platform].list_visibility_s` holds.
 - [ ] `exec` uses exact argv, identity, cwd, and environment; timeouts are confirmed stopped; `attempt` is updated.
 - [ ] Only the requested volumes are mounted.
-- [ ] Egress policies and links are enforced, with positive and negative checks ([isolation measurement](Deployment.md#isolation-measurement)).
-- [ ] `flotilla probe` passes the required items, and a real run ends with a clean cleanup report.
+- [ ] Egress policies and links are enforced, checked from inside the sandboxes on the real platform.
+- [ ] A real run ends with a clean cleanup report.

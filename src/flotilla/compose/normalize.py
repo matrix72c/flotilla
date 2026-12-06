@@ -81,7 +81,7 @@ _REJECT: dict[str, tuple[Category, str]] = {
         "mixed: namespaced keys (`net.*`, `kernel.shm*`, `fs.mqueue.*`) affect only this sandbox, "
         "but the rest reach the host and its neighbours; the whole field is rejected",
     ),
-    "dns": ("docker-internal", "cluster DNS is fixed and always reachable; a task resolver would fight the policy"),
+    "dns": ("docker-internal", "the sandbox resolver is the platform's; a task resolver would fight the policy"),
     "dns_search": ("docker-internal", "the sandbox API exposes no resolver configuration"),
     "dns_opt": ("docker-internal", "the sandbox API exposes no resolver configuration"),
     "platform": ("docker-internal", "planning pins every image to a digest, which fixes its platform"),

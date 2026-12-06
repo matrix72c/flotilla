@@ -1,9 +1,9 @@
-"""The three things a deployment needs from outside the process that runs it.
+"""The two things a deployment needs from outside the process that runs it.
 
-`inspect` checks a dataset before anything is created, `probe` measures isolation, and `gc` cleans
-up after a launch that died. Everything else a deployment needs -- building the storage sandbox
-image -- is a function someone calls from their own code (`flotilla.storage_build`), because the
-caller already holds the platform config there and does not need a command to load it again.
+`inspect` checks a dataset before anything is created and `gc` cleans up after a launch that died.
+Everything else a deployment needs -- building the storage sandbox image -- is a function someone
+calls from their own code (`flotilla.storage_build`), because the caller already holds the platform
+config there and does not need a command to load it again.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
-from flotilla.capabilities import ISOLATION_PROPERTIES, PRIVILEGED_PROPERTIES, UNMEASURED
 from flotilla.config import ConfigError, PlatformConfig
 from flotilla.core.deletion import Deleter
 from flotilla.core.gc import Gc, GcReport
@@ -25,7 +24,6 @@ from flotilla.core.storage_sandbox import work_root
 from flotilla.core.volumes import LAUNCHES
 from flotilla.platform.base import FlotillaError
 from flotilla.platform.clock import SystemClock
-from flotilla.probe import probe_deployment
 
 #: What every command takes: the platform's TOML file, the same one the client loaded.
 CONFIG_HELP = "platform configuration file (TOML)"
@@ -54,40 +52,7 @@ def _build_parser() -> argparse.ArgumentParser:
     g.add_argument(
         "--launch", help="collect only this launch, skipping the two-observation wait (operator confirms it has exited)"
     )
-    p = sub.add_parser("probe", help="measure a deployment's isolation; nonzero exit means it was not demonstrated")
-    p.add_argument("--config", required=True, type=Path, help=CONFIG_HELP)
-    p.add_argument("--env", type=Path, help="explicit platform credential environment file")
-    p.add_argument("--image", help="explicit override of [probe].image (digest-pinned)")
     return parser
-
-
-async def _probe(args: argparse.Namespace) -> int:
-    """Measure isolation and print what held. Exit status is the verdict; nothing is written.
-
-    A client in another process cannot re-derive these observations, so they are not persisted and
-    not re-checked at startup: running this, and reading its exit status, is the gate.
-    """
-    cfg = PlatformConfig.from_toml(args.config)
-    evidence = await probe_deployment(cfg, image=args.image)
-
-    def line(name: str) -> None:
-        item = getattr(evidence, name)
-        print(f"{'held' if item.held else 'NOT SHOWN'}  {name}: {item.observed}")
-
-    for name in (*ISOLATION_PROPERTIES, "cleanup"):
-        line(name)
-    for name in ("container_security", *PRIVILEGED_PROPERTIES):
-        if getattr(evidence, name) != UNMEASURED:
-            line(name)
-    print(f"egress forms exercised: {', '.join(sorted(evidence.external_forms)) or 'none'}")
-    if evidence.implicit_egress:
-        print(f"reached without a policy allowing it: {', '.join(evidence.implicit_egress)}")
-    accepted = sorted(cfg.security.accept_insecure)
-    if accepted:
-        # check_isolation already refused anything missing that is not named here.
-        print(f"gaps this deployment accepts running without: {', '.join(accepted)}")
-    print("every isolation property held, except those accepted above")
-    return 0
 
 
 def _inspect(args: argparse.Namespace) -> int:
@@ -202,18 +167,9 @@ def _print_gc(report: GcReport) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    if getattr(args, "env", None) is not None:
-        from flotilla.deployment import load_env_file
-
-        try:
-            load_env_file(args.env)
-        except (OSError, ValueError) as exc:
-            print(exc, file=sys.stderr)
-            return 2
     handlers: dict[str, Callable[[argparse.Namespace], int]] = {
         "inspect": _inspect,
         "gc": lambda a: asyncio.run(_gc(a)),
-        "probe": lambda a: asyncio.run(_probe(a)),
     }
     try:
         return handlers[args.command](args)

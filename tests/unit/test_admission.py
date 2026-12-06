@@ -33,23 +33,9 @@ def test_multi_service_needs_link(caps: Capabilities) -> None:
     assert not _errors(_project({"init": {"image": "i", "network_mode": "none"}}), replace(caps, link=False))
 
 
-@pytest.mark.parametrize("internal", [False, True])
-def test_offline_services_reject_non_dns_exceptions(caps: Capabilities, internal: bool) -> None:
-    project = _project(
-        {} if internal else {"init": {"image": "i", "network_mode": "none"}},
-        networks={"default": {"internal": internal}},
-    )
-    dns = replace(caps, cluster_dns=("10.96.0.10",), implicit_egress=("10.96.0.10:53/udp,tcp",))
-    assert not _errors(project, dns)
-    extra = replace(dns, implicit_egress=(*dns.implicit_egress, "10.1.1.1:443/tcp"))
-    assert _errors(project, extra)
-
-
-def test_none_needs_ingress_but_no_network_preserves_peer_links(caps: Capabilities) -> None:
-    caps = replace(caps, inbound_isolation=False)
+def test_network_none_units_and_internal_networks_need_nothing_extra(caps: Capabilities) -> None:
     project = _project({"init": {"image": "i", "network_mode": "none"}})
-    assert _errors(project, caps)
-    assert not _errors(project, replace(caps, sandbox_ingress=True))
+    assert not _errors(project, caps)
     internal = _project({"db": {"image": "pg"}}, networks={"default": {"internal": True}})
     assert not _errors(internal, caps)
     assert plan_project(internal).external_units == frozenset()

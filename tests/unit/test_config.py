@@ -1,9 +1,9 @@
-"""`PlatformConfig`: load validation, isolation evidence checks, core/backend translation."""
+"""`PlatformConfig`: load validation and core/backend translation."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -12,7 +12,6 @@ from flotilla.config import ConfigError, PlatformConfig
 from flotilla.core.storage_sandbox import StorageSandboxSettings
 from flotilla.platform.base import ExternalPolicy
 from flotilla.testing.config import config, config_data
-from flotilla.testing.reports import evidence, no
 
 # ───────────────────────────── Loading ─────────────────────────────
 
@@ -187,45 +186,6 @@ def test_credential_from_environment_only() -> None:
     assert "ak:sk" not in str(exc.value)
 
 
-# ───────────────────────────── Checks against the isolation evidence ─────────────────────────────
-
-
-def test_fully_isolated_evidence_passes() -> None:
-    config().check_isolation(evidence())
-
-
-def test_collects_all_problems() -> None:
-    """One call reports every missing property, so an operator sees the whole gap at once."""
-    with pytest.raises(ConfigError) as exc:
-        config().check_isolation(evidence(exec_auth=no(), read_only=no(), cleanup=no()))
-    problems = exc.value.problems
-    assert any("exec_auth" in p and "accept_insecure" in p for p in problems)
-    assert any("read_only" in p for p in problems)
-    assert any("cleanup" in p for p in problems)
-
-
-def test_an_interrupted_probe_says_so() -> None:
-    """Without its notes the report reads as a platform lacking every property."""
-    with pytest.raises(ConfigError, match="probe interrupted") as exc:
-        config().check_isolation(evidence(exec_auth=no(), notes=("probe interrupted (FlotillaError)",)))
-    assert any("exec_auth" in p for p in exc.value.problems)
-
-
-def test_an_unexercised_external_form_is_a_problem() -> None:
-    """The probe allows and denies traffic for a form; a form it never tried proves nothing."""
-    with pytest.raises(ConfigError, match="allowlist"):
-        config().check_isolation(evidence(external_forms=frozenset({"none", "any"})))
-    config(network={"external": []}).check_isolation(evidence(external_forms=frozenset()))
-
-
-def test_security_gaps_require_explicit_acceptance_and_no_stale_entries() -> None:
-    gap = evidence(no_auto_mount=no())
-    config(security={"accept_insecure": ["no_auto_mount"]}).check_isolation(gap)
-    with pytest.raises(ConfigError, match="no_auto_mount"):
-        config().check_isolation(gap)
-    config(security={"accept_insecure": ["exec_auth"]}).check_isolation(evidence())
-
-
 def test_gc_window_must_exceed_declared_visibility() -> None:
     """The listing budget is a platform fact, so the timing is settled at load, not at gc time: the second of gc's
     two observations must see a unit created just after the first."""
@@ -393,8 +353,6 @@ def test_ingress_extension_is_explicit_and_requires_sandbox_id_linking() -> None
     data["opensandbox"]["network"]["link"] = "sandbox"
     cfg = PlatformConfig.from_mapping(data)
     assert cfg.network_settings().ingress == "sandbox"
-    assert cfg.platform_capabilities().sandbox_ingress
-    assert not PlatformConfig.from_mapping(config_data()).platform_capabilities().sandbox_ingress
 
 
 def test_transfer_scratch_is_a_writable_directory_outside_the_reserved_mounts() -> None:
@@ -447,50 +405,6 @@ def test_invalid_storage_sandbox_configuration_is_rejected(storage_sandbox: dict
 def test_anchor_and_management_keys_are_rejected(section: dict[str, Any]) -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         config(**section)
-
-
-def test_probe_inputs_are_config_not_capability_declarations() -> None:
-    cfg = config(probe={"image": "reg/probe@sha256:" + "1" * 64})
-    assert cfg.probe_settings().image == cfg.probe.image
-    with pytest.raises(ValidationError):
-        config(probe={"image": "reg/probe:latest"})
-    with pytest.raises(ValidationError):
-        config(probe={"link": True})
-
-
-@pytest.mark.parametrize(
-    ("service", "protocol", "port"),
-    [("echo", "tcp", 48080), ("echo", "udp", 48080), ("https", "tcp", 443), ("ntp", "udp", 123)],
-)
-def test_probe_service_config_roundtrip(
-    service: Literal["echo", "https", "ntp"], protocol: Literal["tcp", "udp"], port: int
-) -> None:
-    from flotilla.capabilities import ExternalTarget
-
-    target = {"host": "control.example.com", "port": port, "protocol": protocol, "service": service}
-    cfg = config(probe={"image": "reg/probe@sha256:" + "1" * 64, "external_targets": [target]})
-    restored = PlatformConfig.from_mapping(cfg.model_dump(mode="json"))
-    assert restored.probe == cfg.probe
-    assert restored.probe_settings().targets == (ExternalTarget("control.example.com", port, protocol, service),)
-
-
-@pytest.mark.parametrize("service,protocol", [("https", "udp"), ("ntp", "tcp"), ("http", "tcp")])
-def test_invalid_probe_service_config_is_rejected(service: str, protocol: str) -> None:
-    with pytest.raises(ValidationError):
-        config(
-            probe={
-                "external_targets": [
-                    {"host": "control.example.com", "port": 443, "protocol": protocol, "service": service}
-                ]
-            }
-        )
-
-
-def test_legacy_probe_target_defaults_to_echo() -> None:
-    cfg = config(
-        probe={"image": "reg/probe@sha256:" + "1" * 64, "external_targets": [{"host": "192.0.2.1", "port": 48080}]}
-    )
-    assert cfg.probe_settings().targets[0].service == "echo"
 
 
 def test_datasets_are_declared_by_runs_not_specs() -> None:

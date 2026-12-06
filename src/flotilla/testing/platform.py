@@ -37,7 +37,7 @@ from flotilla.platform.base import (
 from flotilla.platform.sandbox_root import BUSYBOX as _BUSYBOX
 
 # Kubernetes label value: empty, or starts and ends with an alphanumeric, with -_. allowed in between (length is checked
-# separately against the capability report).
+# separately against `Capabilities.max_label_value_len`).
 _LABEL_VALUE = re.compile(r"(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]*[A-Za-z0-9])?)?")
 
 # Programmable exec behavior: given instance iid and process spec, return the foreground execution result.
