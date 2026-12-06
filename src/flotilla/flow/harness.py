@@ -38,10 +38,13 @@ class Harness(Protocol):
     mounts: Sequence[SharedVolume]
 
     async def run(self, actor: ActorSpec, service: Service, out: Path) -> ActorReport:
-        """Register the Actor's Skills and MCP servers, start its process, wait, stop it at its timeout.
+        """Register the Actor's Skills and MCP servers, start its process and wait for it to end.
 
         `actor` has placeholders substituted and `user` as `uid:gid`; Skills are already in
-        `skills_dir`. Trajectory files go to `out`. A process that never started, a stop that
-        cannot be confirmed and any platform error are raised, not reported as `failed`.
+        `skills_dir`. Trajectory files go to `out`. The flow enforces `actor.timeout_sec`: at the limit
+        it cancels this call and stops every process started through `service`, and records the end
+        as `timeout`; a harness returns `completed`, `max_turns` or `failed`. A process that never
+        started, a stop that cannot be confirmed and any platform error are raised, not reported as
+        `failed`.
         """
         ...

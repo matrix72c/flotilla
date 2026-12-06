@@ -172,7 +172,8 @@ async def test_upload_dir_as_root_is_readable_by_every_identity(
 
 
 @pytest.mark.asyncio
-async def test_scripted_timeout_stops_only_the_process(tmp_path: Path, deployment: DeploymentFixture) -> None:
+async def test_cancelled_scripted_harness_stops_its_process(tmp_path: Path, deployment: DeploymentFixture) -> None:
+    """The flow enforces the Actor's limit by cancelling the harness; the scripted harness then stops its process."""
     cfg, platform, _ = deployment
     clock = ManualClock()
     harness = ScriptedHarness(
@@ -184,12 +185,14 @@ async def test_scripted_timeout_stops_only_the_process(tmp_path: Path, deploymen
         service = handle.service("main")
         iid = (await handle.info()).services[0].instance_id
         running = asyncio.create_task(harness.run(actor, service, tmp_path / "actor"))
-        report = await clock.run(running)
+        while ("start_process", iid) not in platform.log:
+            await asyncio.sleep(0.001)
+        await clock.advance(3)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
         assert harness.received == [actor]
-        assert report.reason == "timeout" and report.duration_sec == 3
         assert platform.file(iid, "/late") is None
-        assert platform.file(iid, "/logs/agent/scripted.log") == b"timeout"
-        assert (tmp_path / "actor/scripted.log").read_text() == "timeout"
         await handle.release()
         assert (
             platform.log.index(("start_process", iid))

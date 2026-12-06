@@ -17,11 +17,13 @@ from flotilla.compose.definition import load_definition
 from flotilla.config import PlatformConfig
 from flotilla.core.labels import ROLE, ROLE_UNIT, UNIT
 from flotilla.deployment import Deployment
-from flotilla.flow.harness import HarnessCapabilities
+from flotilla.flow.harness import ActorReport, HarnessCapabilities
 from flotilla.flow.run import Refused, RunConfig, run
 from flotilla.integrations.harbor import FlotillaEnvironment
 from flotilla.models.platform import InstanceHandle, InstanceSpec, ProcessSpec, SharedVolume, Topology
+from flotilla.models.task import ActorSpec
 from flotilla.platform.base import ErrorCategory, FlotillaError
+from flotilla.runtime.environment import Service
 from flotilla.runtime.types import AdmissionTimeout
 from flotilla.testing.harbor_local import attach_local_files
 from flotilla.testing.harness import Command, ScriptedHarness, Step, WaitFor, Write
@@ -93,7 +95,7 @@ class Case:
 
     async def play(self, **changes: Any) -> dict[str, Any]:
         async with self.deployment.client() as fleet:
-            await run(self.deployment, fleet, replace(self.config, **changes))
+            await run(self.deployment, fleet, replace(self.config, **changes), clock=self.clock)
         return json.loads((changes.get("output_dir", self.out) / "verdict.json").read_bytes())  # type: ignore[no-any-return]
 
     async def rejected(self, **changes: Any) -> Refused:
@@ -564,8 +566,51 @@ async def test_a_group_the_platform_does_not_admit_is_the_platform(case: Case) -
     assert v["retryable"] and v["reason"] == "no admission slot within 600s: active=64/64"
 
 
-async def test_a_harness_that_times_out_is_the_harness(case: Case) -> None:
-    """A bare `TimeoutError` is asyncio's own: in the actors phase it is the harness's wait for its agent."""
+async def test_the_flow_stops_what_a_timed_out_harness_left_running(case: Case) -> None:
+    """At an Actor's limit the flow cancels its harness and stops, with confirmation, every process the
+    harness started; the run is still graded."""
+    scripted = case.harness
+    left: dict[str, str] = {}
+
+    class Abandoning:
+        capabilities = scripted.capabilities
+        mounts = scripted.mounts
+
+        async def run(self, actor: ActorSpec, service: Service, out: Path) -> ActorReport:
+            if actor.name != "inspector":
+                return await scripted.run(actor, service, out)
+            process = await service.start_process(["abandoned-actor"])
+            left[case.units[actor.service]] = process.id
+
+            async def later() -> None:
+                # Time moves only once the picker is done, so only the inspector reaches its limit.
+                while (case.units["desk-a"], "/logs/agent/scripted.log") not in case.fs.files:
+                    await asyncio.sleep(0.001)
+                await case.clock.advance(120)
+
+            case.advance = asyncio.create_task(later())
+            await asyncio.Event().wait()  # never returns and never stops its own process
+            raise AssertionError("unreachable")
+
+    stopped: list[tuple[str, str]] = []
+    interrupt = case.platform.interrupt
+
+    async def recorded(handle: InstanceHandle, pid: str) -> None:
+        stopped.append((handle.iid, pid))
+        await interrupt(handle, pid)
+
+    case.patch.setattr(case.platform, "interrupt", recorded)
+    case.config = replace(case.config, harnesses=dict.fromkeys(case.scripts, Abandoning()))
+    v = await case.play()
+    assert v["status"] == "scored"
+    assert v["actors"]["inspector"] == {"reason": "timeout", "duration_sec": 120}
+    assert v["actors"]["picker"]["reason"] == "completed"
+    ((iid, pid),) = left.items()
+    assert (iid, pid) in stopped
+
+
+async def test_a_harness_that_raises_timeout_error_is_the_harness(case: Case) -> None:
+    """The flow enforces the Actors' limits; a `TimeoutError` out of a harness is the harness's own failure."""
 
     async def timed_out(*args: Any, **kwargs: Any) -> None:
         raise TimeoutError
@@ -573,7 +618,7 @@ async def test_a_harness_that_times_out_is_the_harness(case: Case) -> None:
     case.patch.setattr(case.harness, "run", timed_out)
     v = await case.play()
     infra(v, "actors", "harness")
-    assert v["retryable"] and v["reason"] == "the phase exceeded the Actor's timeout_sec (120 s)"
+    assert v["retryable"] is False and v["reason"] == "the harness raised TimeoutError"
 
 
 async def test_timeouts_replace_one_phase_budget(case: Case) -> None:
