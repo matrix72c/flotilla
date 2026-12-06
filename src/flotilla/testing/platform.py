@@ -774,8 +774,8 @@ class FakeRoot:
         data = self._platform.file(self._handle.iid, path) if kind == "file" else None
         return FileStat(mode, int(uid), int(gid), len(data or b""), kind)
 
-    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int = 0, gid: int = 0) -> None:
-        await self._platform.make_dir(self._handle, self._path(key), mode=mode, uid=uid, gid=gid)
+    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int | None = None, gid: int | None = None) -> None:
+        await self._platform.make_dir(self._handle, self._path(key), mode=mode, uid=uid or 0, gid=gid or 0)
 
     async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
         limit = self._platform.caps.max_transfer_bytes

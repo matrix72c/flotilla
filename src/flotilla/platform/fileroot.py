@@ -98,9 +98,9 @@ class FileRoot(Protocol):
         link points to instead of the link."""
         ...
 
-    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int = 0, gid: int = 0) -> None:
-        """Create directory `key` together with its missing parents, owned by `uid:gid` with `mode`. A directory
-        that exists keeps its mode and owner."""
+    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int | None = None, gid: int | None = None) -> None:
+        """Create directory `key` together with its missing parents, with `mode`, owned by `uid:gid` or, when not
+        given, by the root's default owner (root in a sandbox). A directory that exists keeps its mode and owner."""
         ...
 
     async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
@@ -271,8 +271,12 @@ class LocalRoot:
             return None
         return FileStat(stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid, info.st_size, _kind(info.st_mode))
 
-    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int = 0, gid: int = 0) -> None:
-        await owned_io(_make_dir, self._local(key), mode, uid, gid)
+    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int | None = None, gid: int | None = None) -> None:
+        path = self._local(key)
+        if uid is None and gid is None:
+            await owned_io(path.mkdir, mode=mode, parents=True, exist_ok=True)
+            return
+        await owned_io(_make_dir, path, mode, os.getuid() if uid is None else uid, os.getgid() if gid is None else gid)
 
     async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
         await owned_io(_put_file, self._local(key), data, mode, uid, gid)

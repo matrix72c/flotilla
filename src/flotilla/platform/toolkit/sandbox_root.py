@@ -132,8 +132,8 @@ class SandboxRoot:
         """Absolute path of `key` inside the sandbox."""
         return posixpath.join(self.prefix, *key_parts(key))
 
-    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int = 0, gid: int = 0) -> None:
-        await self._make_dir(self.path(key), mode, uid, gid)
+    async def mkdir(self, key: str, *, mode: int = 0o755, uid: int | None = None, gid: int | None = None) -> None:
+        await self._make_dir(self.path(key), mode, uid or 0, gid or 0)
 
     async def remove(self, key: str) -> None:
         if not key:
