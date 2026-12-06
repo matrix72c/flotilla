@@ -13,11 +13,13 @@ from flotilla.verifier import Infra, Result
 
 Status = Literal["scored", "infra", "invalid"]
 Phase = Literal["environment", "setup", "actors", "collect", "verify"]
+#: Whose code failed: the task's own definition, scripts and tests; a harness; the platform; the flow itself.
+Origin = Literal["task", "harness", "platform", "flow"]
 
 
 @dataclass(frozen=True)
 class Verdict:
-    """`rewards`, `by_actor` and `evidence` only when scored; `phase`, `reason` only when not."""
+    """`rewards`, `by_actor` and `evidence` only when scored; `phase`, `origin`, `reason` only when not."""
 
     status: Status
     task_hash: str
@@ -26,14 +28,18 @@ class Verdict:
     by_actor: Mapping[str, Mapping[str, float]] | None = None
     evidence: Any = None
     phase: Phase | None = None
+    origin: Origin | None = None
     reason: str | None = None
     retryable: bool | None = None  # infra only
     overrides: Mapping[str, Any] | None = None
     timeout_multiplier: float | None = None
+    timeouts: Mapping[str, float] | None = None
 
     def write(self, path: Path) -> None:
         if self.status == "scored":
-            if self.rewards is None or any(v is not None for v in (self.phase, self.reason, self.retryable)):
+            if self.rewards is None or any(
+                v is not None for v in (self.phase, self.origin, self.reason, self.retryable)
+            ):
                 raise ValueError("scored verdict requires rewards and no failure fields")
             try:
                 Result(self.rewards, self.by_actor, self.evidence)
@@ -44,8 +50,8 @@ class Verdict:
         else:
             if any(v is not None for v in (self.rewards, self.by_actor, self.evidence)):
                 raise ValueError("unscored verdict cannot carry grading results")
-            if self.phase is None or not self.reason:
-                raise ValueError("unscored verdict requires phase and reason")
+            if self.phase is None or self.origin is None or not self.reason:
+                raise ValueError("unscored verdict requires phase, origin and reason")
             if (self.status == "infra") != (self.retryable is not None):
                 raise ValueError("only infra verdicts carry a retry decision")
         record = {k: v for k, v in asdict(self).items() if v is not None}

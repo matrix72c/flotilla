@@ -13,19 +13,21 @@ from harbor.models.task.task import Task
 from harbor.models.trial.paths import TrialPaths
 from harbor.verifier.verifier import Verifier
 
+from flotilla.compose.definition import load_definition
 from flotilla.config import PlatformConfig
 from flotilla.core.labels import ROLE, ROLE_UNIT, UNIT
 from flotilla.deployment import Deployment
 from flotilla.flow.harness import HarnessCapabilities
-from flotilla.flow.run import RunConfig, run
+from flotilla.flow.run import Refused, RunConfig, run
 from flotilla.integrations.harbor import FlotillaEnvironment
 from flotilla.models.platform import InstanceHandle, InstanceSpec, ProcessSpec, SharedVolume, Topology
 from flotilla.platform.base import ErrorCategory, FlotillaError
+from flotilla.runtime.types import AdmissionTimeout
 from flotilla.testing.harbor_local import attach_local_files
 from flotilla.testing.harness import Command, ScriptedHarness, Step, WaitFor, Write
 from flotilla.testing.planning import APP, FakeConfigs
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
-from flotilla.testing.protocol_task import COLLECT, INSPECT, LEDGER, PICK, Warehouse, write_warehouse_task
+from flotilla.testing.protocol_task import COLLECT, INSPECT, LEDGER, PICK, SETUP, Warehouse, write_warehouse_task
 from flotilla.testing.runtime import deployment as runtime_deployment
 
 pytestmark = pytest.mark.asyncio
@@ -94,13 +96,14 @@ class Case:
             await run(self.deployment, fleet, replace(self.config, **changes))
         return json.loads((changes.get("output_dir", self.out) / "verdict.json").read_bytes())  # type: ignore[no-any-return]
 
-    async def rejected(self, **changes: Any) -> None:
+    async def rejected(self, **changes: Any) -> Refused:
         async with self.deployment.client() as fleet:
             creates = self.platform.calls["create"]
-            with pytest.raises(ValueError):
+            with pytest.raises(Refused) as refused:
                 await run(self.deployment, fleet, replace(self.config, **changes))
             assert self.platform.calls["create"] == creates
         assert not (self.out / "verdict.json").exists()
+        return refused.value
 
     def never_finish(self, seconds: float, *, lose_process: bool = False) -> None:
         def both_ready() -> bool:
@@ -141,8 +144,8 @@ def score(verdict: dict[str, Any], packed: int, released: int) -> None:
     assert verdict["rewards"] == {"packed": packed, "released": released, "reward": packed * released}
 
 
-def infra(verdict: dict[str, Any], phase: str) -> None:
-    assert verdict["status"] == "infra" and verdict["phase"] == phase
+def infra(verdict: dict[str, Any], phase: str, origin: str) -> None:
+    assert verdict["status"] == "infra" and verdict["phase"] == phase and verdict["origin"] == origin
     assert "rewards" not in verdict
 
 
@@ -379,14 +382,14 @@ async def test_unobservable_is_not_zero(case: Case, fault: str) -> None:
             return await read(h, path)
 
         case.patch.setattr(case.platform, "read_file", unreadable)
-    infra(await case.play(), "actors" if fault == "stop" else "collect")
+    infra(await case.play(), "actors" if fault == "stop" else "collect", "platform")
 
 
 async def test_separate_missing_ledger_is_infra(case: Case) -> None:
     case.separate()
     (case.task / "tests/collect.py").write_text(COLLECT[: COLLECT.rindex('    await ctx.service("warehouse")')])
     v = await case.play()
-    infra(v, "verify")
+    infra(v, "verify", "task")
     assert "ledger missing" in v["reason"]
 
 
@@ -396,18 +399,19 @@ async def test_setup_timeout(case: Case) -> None:
         "import asyncio\nasync def setup(ctx):\n    await asyncio.Event().wait()\n"
     )
     v = await case.play()
-    infra(v, "setup")
+    infra(v, "setup", "task")
     assert v["retryable"] and not case.harness.received
 
 
 async def test_nonexistent_actor_service(case: Case) -> None:
     case.edit("task.toml", 'service = "desk-a"', 'service = "missing"')
-    await case.rejected()
+    assert (await case.rejected()).origin == "task"
 
 
 async def test_inspector_requires_header_capability(case: Case) -> None:
     limited = ScriptedHarness(case.scripts, case.platform, capabilities=replace(CAPS, mcp_headers=False))
-    await case.rejected(harnesses={"picker": case.harness, "inspector": limited})
+    refused = await case.rejected(harnesses={"picker": case.harness, "inspector": limited})
+    assert refused.origin == "harness"
 
 
 async def test_each_actor_mounts_its_bound_runtime(case: Case) -> None:
@@ -458,7 +462,7 @@ async def test_instruction_override_cannot_leave_package(case: Case) -> None:
 async def test_invalid_reward_file_is_not_zero(case: Case, payload: str) -> None:
     case.harbor(f"printf '%s' '{payload}' >logs/verifier/reward.json")
     v = await case.play()
-    infra(v, "verify")
+    infra(v, "verify", "task")
     assert v["retryable"] is False
 
 
@@ -497,8 +501,8 @@ async def test_resources_override_the_units_named(case: Case) -> None:
 
 
 async def test_resources_name_defined_services_only(case: Case) -> None:
-    await case.rejected(resources={"nobody": {"cpus": "2"}})
-    await case.rejected(resources={"desk-a": {"gpus": "1"}})
+    assert (await case.rejected(resources={"nobody": {"cpus": "2"}})).origin == "flow"
+    assert (await case.rejected(resources={"desk-a": {"gpus": "1"}})).origin == "flow"
 
 
 async def test_named_actor_user_is_resolved_in_its_service(case: Case) -> None:
@@ -513,4 +517,86 @@ async def test_named_actor_user_is_resolved_in_its_service(case: Case) -> None:
 async def test_unresolvable_actor_user_is_invalid(case: Case) -> None:
     case.edit("task.toml", 'service = "desk-a"', 'service = "desk-a"\nuser = "nobody"')
     v = await case.play()
-    assert v["status"] == "invalid" and v["phase"] == "actors"
+    assert v["status"] == "invalid" and (v["phase"], v["origin"]) == ("actors", "task")
+
+
+async def test_task_script_error_is_the_tasks(case: Case) -> None:
+    (case.task / "tests/setup.py").write_text(
+        "async def setup(ctx):\n    raise RuntimeError('cannot reach the target database')\n"
+    )
+    v = await case.play()
+    assert (v["status"], v["phase"], v["origin"], v["retryable"]) == ("infra", "setup", "task", False)
+    assert v["reason"] == "RuntimeError: cannot reach the target database"
+
+
+async def test_harness_error_is_the_harness(case: Case) -> None:
+    async def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("harness crashed")
+
+    case.patch.setattr(case.harness, "run", broken)
+    v = await case.play()
+    assert (v["status"], v["phase"], v["origin"], v["retryable"]) == ("infra", "actors", "harness", False)
+
+
+async def test_flow_error_is_the_flow(case: Case) -> None:
+    async def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("flow bug")
+
+    case.patch.setattr("flotilla.flow.run._upload_skills", broken)
+    v = await case.play()
+    assert (v["status"], v["phase"], v["origin"], v["retryable"]) == ("infra", "environment", "flow", False)
+
+
+async def test_a_group_the_platform_does_not_admit_is_the_platform(case: Case) -> None:
+    async def no_slot(*args: Any, **kwargs: Any) -> None:
+        raise AdmissionTimeout("no admission slot within 600s: active=64/64")
+
+    case.patch.setattr("flotilla.flow.run._open", no_slot)
+    v = await case.play()
+    infra(v, "environment", "platform")
+    assert v["retryable"] and v["reason"] == "no admission slot within 600s: active=64/64"
+
+
+async def test_a_harness_that_times_out_is_the_harness(case: Case) -> None:
+    """A bare `TimeoutError` is asyncio's own: in the actors phase it is the harness's wait for its agent."""
+
+    async def timed_out(*args: Any, **kwargs: Any) -> None:
+        raise TimeoutError
+
+    case.patch.setattr(case.harness, "run", timed_out)
+    v = await case.play()
+    infra(v, "actors", "harness")
+    assert v["retryable"] and v["reason"] == "the phase exceeded the Actor's timeout_sec (120 s)"
+
+
+async def test_timeouts_replace_one_phase_budget(case: Case) -> None:
+    setup = case.task / "tests/setup.py"
+    setup.write_text("import asyncio\nasync def setup(ctx):\n    await asyncio.Event().wait()\n")
+    v = await case.play(timeouts={"setup": 0.05})
+    infra(v, "setup", "task")
+    assert v["retryable"] and v["reason"] == "the phase exceeded its budget (0.05 s)"
+    assert v["timeouts"] == {"setup": 0.05}
+    # A budget is this run's setting, not part of the task: the hash stays the task's own.
+    setup.write_text(SETUP)
+    v = await case.play(timeouts={"verify": 30}, output_dir=case.tmp / "verify")
+    score(v, 1, 1)
+    assert v["timeouts"] == {"verify": 30}
+    assert v["task_hash"] == load_definition(case.task, params=case.config.params).task_hash
+
+
+@pytest.mark.parametrize("timeouts", [{"actors": 5}, {"setup": 0}, {"collect": "30"}])
+async def test_bad_timeouts_are_refused(case: Case, timeouts: dict[str, Any]) -> None:
+    assert (await case.rejected(timeouts=timeouts)).origin == "flow"
+
+
+@pytest.mark.parametrize(
+    ("category", "origin"), [(ErrorCategory.SERVICE, "task"), (ErrorCategory.TRANSIENT, "platform")]
+)
+async def test_runtime_error_origin_follows_its_category(case: Case, category: ErrorCategory, origin: str) -> None:
+    async def failing(fleet: Any, group: Any, run_id: str) -> Any:
+        raise FlotillaError("warehouse: did not come up", stage="start", category=category, retryable=True)
+
+    case.patch.setattr("flotilla.flow.run._open", failing)
+    v = await case.play()
+    infra(v, "environment", origin)
+    assert v["reason"] == "FlotillaError: warehouse: did not come up"

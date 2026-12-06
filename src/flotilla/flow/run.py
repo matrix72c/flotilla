@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from harbor.models.task.config import EnvironmentConfig, MCPServerConfig, NetworkMode
 from harbor.models.task.paths import TaskPaths
@@ -19,9 +19,9 @@ from flotilla.compose.task import TaskError, load_environment
 from flotilla.config import PlatformConfig
 from flotilla.deployment import Deployment
 from flotilla.flow.harness import ActorReport, Harness, HarnessCapabilities
-from flotilla.flow.verdict import Phase, Verdict
+from flotilla.flow.verdict import Origin, Phase, Verdict
 from flotilla.models.plan import ExecContext, TrialPlan
-from flotilla.models.platform import FlotillaError, SharedVolume
+from flotilla.models.platform import ErrorCategory, FlotillaError, SharedVolume
 from flotilla.models.task import ActorSpec, TaskDefinition
 from flotilla.platform.sandbox_root import BUSYBOX
 from flotilla.runtime.client import Flotilla, with_options
@@ -35,6 +35,14 @@ from flotilla.verifier.load import ScriptError, load_script
 _logger = logging.getLogger(__name__)
 
 ScriptPhase = Literal["setup", "collect", "verify"]
+
+
+class Refused(ValueError):
+    """A planning error, raised before anything is created; `origin` is whose it is, as in a verdict."""
+
+    def __init__(self, message: str, *, origin: Origin = "task") -> None:
+        super().__init__(message)
+        self.origin = origin
 
 
 class _TaskFault(ValueError):
@@ -53,6 +61,7 @@ class RunConfig:
     resources: Mapping[str, Mapping[str, str]] = field(default_factory=dict)  # service -> cpus, memory_mb
     overrides: Mapping[str, Any] = field(default_factory=dict)
     timeout_multiplier: float | None = None
+    timeouts: Mapping[str, float] = field(default_factory=dict)  # setup, collect, verify -> seconds
 
 
 @dataclass(frozen=True)
@@ -75,7 +84,7 @@ class _Plans:
 async def run(deployment: Deployment, fleet: Flotilla, config: RunConfig) -> Verdict:
     """Plan, run and grade the task; write `verdict.json` and return it.
 
-    A planning error raises before anything is created and writes nothing. Cancellation cleans
+    A planning error raises `Refused` before anything is created and writes nothing. Cancellation cleans
     up and writes nothing. The verdict is written before the container groups are released: a
     failed release is a run error and does not change what was written.
     """
@@ -97,21 +106,25 @@ async def run(deployment: Deployment, fleet: Flotilla, config: RunConfig) -> Ver
 
 
 def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
-    """Refuse everything that needs no sandbox, as `ValueError`, before anything is created."""
+    """Refuse everything that needs no sandbox, as `Refused`, before anything is created."""
     platform = deployment.config
     params = {**platform.runtime_params, **config.params}
-    definition = load_definition(
-        config.task, params=params, overrides=config.overrides, timeout_multiplier=config.timeout_multiplier
-    )
+    _check_timeouts(config.timeouts)
+    try:
+        definition = load_definition(
+            config.task, params=params, overrides=config.overrides, timeout_multiplier=config.timeout_multiplier
+        )
+    except TaskError as exc:
+        raise Refused(str(exc)) from exc
     actors = {actor.name: actor for actor in definition.actors}
     if set(config.harnesses) != set(actors):
-        raise ValueError(f"harnesses must bind each Actor once; this task's are {sorted(actors)}")
+        raise Refused(f"harnesses must bind each Actor once; this task's are {sorted(actors)}", origin="flow")
     for name, actor in actors.items():
         _check_capabilities(name, actor, config.harnesses[name].capabilities)
     try:
         definition = _bound(definition, params)
     except KeyError as exc:
-        raise ValueError(f"environment: ${{{exc.args[0]}}} has no value in params and no default") from None
+        raise Refused(f"environment: ${{{exc.args[0]}}} has no value in params and no default") from None
 
     resources = _resources(config.resources)
     mounts = {actor.service: tuple(config.harnesses[actor.name].mounts) for actor in definition.actors}
@@ -128,7 +141,7 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
         implicit_main=definition.harbor_form,
     )
     if run.plan.agent_or_none is None and (definition.collect is None or definition.verify is None):
-        raise ValueError(
+        raise Refused(
             "the built-in collect and verify address the agent service `main`; a task that declares its own "
             "Actors writes tests/collect.py and tests/verify.py"
         )
@@ -141,7 +154,7 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
         )
     unknown = set(resources) - set(run.plan.units) - set(verifier.plan.units if verifier else ())
     if unknown:
-        raise ValueError(f"resources name services the task does not define: {sorted(unknown)}")
+        raise Refused(f"resources name services the task does not define: {sorted(unknown)}", origin="flow")
     return _Plans(definition, run, verifier, params, platform)
 
 
@@ -166,10 +179,10 @@ def _group(
             compose_environment=params,
             implicit_main=implicit_main,
         )
-    except TaskError:
-        raise
+    except TaskError as exc:
+        raise Refused(str(exc)) from exc
     except (ValueError, OSError, RuntimeError) as exc:
-        raise ValueError(f"environment: {exc}") from exc
+        raise Refused(f"environment: {exc}") from exc
     try:
         plan = deployment.plan_environment(task, definition.path)
         known = set(plan.units)
@@ -182,21 +195,25 @@ def _group(
         )
         plan.validate()
     except ValueError as exc:
-        raise ValueError(f"{task.name} does not resolve to a consistent trial: {exc}") from exc
+        raise Refused(f"{task.name} does not resolve to a consistent trial: {exc}") from exc
     return _Group(plan, environment)
 
 
 def _check_capabilities(name: str, actor: ActorSpec, capabilities: HarnessCapabilities) -> None:
     """An Actor may not ask its harness for what the harness cannot give."""
     if actor.skills and not capabilities.skills:
-        raise ValueError(f"actors.{name}: runs Skills, which its harness does not support")
+        raise Refused(f"actors.{name}: runs Skills, which its harness does not support", origin="harness")
     for server in actor.mcp_servers:
         if server.transport not in capabilities.mcp_transports:
-            raise ValueError(
-                f"actors.{name}: MCP server {server.name!r} uses {server.transport}, which its harness cannot run"
+            raise Refused(
+                f"actors.{name}: MCP server {server.name!r} uses {server.transport}, which its harness cannot run",
+                origin="harness",
             )
         if server.headers and not capabilities.mcp_headers:
-            raise ValueError(f"actors.{name}: MCP server {server.name!r} sends headers, which its harness cannot send")
+            raise Refused(
+                f"actors.{name}: MCP server {server.name!r} sends headers, which its harness cannot send",
+                origin="harness",
+            )
 
 
 def _resources(requested: Mapping[str, Mapping[str, str]]) -> dict[str, dict[str, str]]:
@@ -204,12 +221,26 @@ def _resources(requested: Mapping[str, Mapping[str, str]]) -> dict[str, dict[str
     overrides = {}
     for service, values in requested.items():
         if unknown := set(values) - {"cpus", "memory_mb"}:
-            raise ValueError(f"resources.{service}: only cpus and memory_mb, got {sorted(unknown)}")
+            raise Refused(f"resources.{service}: only cpus and memory_mb, got {sorted(unknown)}", origin="flow")
         overrides[service] = {
             **({"cpu": str(values["cpus"])} if "cpus" in values else {}),
             **({"memory": f"{values['memory_mb']}MiB"} if "memory_mb" in values else {}),
         }
     return overrides
+
+
+def _check_timeouts(requested: Mapping[str, Any]) -> None:
+    """`timeouts.<phase>` = a budget in seconds, replacing `[verifier].timeout_sec` for that one phase."""
+    for phase, budget in requested.items():
+        valid = phase in get_args(ScriptPhase) and type(budget) in (int, float) and budget > 0
+        if not valid:
+            raise Refused(f"timeouts.{phase}: setup, collect or verify, each in positive seconds", origin="flow")
+
+
+def _budgets(definition: TaskDefinition, config: RunConfig) -> dict[str, float]:
+    """Each script phase's budget: the run's own for that phase, else the task's `[verifier].timeout_sec`."""
+    default = definition.config.verifier.timeout_sec
+    return {phase: config.timeouts.get(phase, default) for phase in get_args(ScriptPhase)}
 
 
 def _bound(definition: TaskDefinition, params: Mapping[str, str]) -> TaskDefinition:
@@ -245,19 +276,24 @@ def _bound(definition: TaskDefinition, params: Mapping[str, str]) -> TaskDefinit
 async def _execute(fleet: Flotilla, config: RunConfig, plans: _Plans, groups: list[Environment]) -> Verdict:
     definition, out = plans.definition, config.output_dir
     task = definition.config
-    timeout = task.verifier.timeout_sec
+    budgets = _budgets(definition, config)
     actors = {actor.name: actor.service for actor in definition.actors}
     reports: dict[str, ActorReport] = {}
     phase: Phase = "environment"
+    running: Origin = "flow"  # whose code is executing; set while the runtime, a task script or a harness runs
     try:
+        running = "platform"
         environment = await _open(fleet, plans.run, config.run_id)
         groups.append(environment)
+        running = "flow"
         for actor in definition.actors:
             await _upload_skills(environment.service(actor.service), actor)
 
         phase = "setup"
         if definition.setup is not None:
-            await _run_script("setup", definition.setup, environment, definition, actors, out, timeout)
+            running = "task"
+            await _run_script("setup", definition.setup, environment, definition, actors, out, budgets["setup"])
+            running = "flow"
 
         phase = "actors"
         specs = [
@@ -273,39 +309,52 @@ async def _execute(fleet: Flotilla, config: RunConfig, plans: _Plans, groups: li
         acting = task.agent.network_mode or declared
         if acting != declared:
             await environment.set_internet(acting is NetworkMode.PUBLIC)
+        running = "harness"
         async with asyncio.TaskGroup() as children:
             for actor in specs:
                 children.create_task(_act(config.harnesses[actor.name], actor, environment, out, reports))
+        running = "flow"
 
         phase = "collect"
         grading = task.verifier.network_mode or declared
         if grading != acting:
             await environment.set_internet(grading is NetworkMode.PUBLIC)
         if definition.collect is not None:
-            await _run_script("collect", definition.collect, environment, definition, actors, out, timeout)
+            running = "task"
+            await _run_script("collect", definition.collect, environment, definition, actors, out, budgets["collect"])
+            running = "flow"
         else:
-            await asyncio.wait_for(harbor_collect(definition, environment, out, config=plans.platform), timeout)
+            await asyncio.wait_for(
+                harbor_collect(definition, environment, out, config=plans.platform), budgets["collect"]
+            )
 
         phase = "verify"
         if plans.verifier is not None:
             # The run group and the verifier group never exist at the same time.
             await environment.release()
             groups.remove(environment)
+            running = "platform"
             environment = await _open(fleet, plans.verifier, config.run_id)
             groups.append(environment)
+            running = "flow"
             if grading != plans.verifier.environment.network_mode:
                 await environment.set_internet(grading is NetworkMode.PUBLIC)
         if definition.verify is not None:
-            graded = await _run_script("verify", definition.verify, environment, definition, actors, out, timeout)
+            running = "task"
+            graded = await _run_script(
+                "verify", definition.verify, environment, definition, actors, out, budgets["verify"]
+            )
+            running = "flow"
             if not isinstance(graded, Result):
                 raise _TaskFault(f"tests/verify.py returned {type(graded).__name__}; it must return ctx.result(...)")
             result = graded
         else:
             result = await asyncio.wait_for(
-                harbor_verify(definition, environment, out, config=plans.platform, timeout=timeout), timeout
+                harbor_verify(definition, environment, out, config=plans.platform, timeout=budgets["verify"]),
+                budgets["verify"],
             )
     except Exception as failure:
-        return _unscored(config, definition, reports, phase, failure)
+        return _unscored(config, definition, reports, phase, running, failure)
     return Verdict(
         "scored",
         definition.task_hash,
@@ -315,6 +364,7 @@ async def _execute(fleet: Flotilla, config: RunConfig, plans: _Plans, groups: li
         result.evidence,
         overrides=config.overrides or None,
         timeout_multiplier=config.timeout_multiplier,
+        timeouts=dict(config.timeouts) or None,
     )
 
 
@@ -414,34 +464,66 @@ def _bind_server(server: MCPServerConfig, params: Mapping[str, str]) -> MCPServe
 
 
 def _unscored(
-    config: RunConfig, definition: TaskDefinition, reports: Mapping[str, ActorReport], phase: Phase, failure: Exception
+    config: RunConfig,
+    definition: TaskDefinition,
+    reports: Mapping[str, ActorReport],
+    phase: Phase,
+    running: Origin,
+    failure: Exception,
 ) -> Verdict:
-    """The run's failure as its verdict: a task error is `invalid`, everything else is `infra`."""
+    """The run's failure as its verdict: a task error is `invalid`, everything else is `infra`.
+
+    `origin` is whose code failed. What was raised says it for an `Infra`, an unknown service, a
+    script that does not load and a runtime error; a timeout says it by the phase and the code that
+    was executing, `running`; for any other exception that code is all there is.
+    """
     exc = _cause(failure)
     retryable: bool | None
+    origin: Origin
     match exc:
         case Infra() as raised:
             reason, retryable = raised.reason, raised.retryable
+            origin = "platform" if raised.retryable else "task"
         case UnknownService() | ScriptError() | _TaskFault():
-            reason, retryable = str(exc), None
+            reason, retryable, origin = str(exc), None, "task"
         case TimeoutError():
-            budget = definition.config.verifier.timeout_sec
-            detail = str(exc) or f"the phase exceeded [verifier].timeout_sec ({budget:g} s)"
-            reason, retryable = detail, True
-        case FlotillaError() | CleanupError():
+            retryable = True
+            if running == "platform":
+                # A group was being opened: the platform admitted no slot for it, or did not start it in time.
+                origin, reason = "platform", str(exc) or "the environment did not open in time"
+            elif phase == "actors":
+                # The flow gives the actors no budget of its own: a harness that lets one escape ran out of
+                # its Actor's own `timeout_sec`.
+                limits = {actor.timeout_sec for actor in definition.actors}
+                limit = next(iter(limits)) if len(limits) == 1 else None
+                spent = "ran out of time" if limit is None else f"exceeded the Actor's timeout_sec ({limit:g} s)"
+                origin, reason = "harness", str(exc) or f"the phase {spent}"
+            elif budget := _budgets(definition, config).get(phase):
+                origin, reason = "task", str(exc) or f"the phase exceeded its budget ({budget:g} s)"
+            else:
+                origin, reason = running, str(exc) or "the phase ran out of time"
+        case FlotillaError() as raised:
+            # The core files a service that does not come up, or exits against its restart policy, under
+            # SERVICE: the task's own fault, not the platform's.
+            origin = "task" if raised.category is ErrorCategory.SERVICE else "platform"
+            reason, retryable = f"{type(exc).__name__}: {exc}", True
+        case CleanupError():
+            origin = "platform"
             reason, retryable = f"{type(exc).__name__}: {exc}", True
         case _:
             _logger.error("flow: the %s phase raised", phase, exc_info=failure)
-            reason, retryable = f"{type(exc).__name__}: {exc}", False
+            reason, retryable, origin = f"{type(exc).__name__}: {exc}", False, running
     return Verdict(
         "infra" if retryable is not None else "invalid",
         definition.task_hash,
         reports,
         phase=phase,
+        origin=origin,
         reason=reason,
         retryable=retryable,
         overrides=config.overrides or None,
         timeout_multiplier=config.timeout_multiplier,
+        timeouts=dict(config.timeouts) or None,
     )
 
 

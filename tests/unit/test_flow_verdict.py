@@ -9,9 +9,10 @@ from flotilla.flow.verdict import Verdict
 
 def test_infra_before_first_actor_has_no_score(tmp_path: Path) -> None:
     path = tmp_path / "verdict.json"
-    Verdict("infra", "hash", phase="environment", reason="unavailable", retryable=True).write(path)
+    Verdict("infra", "hash", phase="environment", origin="platform", reason="unavailable", retryable=True).write(path)
     assert json.loads(path.read_bytes()) == {
         "actors": {},
+        "origin": "platform",
         "phase": "environment",
         "reason": "unavailable",
         "retryable": True,
@@ -42,10 +43,12 @@ def test_nonfinite_score_is_not_published(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "verdict",
     [
-        Verdict("infra", "h", rewards={"reward": 0}, phase="verify", reason="lost", retryable=True),
+        Verdict("infra", "h", rewards={"reward": 0}, phase="verify", origin="platform", reason="lost", retryable=True),
         Verdict("infra", "h", phase="setup", reason="timeout"),
         Verdict("invalid", "h", phase="verify", reason="wrong signature", retryable=False),
         Verdict("invalid", "h", reason="unknown service"),
+        Verdict("invalid", "h", phase="verify", reason="wrong signature"),
+        Verdict("scored", "h", rewards={"reward": 1}, origin="task"),
         Verdict("scored", "h"),
         Verdict("scored", "h", rewards={"reward": 1}, reason="lost"),
         Verdict("scored", "h", rewards={"reward": 1}, by_actor={"unknown": {"reward": 1}}),
@@ -61,12 +64,21 @@ def test_inconsistent_verdict_leaves_previous_result_untouched(tmp_path: Path, v
 
 def test_invalid_verdict_records_explicit_empty_overrides(tmp_path: Path) -> None:
     path = tmp_path / "verdict.json"
-    Verdict("invalid", "h", phase="setup", reason="unknown service", overrides={}).write(path)
+    Verdict("invalid", "h", phase="setup", origin="task", reason="unknown service", overrides={}).write(path)
     assert json.loads(path.read_bytes()) == {
         "status": "invalid",
         "task_hash": "h",
         "actors": {},
+        "origin": "task",
         "phase": "setup",
         "reason": "unknown service",
         "overrides": {},
     }
+
+
+def test_timeouts_are_written_only_when_the_run_sets_them(tmp_path: Path) -> None:
+    path = tmp_path / "verdict.json"
+    Verdict("scored", "h", rewards={"reward": 1}, timeouts={"setup": 60}).write(path)
+    assert json.loads(path.read_bytes())["timeouts"] == {"setup": 60}
+    Verdict("scored", "h", rewards={"reward": 1}).write(path)
+    assert "timeouts" not in json.loads(path.read_bytes())
