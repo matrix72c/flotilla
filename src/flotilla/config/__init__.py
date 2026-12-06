@@ -42,6 +42,7 @@ from flotilla.core.runtime import MonitorSettings
 from flotilla.core.trial import TrialSettings
 from flotilla.platform.base import (
     DEVICES,
+    SECURITY_OPTIONS,
     WORK_ROOT,
     Capabilities,
     Clock,
@@ -253,12 +254,12 @@ class PlatformConfig(_Model):
             link_max_members=facts.link_max_members,
             external_forms=frozenset({"none", "any", "allowlist"}),
             shared_volume=True,
-            privileged_runtime=True,
+            privileged=True,
             devices=frozenset(DEVICES),
             readonly_rootfs=True,
             native_tmpfs=True,
             shm_size=True,
-            container_security=True,
+            security=SECURITY_OPTIONS,
         )
         return backend_of(self.backend).capabilities(self.backend_settings, self, caps)
 

@@ -32,6 +32,7 @@ from flotilla.platform.opensandbox.filesystem import parse_effective, parse_secu
 from flotilla.platform.opensandbox.http import Http
 from flotilla.platform.opensandbox.main import PLACEHOLDER_ENTRYPOINT
 from flotilla.platform.opensandbox.network import compile_policy
+from flotilla.platform.opensandbox.privileged import privileged_runtime, requested_security
 from flotilla.platform.opensandbox.storage import compile_volumes
 
 PAGE_SIZE = 100  # 10-api-usage.md §4 (batch filtering / pagination): the maximum pageSize
@@ -211,6 +212,7 @@ class Lifecycle(_State):
         return await self._create(spec)
 
     async def _create(self, spec: InstanceSpec) -> InstanceHandle:
+        security = requested_security(spec)
         unit = _Unit(
             external=spec.external,
             token=secrets.token_urlsafe(32),
@@ -219,11 +221,11 @@ class Lifecycle(_State):
                 tuple(sorted(spec.tmpfs_mounts, key=lambda m: m.mount_path)),
                 spec.shm_size_bytes,
             ),
-            security=replace(spec.security, group_add=tuple(sorted(spec.security.group_add))),
+            security=replace(security, group_add=tuple(sorted(security.group_add))),
             main=spec.main,
             tools=not spec.entrypoint,
             mounts=spec.mounts,
-            privileged=spec.privileged,
+            privileged=privileged_runtime(spec),
             declared=self._declares_ownership(spec),
         )
         body = self._create_body(spec, unit.token)
@@ -241,7 +243,7 @@ class Lifecycle(_State):
 
     def _declares_ownership(self, spec: InstanceSpec) -> bool:
         """Whether create declares mount point ownership for this instance: by instance class."""
-        return ("privileged" if spec.privileged else "ordinary") in self._volume_ownership
+        return ("privileged" if privileged_runtime(spec) else "ordinary") in self._volume_ownership
 
     def forget_creates(self, labels: Mapping[str, str]) -> None:
         query = _label_key(labels)
@@ -269,7 +271,7 @@ class Lifecycle(_State):
         if (
             self._filesystem.protocol == "sandbox-system-v1"
             and unit
-            and unit.security.declared
+            and unit.security.options
             and state.status is InstanceStatus.RUNNING
             and state.security != unit.security
         ):
@@ -310,11 +312,11 @@ class Lifecycle(_State):
     def _create_body(self, spec: InstanceSpec, token: str) -> dict[str, Any]:
         """Create request: `env` holds only the execd token (workload env per exec); always has `networkPolicy`."""
         extensions = dict(self._extensions)
-        if spec.privileged:
+        if privileged_runtime(spec):
             extensions.update(self._privileged_extensions)
         if spec.group is not None and self._group_extension is not None:
             extensions[self._group_extension] = spec.group
-        extensions.update(self._filesystem.extensions(spec))
+        extensions.update(self._filesystem.extensions(spec, requested_security(spec)))
         extensions.update({DEVICE_EXTENSIONS[device]: "true" for device in sorted(spec.devices)})
         ownership = self._declares_ownership(spec)
         resources = {"cpu": spec.resources.cpu, "memory": spec.resources.memory}

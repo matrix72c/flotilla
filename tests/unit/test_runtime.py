@@ -9,7 +9,7 @@ import pytest
 
 from flotilla.core import labels
 from flotilla.core.runtime import Monitor, MonitorSettings
-from flotilla.models.plan import ExecContext, RestartPolicy, TrialPlan, Unit
+from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import (
     Capabilities,
     ErrorCategory,
@@ -29,7 +29,7 @@ CTX = ExecContext(env={}, uid=0, gid=0, cwd="/")
 SETTINGS = MonitorSettings(ttl_s=3600, renew_before_s=1800)
 
 
-def _unit(restart: RestartPolicy = "no") -> Unit:
+def _unit(restart: str = "no") -> Unit:
     return Unit(image="x", resources=Resources(cpu="1", memory="1Gi"), context=CTX, command=("serve",), restart=restart)
 
 
@@ -310,13 +310,14 @@ async def test_check_transient_query_recovers_within_budget(platform: FakePlatfo
         ("unless-stopped", 0, True),
         ("on-failure", 1, True),
         ("on-failure", 0, False),
+        ("on-failure:3", 1, True),
         ("no", 1, False),
     ],
 )
 async def test_check_restart_policy_exit(
     platform: FakePlatform,
     clock: ManualClock,
-    policy: RestartPolicy,
+    policy: str,
     exit_code: int,
     voided: bool,
 ) -> None:

@@ -467,11 +467,13 @@ def test_a_service_running_as_a_named_user_is_refused(tmp_path: Path) -> None:
         plan(path)
 
 
-def test_a_non_root_image_is_refused(tmp_path: Path) -> None:
+def test_a_non_root_image_needs_backend_support(tmp_path: Path, caps: Capabilities) -> None:
     """The exec daemon is the sandbox entrypoint and needs a root image."""
     path = task_dir(tmp_path)
-    with pytest.raises(PlanError, match="USER"):
-        plan(path, configs=Configs(**{APP: {"User": "1000:1000"}}))
+    result = plan(path, configs=Configs(**{APP: {"User": "1000:1000"}}))
+    assert result.units["main"].context.uid == 1000
+    assert any("image USER" in error for error in admission_errors(result, caps))
+    assert not list(admission_errors(result, replace(caps, non_root_image_user=True)))
 
 
 def test_a_numeric_compose_user_runs_as_itself(tmp_path: Path) -> None:

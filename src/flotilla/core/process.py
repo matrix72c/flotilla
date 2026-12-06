@@ -37,7 +37,14 @@ def main_process(unit: Unit) -> MainProcess | None:
         return None
     ctx = unit.context
     return MainProcess(
-        unit.command, ctx.uid, ctx.gid, ctx.cwd, ctx.env, stop_signal=unit.stop_signal, stop_grace_s=unit.stop_grace_s
+        unit.command,
+        ctx.uid,
+        ctx.gid,
+        ctx.cwd,
+        ctx.env,
+        stop_signal=unit.stop_signal,
+        stop_grace_s=unit.stop_grace_s,
+        restart=unit.restart,
     )
 
 

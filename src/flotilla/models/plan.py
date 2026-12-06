@@ -6,13 +6,12 @@ import posixpath
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from flotilla.models.filesystem import RESERVED_MOUNTS, overlaps, validate_mounts
 from flotilla.models.platform import Sandbox, SharedVolume
 
 Condition = Literal["service_started", "service_healthy", "service_completed_successfully"]
-RestartPolicy = Literal["no", "always", "unless-stopped", "on-failure"]
 
 
 @dataclass(frozen=True)
@@ -74,9 +73,10 @@ class Unit(Sandbox):
         tuple[str, ...] | None
     )  # main process argv; None means no main process (a standalone sandbox driven only by client exec)
     healthcheck: Healthcheck | None = None
-    restart: RestartPolicy = "no"
+    restart: str = "no"
     stop_signal: str = "SIGTERM"  # `stop` sends it, then kills after `stop_grace_s`
     stop_grace_s: float = 10.0
+    non_root_image_user: str | None = None  # the image USER, independent of the effective Compose user
     uploads: tuple[Upload, ...] = ()
     udp_ports: tuple[int, ...] = ()  # declared UDP ports: peer UDP traffic the task expects to work
     extra_hosts: Mapping[str, str] = field(default_factory=dict)  # name -> literal address
@@ -89,6 +89,8 @@ class Network:
     internal: bool
     members: frozenset[str]
     names: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    addresses: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # member -> fixed addresses
+    ipam: Mapping[str, Any] | None = None  # the network's own address management; None is the backend's
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,8 @@ class TrialVolume:
 
     key: str
     copy_from: str | None = None  # source directory relative to the task directory
+    driver: str | None = None  # a driver other than the default local one, or local with options
+    driver_opts: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -238,12 +242,6 @@ class TrialPlan:
                     raise ValueError(f"{name}: external mount {path} conflicts with another or reserved mount")
                 occupied.append(path)
             validate_mounts(unit.tmpfs_mounts, (m.mount_path for m in unit.mounts), shm_size_bytes=unit.shm_size_bytes)
-            if unit.readonly_rootfs and unit.privileged:
-                raise ValueError(f"{name}: readonly_rootfs cannot be combined with privileged")
-            if unit.security.narrows and unit.privileged:
-                raise ValueError(
-                    f"{name}: capability, privilege and seccomp options cannot be combined with privileged"
-                )
             for m in unit.mounts:
                 if any(overlaps(m.mount_path, reserved) for reserved in RESERVED_MOUNTS):
                     raise ValueError(f"{name}: mount {m.mount_path} conflicts with a reserved mount")

@@ -15,7 +15,6 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, get_args
 
-import yaml
 from harbor.models.task.config import (
     AgentConfig,
     ArtifactConfig,
@@ -27,7 +26,8 @@ from harbor.models.task.paths import TaskPaths
 from harbor.models.task.verifier_mode import resolve_task_verifier_mode, resolve_verifier_environment_definition
 from pydantic import BaseModel, ValidationError
 
-from flotilla.compose.model import MAIN
+from flotilla.compose.model import MAIN, Finding
+from flotilla.compose.parse import ComposeError, read_document
 from flotilla.compose.paths import confined, valid_name
 from flotilla.compose.task import TaskError, load_environment
 from flotilla.models.task import ActorSpec, TaskDefinition
@@ -330,10 +330,12 @@ def _separate_bundles_tests(root: Path, config: TaskConfig) -> bool:
         if not compose.is_file():
             raise TaskError("tests/Dockerfile: Flotilla does not support building the separate verifier image")
         try:
-            document = yaml.safe_load(compose.read_text())
-        except (OSError, yaml.YAMLError) as exc:
+            document = read_document(compose)
+        except ComposeError as exc:
             raise TaskError(f"tests/docker-compose.yaml: {exc}") from exc
-        services = document.get("services") if isinstance(document, dict) else None
+        if isinstance(document, Finding):
+            return True  # Planning reports the merge tag; the service set is not known.
+        services = document.get("services")
         if not isinstance(services, dict) or MAIN not in services:
             raise TaskError(f"tests/docker-compose.yaml: no {MAIN} service; the separate verifier runs in {MAIN}")
     return True
@@ -357,6 +359,8 @@ def _check_services(
     except (ValueError, OSError) as exc:
         raise TaskError(f"environment: {exc}") from exc
     services = run.project.services
+    if not services and run.project.rejected:
+        return  # A merge tag stopped the read; no service-reference checks are possible.
     owner: dict[str, str] = {}
     for spec in specs:
         if spec.service not in services:

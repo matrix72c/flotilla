@@ -11,8 +11,17 @@ import pytest
 from flotilla.compose.normalize import normalize
 from flotilla.core.admission import admission_errors
 from flotilla.models.plan import Upload
-from flotilla.platform.base import Capabilities, ErrorCategory, FlotillaError, InstanceStatus, SecurityOptions
+from flotilla.platform.base import (
+    SECURITY_OPTIONS,
+    Capabilities,
+    ErrorCategory,
+    FlotillaError,
+    InstanceStatus,
+    SecurityOptions,
+    no_combination_limits,
+)
 from flotilla.platform.opensandbox.filesystem import SECURITY_EXTENSIONS, FilesystemSettings, security_extensions
+from flotilla.platform.opensandbox.privileged import combination_errors
 from flotilla.testing.planning import plan_project
 from tests.unit.test_opensandbox_platform import _create_body, _platform, _spec
 
@@ -54,8 +63,8 @@ def test_every_field_maps_to_a_neutral_option() -> None:
 
 
 def test_undeclared_and_unlimited_values_declare_nothing() -> None:
-    assert not _options().declared
-    assert not _options(pids_limit=-1, security_opt=["no-new-privileges=false"], cap_drop=[]).declared
+    assert not _options().options
+    assert not _options(pids_limit=-1, security_opt=["no-new-privileges=false"], cap_drop=[]).options
 
 
 @pytest.mark.parametrize(
@@ -80,17 +89,41 @@ def test_unrepresentable_values_are_rejected_at_their_path(field: str, value: ob
     assert _rejected(_service(**{field: value})) == [path]
 
 
+def _opensandbox(caps: Capabilities) -> Capabilities:
+    """OpenSandbox on the internal dialect: every security option, and its privileged-runtime limits."""
+    return replace(caps, security=SECURITY_OPTIONS, combination_errors=combination_errors)
+
+
+def _admission(caps: Capabilities, **fields: Any) -> list[str]:
+    project = normalize(_service(**fields))
+    assert not project.rejected, project.findings
+    return list(admission_errors(plan_project(project), caps))
+
+
 @pytest.mark.parametrize("extra", [{"privileged": True}, {"devices": ["/dev/net/tun"], "cap_add": ["NET_ADMIN"]}])
-def test_narrowing_cannot_combine_with_the_privileged_runtime(extra: dict[str, Any]) -> None:
-    assert _rejected(_service(**extra, cap_drop=["ALL"])) == ["services.main"]
-    assert _rejected(_service(**extra, security_opt=["no-new-privileges"])) == ["services.main"]
-    assert not _rejected(_service(**extra, group_add=[999], ulimits={"nofile": 1024}, pids_limit=100))
+def test_opensandbox_does_not_narrow_its_privileged_runtime(caps: Capabilities, extra: dict[str, Any]) -> None:
+    # The parser accepts the combination; the backend's declared limit refuses it at admission.
+    osb = replace(_opensandbox(caps), privileged=True, devices=frozenset({"tun"}))
+    assert any("narrow" in e for e in _admission(osb, **extra, cap_drop=["ALL"]))
+    assert any("narrow" in e for e in _admission(osb, **extra, security_opt=["no-new-privileges"]))
+    assert not _admission(osb, **extra, group_add=[999], ulimits={"nofile": 1024}, pids_limit=100)
+    assert not _admission(replace(osb, combination_errors=no_combination_limits), **extra, cap_drop=["ALL"])
 
 
-def test_privileged_runtime_accepts_only_the_tun_net_admin_pair() -> None:
-    assert _rejected(_service(privileged=True, cap_add=["SYS_ADMIN"])) == ["services.main.cap_add"]
-    assert not _rejected(_service(privileged=True, devices=["/dev/net/tun"], cap_add=["NET_ADMIN"]))
-    assert not _options(privileged=True, devices=["/dev/net/tun"], cap_add=["NET_ADMIN"]).cap_add
+def test_opensandbox_privileged_runtime_accepts_only_the_tun_net_admin_pair(caps: Capabilities) -> None:
+    osb = replace(_opensandbox(caps), privileged=True, devices=frozenset({"tun"}))
+    assert any("NET_ADMIN" in e for e in _admission(osb, privileged=True, cap_add=["SYS_ADMIN"]))
+    assert not _admission(osb, privileged=True, devices=["/dev/net/tun"], cap_add=["NET_ADMIN"])
+    assert _options(privileged=True, devices=["/dev/net/tun"], cap_add=["NET_ADMIN"]).cap_add == {"NET_ADMIN"}
+
+
+@pytest.mark.asyncio
+async def test_opensandbox_does_not_request_the_net_admin_its_privileged_runtime_holds(
+    clock: Any, caps: Capabilities
+) -> None:
+    spec = replace(_spec("db"), devices=frozenset({"tun"}), security=SecurityOptions(cap_add=frozenset({"NET_ADMIN"})))
+    body = await _create_body(clock, caps, spec, filesystem=INTERNAL)
+    assert SECURITY_EXTENSIONS["cap_add"] not in body["extensions"]
 
 
 def test_wire_format_carries_only_what_is_declared() -> None:
@@ -131,11 +164,6 @@ async def test_only_the_internal_dialect_sends_security_extensions(clock: Any, c
         _platform(lambda r: httpx.Response(200), clock, caps=caps, extensions={SECURITY_EXTENSIONS["cap_drop"]: "ALL"})
 
 
-def test_instance_spec_refuses_narrowing_on_the_privileged_runtime() -> None:
-    with pytest.raises(ValueError, match="privileged"):
-        replace(_spec("db"), privileged=True, security=SecurityOptions(no_new_privileges=True))
-
-
 @pytest.mark.parametrize(
     "bad",
     [
@@ -154,17 +182,17 @@ def test_options_validate_what_the_platform_would_refuse(bad: dict[str, Any]) ->
 def test_admission_refuses_a_deployment_that_cannot_apply_them(caps: Capabilities) -> None:
     project = normalize(_service(cap_drop=["ALL"]))
     plan = plan_project(project)
-    assert list(admission_errors(plan, replace(caps, container_security=True))) == []
-    assert list(admission_errors(plan, replace(caps, container_security=False))) == [
-        "main: deployment cannot apply container security options"
+    assert list(admission_errors(plan, replace(caps, security=SECURITY_OPTIONS))) == []
+    assert list(admission_errors(plan, replace(caps, security=frozenset()))) == [
+        "main: deployment cannot apply security options ['cap_drop']"
     ]
     assert not list(admission_errors(plan_project(normalize(_service())), caps))
 
 
 def test_filesystem_dialect_switches_the_capability_off_for_upstream(caps: Capabilities) -> None:
-    on = replace(caps, container_security=True)
-    assert FilesystemSettings("upstream").capabilities(on).container_security is False
-    assert INTERNAL.capabilities(on).container_security is True
+    on = replace(caps, security=SECURITY_OPTIONS)
+    assert FilesystemSettings("upstream").capabilities(on).security == frozenset()
+    assert INTERNAL.capabilities(on).security == SECURITY_OPTIONS
 
 
 def _running(echo: dict[str, str]) -> Any:
@@ -199,7 +227,7 @@ def _running(echo: dict[str, str]) -> Any:
 async def test_effective_options_must_match_what_was_declared(
     clock: Any, caps: Capabilities, echo: dict[str, str], ok: bool
 ) -> None:
-    platform = _platform(_running(echo), clock, caps=replace(caps, container_security=True), filesystem=INTERNAL)
+    platform = _platform(_running(echo), clock, caps=replace(caps, security=SECURITY_OPTIONS), filesystem=INTERNAL)
     spec = replace(_spec("db"), security=SecurityOptions(cap_drop=frozenset({"ALL"}), no_new_privileges=True))
     handle = await clock.run(platform.create(spec))
     if ok:
@@ -220,7 +248,7 @@ async def test_undeclared_options_are_not_verified(clock: Any, caps: Capabilitie
 
 
 def test_upload_owner_checks_only_backend_required_capabilities(caps: Capabilities) -> None:
-    caps = replace(caps, container_security=True)
+    caps = replace(caps, security=SECURITY_OPTIONS)
     plan = plan_project(normalize(_service(cap_drop=["ALL"])))
     unit = plan.units["main"]
     upload = (Upload(source=None, target="/data"),)

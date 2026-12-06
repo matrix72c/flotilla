@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ipaddress
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from flotilla.platform.base import Capabilities, Clock, Platform
 from flotilla.platform.opensandbox import build as build_opensandbox
 from flotilla.platform.opensandbox.filesystem import FilesystemSettings
+from flotilla.platform.opensandbox.privileged import combination_errors
 from flotilla.platform.opensandbox.settings import OpenSandbox
 from flotilla.registry import ImageConfigs
 
@@ -42,7 +44,8 @@ class OpenSandboxBackend:
         return problems
 
     def capabilities(self, settings: OpenSandbox, cfg: PlatformConfig, caps: Capabilities) -> Capabilities:
-        return FilesystemSettings(settings.filesystem_protocol).capabilities(caps)
+        caps = FilesystemSettings(settings.filesystem_protocol).capabilities(caps)
+        return replace(caps, combination_errors=combination_errors)
 
     def image_configs(self, settings: OpenSandbox, cfg: PlatformConfig) -> ImageConfigSource:
         return ImageConfigs(credentials=cfg.registry.credentials(), store=cfg.registry.config_cache)

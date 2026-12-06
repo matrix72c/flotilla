@@ -229,6 +229,10 @@ class Trial:
         u = self._plan.units[unit]
         return InstanceSpec(
             image=u.image,
+            hostname=u.hostname,
+            tty=u.tty,
+            stdin_open=u.stdin_open,
+            memswap_limit=u.memswap_limit,
             main=process.main_process(u),
             labels=self._labels(unit),
             timeout_seconds=self._ttl,

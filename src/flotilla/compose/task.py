@@ -108,7 +108,7 @@ def load_environment(
         tpu=TpuRequest(**tpu) if tpu is not None else None,
         os=environment.get("os", "linux"),
     )
-    if MAIN not in project.services and requirements != EnvironmentRequirements():
+    if MAIN not in project.services and not project.rejected and requirements != EnvironmentRequirements():
         raise TaskError("environment resource requirements need a main service")
     if MAIN in project.services:
         declared = dict(project.services[MAIN].resources)

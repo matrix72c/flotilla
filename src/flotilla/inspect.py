@@ -76,8 +76,8 @@ def inspect_source(cfg: PlatformConfig, task_dir: Path, configs: ImageConfigSour
         # Findings and errors name their role when the task has more than the main environment.
         tag = "" if env_name == "environment" else f"{env_name}: "
         findings = scan(definition.project, caps, env_dir=str(definition.env_dir), extra=definition.findings)
-        rejected.extend(f"{tag}{f.path}: {f.reason}" for f in findings if f.kind == "reject")
-        warnings.extend(f"{tag}{f.path}: {f.reason}" for f in findings if f.kind != "reject")
+        rejected.extend(f"{tag}{f.path}: {f.reason}" for f in findings if f.kind != "note")
+        warnings.extend(f"{tag}{f.path}: {f.reason}" for f in findings if f.kind == "note")
         if env_name == "environment":
             services = tuple(sorted(definition.project.services))
         if rejected:

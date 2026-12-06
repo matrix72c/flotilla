@@ -127,28 +127,21 @@ def test_volumes_long_syntax() -> None:
         ({"image": "a", "frobnicate": 1}, "services.app.frobnicate"),
         ({"image": "a", "networks": {"ghost": {}}}, "services.app.networks.ghost"),
         (
-            {"image": "a", "networks": {"default": {"ipv4_address": "10.0.0.5"}}},
+            {"image": "a", "networks": {"default": {"ipv4_address": "fd00::5"}}},
             "services.app.networks.default.ipv4_address",
         ),
         ({"image": "a", "environment": {"FROM_HOST": None}}, "services.app.environment.FROM_HOST"),
         ({"image": "a", "depends_on": {"ghost": {"condition": "service_started"}}}, "services.app.depends_on.ghost"),
-        # inheriting the image's healthcheck test is not implemented
-        ({"image": "a", "healthcheck": {"interval": "5s"}}, "services.app.healthcheck"),
+        ({"image": "a", "healthcheck": {"interval": "bad"}}, "services.app.healthcheck"),
         ({"build": {"context": "."}}, "services.app.build"),
+        ({"image": "a", "sysctls": {"kernel.panic": 1}}, "services.app.sysctls.kernel.panic"),
+        ({"image": "a", "dns": ["resolver.local"]}, "services.app.dns"),
         ({}, "services.app"),  # no image
     ],
 )
 def test_rejections_report_field_path(svc: dict[str, Any], path: str) -> None:
     p = _norm({"app": svc})
     assert path in _paths(p, "reject"), p.findings
-
-
-@pytest.mark.parametrize("field", ["tty", "stdin_open"])
-def test_tty_and_stdin_open_are_a_platform_gap(field: str) -> None:
-    # Both only mean "give the process a pty", and the sandbox API exposes no terminal allocation.
-    p = _norm({"app": {"image": "a", field: True}})
-    assert f"services.app.{field}" in _paths(p, "reject")
-    assert any(f.reason.endswith("no terminal allocation") for f in p.findings if f.path == f"services.app.{field}")
 
 
 def test_read_only_is_preserved_for_every_service() -> None:
@@ -167,7 +160,6 @@ def test_read_only_is_preserved_for_every_service() -> None:
         ({"driver_opts": {"com.docker.network.driver.mtu": "1400"}}, "driver_opts", "note"),
         ({"driver_opts": {"com.docker.network.bridge.enable_icc": "false"}}, "driver_opts", "reject"),
         ({"driver": "overlay"}, "driver", "reject"),
-        ({"ipam": {"config": [{"subnet": "10.5.0.0/16"}]}}, "ipam", "reject"),
         ({"external": True}, "external", "reject"),
     ],
 )
@@ -195,9 +187,9 @@ def test_top_level_extension_fields_are_recorded_not_rejected() -> None:
     ]
 
 
-def test_unknown_top_level_fields_are_still_rejected() -> None:
+def test_include_is_unimplemented() -> None:
     project = normalize({"services": {"main": {"image": "a"}}, "include": ["other.yaml"]})
-    assert [(f.path, f.kind) for f in project.findings] == [("include", "reject")]
+    assert [(f.path, f.kind) for f in project.findings] == [("include", "unimplemented")]
 
 
 def test_equivalent_fields_are_recorded() -> None:
@@ -222,10 +214,9 @@ def test_equivalent_fields_are_recorded() -> None:
         "services.app.depends_on.main.restart",
         "services.app.networks.default.gw_priority",
     } <= _paths(p, "note")
-    assert "services.app.hostname" in _paths(p, "note")
+    assert "services.app.hostname" not in _paths(p, "note")
     assert not {f.path for f in p.findings if f.kind == "reject"} & {
         "services.app.init",
-        "services.app.restart",
         "services.app.ports",
         "services.app.hostname",
     }
@@ -451,3 +442,39 @@ def test_an_undeclared_top_level_attachment_is_dropped_silently() -> None:
     """Like an unused network or volume: nothing references it, so nothing reserves it."""
     p = _norm({"app": {"image": "a"}}, secrets={"unused": {"file": "x.txt"}})
     assert not p.rejected and not p.findings, p.findings
+
+
+@pytest.mark.parametrize(
+    ("fields", "path"),
+    [
+        ({"scale": 2}, "scale"),
+        ({"profiles": ["dev"]}, "profiles"),
+        ({"extends": "base"}, "extends"),
+        ({"healthcheck": {"interval": "5s"}}, "healthcheck"),
+        ({"volumes": ["/data"]}, "volumes[0]"),
+        ({"volumes": [{"type": "volume", "target": "/data"}]}, "volumes[0]"),
+    ],
+)
+def test_unimplemented_features_block_planning(fields: dict[str, Any], path: str) -> None:
+    project = _norm({"app": {"image": "a", **fields}})
+    assert project.rejected
+    assert _paths(project, "unimplemented") == {f"services.app.{path}"}
+    assert not _paths(project, "reject")
+
+
+def test_equivalents_and_inactive_requests() -> None:
+    project = _norm(
+        {
+            "app": {
+                "image": "a",
+                "platform": "linux/amd64",
+                "domainname": "example",
+                "memswap_limit": 0,
+                "tty": False,
+                "stdin_open": False,
+            }
+        }
+    )
+    assert not project.rejected
+    assert project.services["app"].memswap_limit is None
+    assert _paths(project, "note") == {"services.app.platform", "services.app.domainname"}

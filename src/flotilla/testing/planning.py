@@ -73,7 +73,7 @@ def _caps() -> Capabilities:
         link_max_members=10,
         external_forms=frozenset({"none", "allowlist"}),
         shared_volume=True,
-        privileged_runtime=False,
+        privileged=False,
         devices=frozenset(),
     )
 

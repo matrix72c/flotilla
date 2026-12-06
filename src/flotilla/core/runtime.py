@@ -212,7 +212,7 @@ class Monitor:
         if policy == "no" or main is None or main.status != "exited" or self._platform.caps.restart:
             return None
         code = main.exit_code
-        if policy in ("always", "unless-stopped") or (policy == "on-failure" and code != 0):
+        if policy in ("always", "unless-stopped") or (policy.startswith("on-failure") and code != 0):
             return FlotillaError(
                 f"{unit}: service with restart={policy} exited (exit code {code}) and Docker would restart it; "
                 "flotilla does not restart during a run, so the sample is void",

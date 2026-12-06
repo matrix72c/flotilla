@@ -26,13 +26,29 @@ from typing import Any
 import yaml
 
 from flotilla.compose.interpolate import InterpolationError, interpolate
-from flotilla.compose.model import MAIN, Project
+from flotilla.compose.model import MAIN, Finding, Project
 from flotilla.compose.normalize import KEEPALIVE, normalize
 from flotilla.compose.paths import confined
 
 #: Loading a task's Compose file must not construct arbitrary Python objects; the C loader is
 #: used when the build has it. Both resolve `<<` merge keys while loading.
-_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_SafeLoader: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+class _Loader(_SafeLoader):  # type: ignore[misc]
+    """Keep Compose tag handling local; never change PyYAML's constructors for other users."""
+
+
+class _MergeTag(Exception):
+    pass
+
+
+def _merge_tag(loader: _Loader, node: yaml.Node) -> None:
+    raise _MergeTag(f"{node.tag} at line {node.start_mark.line + 1}: Compose merge tags are not implemented")
+
+
+for _tag in ("!reset", "!override"):
+    _Loader.add_constructor(_tag, _merge_tag)
 
 DOTENV = ".env"
 
@@ -77,7 +93,14 @@ def load_project(
     base = {MAIN: _main_service(main_image, main_build)} if implicit_main or main_image is not None else {}
     document: dict[str, Any] = {"services": base}
     for path in selected:
-        document = _merge(document, _read(root, path, variables))
+        loaded = read_document(path)
+        if isinstance(loaded, Finding):
+            # A tagged value can replace an entire document. No partial service set is reliable.
+            return Project({}, {}, frozenset(), (loaded,))
+        _reject_nulls(loaded, path.name)
+        resolved = _interpolate(loaded, variables, path.name)
+        _expand_env_files(resolved, root, path.name)
+        document = _merge(document, resolved)
 
     if MAIN in document["services"]:
         main = document["services"][MAIN]
@@ -105,10 +128,12 @@ def _main_service(main_image: str | None, main_build: bool) -> dict[str, Any]:
     return base
 
 
-def _read(root: Path, path: Path, variables: Mapping[str, str]) -> dict[str, Any]:
-    """One Compose file: load, interpolate, expand `env_file`."""
+def read_document(path: Path) -> dict[str, Any] | Finding:
+    """Read only YAML: the verifier image check also needs the raw service names before interpolation."""
     try:
-        loaded = yaml.load(path.read_bytes(), Loader=_LOADER)
+        loaded = yaml.load(path.read_bytes(), Loader=_Loader)
+    except _MergeTag as exc:
+        return Finding(path.name, "unimplemented", str(exc))
     except yaml.YAMLError as exc:
         raise ComposeError(f"invalid Compose YAML in {path.name}: {exc}") from exc
     except OSError as exc:
@@ -117,10 +142,7 @@ def _read(root: Path, path: Path, variables: Mapping[str, str]) -> dict[str, Any
         return {}
     if not isinstance(loaded, dict):
         raise ComposeError(f"{path.name}: a Compose file is a mapping, not {type(loaded).__name__}")
-    _reject_nulls(loaded, path.name)
-    document = _interpolate(loaded, variables, path.name)
-    _expand_env_files(document, root, path.name)
-    return document
+    return loaded
 
 
 def _reject_nulls(document: Mapping[str, Any], name: str) -> None:

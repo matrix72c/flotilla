@@ -181,7 +181,7 @@ The core calls only these methods. Each docstring in the protocol files (`lifecy
 | `IMAGE` | The image cannot be pulled or run |
 | `INVALID`, `NOT_FOUND` | Definite rejection |
 
-The enum also has `LOST` and `SERVICE`, decided by the core itself and never raised by a backend: an infrastructure failure after the environment reached readiness, and a task's own service failing to start, failing its health check, or exiting where its restart policy would restart it.
+The enum also has `LOST` and `SERVICE`, decided by the core itself and never raised by a backend: an infrastructure failure after the environment reached readiness, and a task's own service failing to start, failing its health check, or exiting nonzero when successful completion is required.
 
 Never include raw response bodies, credentials, environment values, or command output in messages.
 
@@ -233,6 +233,20 @@ Never include raw response bodies, credentials, environment values, or command o
 defaults to Linux. Declare a capability only if `create` can honor it using
 `InstanceSpec.requirements`. OpenSandbox uses these defaults. For the isolation and
 filesystem capabilities the deployment supplies, narrow them according to the selected protocol.
+
+Each other capability says whether `create` honors one Compose request the spec carries, and all are
+opt-in: `privileged`; `devices`, each device on its own; `security`, the set of security options
+(`cap_add`, `cap_drop`, `no_new_privileges`, `seccomp`, `group_add`, `ulimits`, `pids_limit`);
+`readonly_rootfs`, `native_tmpfs`, `shm_size`; `hostname`, `tty`, `stdin_open`, `memswap_limit`,
+`sysctls` (namespaced keys), `dns` (`dns`, `dns_search`, `dns_opt`); `static_ip` and `ipam` for the
+topology's networks; `volume_driver` for a trial volume's `driver` and `driver_opts`. `restart`
+requires honoring `InstanceSpec.main.restart`, including any retry count. `non_root_image_user` means
+the backend works with a non-root image USER, even when the Compose process identity differs.
+
+Requests a backend supports alone but not together are its `combination_errors`: a function from the
+unit's `Sandbox` fields to one message per conflict (OpenSandbox: what its privileged runtime cannot
+combine). Admission checks all of it, in one place shared with `flotilla inspect`, before any instance
+is created.
 
 ## Testing
 

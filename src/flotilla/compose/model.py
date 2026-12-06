@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from flotilla.models.filesystem import TmpfsMount
 from flotilla.models.platform import NO_SECURITY, EnvironmentRequirements, SecurityOptions, TaskDevice
 
-Kind = Literal["note", "reject"]
+Kind = Literal["note", "reject", "unimplemented"]
 Condition = Literal["service_started", "service_healthy", "service_completed_successfully"]
-RestartPolicy = Literal["no", "always", "unless-stopped", "on-failure"]
 
 MAIN = "main"  # Harbor's agent service name (kept alive)
 
@@ -46,6 +45,7 @@ class Dependency:
 @dataclass(frozen=True)
 class NetworkAttachment:
     aliases: tuple[str, ...] = ()
+    addresses: tuple[str, ...] = ()  # `ipv4_address`, `ipv6_address`
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,7 @@ class Service:
     tmpfs: tuple[TmpfsMount, ...] = ()
     shm_size_bytes: int | None = None
     readonly_rootfs: bool = False
-    restart: RestartPolicy = "no"
+    restart: str = "no"
     stop_signal: str = "SIGTERM"
     stop_grace_s: float = 10.0
     privileged: bool = False
@@ -84,6 +84,13 @@ class Service:
     security: SecurityOptions = NO_SECURITY
     container_name: str | None = None
     hostname: str | None = None
+    tty: bool = False
+    stdin_open: bool = False
+    memswap_limit: int | None = None
+    dns: tuple[str, ...] = ()
+    dns_search: tuple[str, ...] = ()
+    dns_opt: tuple[str, ...] = ()
+    sysctls: Mapping[str, str] = field(default_factory=dict)
     extra_hosts: Mapping[str, str] = field(default_factory=dict)  # name -> literal address
     udp_ports: tuple[int, ...] = ()
     resources: Mapping[str, str] = field(default_factory=dict)
@@ -93,6 +100,15 @@ class Service:
 @dataclass(frozen=True)
 class NetworkDef:
     internal: bool = False
+    ipam: Mapping[str, Any] | None = None  # None is the default: addresses the backend assigns
+
+
+@dataclass(frozen=True)
+class VolumeDriver:
+    """A named volume's `driver` and `driver_opts`, when it asks for more than the default local driver."""
+
+    driver: str
+    options: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -103,10 +119,11 @@ class Project:
     networks: Mapping[str, NetworkDef]
     volumes: frozenset[str]  # top-level named volumes
     findings: tuple[Finding, ...] = ()
+    volume_drivers: Mapping[str, VolumeDriver] = field(default_factory=dict)
 
     @property
     def rejected(self) -> bool:
-        return any(f.kind == "reject" for f in self.findings)
+        return any(f.kind != "note" for f in self.findings)
 
 
 @dataclass(frozen=True)
@@ -120,3 +137,4 @@ class ImageMeta:
     workdir: str = "/"
     env: Mapping[str, str] = field(default_factory=dict)
     healthcheck: Healthcheck | None = None
+    non_root_image_user: str | None = None

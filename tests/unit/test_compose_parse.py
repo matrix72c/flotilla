@@ -283,9 +283,9 @@ def test_an_empty_compose_file_leaves_the_main_service_alone(tmp_path: Path) -> 
 def test_include_and_extends_reach_normalize_to_be_rejected_by_name(tmp_path: Path) -> None:
     """The parser never expands them, and a verdict naming the field beats a parse error."""
     project = load(tmp_path, "include:\n  - other.yaml\n")
-    assert [f.path for f in project.findings if f.kind == "reject"] == ["include"]
+    assert [f.path for f in project.findings if f.kind == "unimplemented"] == ["include"]
     project = load(tmp_path, f"services:\n  peer:\n    image: {IMAGE}\n    extends:\n      service: other\n")
-    assert "services.peer.extends" in [f.path for f in project.findings if f.kind == "reject"]
+    assert "services.peer.extends" in [f.path for f in project.findings if f.kind == "unimplemented"]
 
 
 def test_context_dir_is_the_environment_directory(tmp_path: Path) -> None:

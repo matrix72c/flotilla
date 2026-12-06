@@ -10,11 +10,11 @@ import pytest
 
 from flotilla import Flotilla
 from flotilla.compose.normalize import normalize
-from flotilla.compose.plan_task import PlanError
 from flotilla.compose.task import load_task
 from flotilla.config import PlatformConfig
 from flotilla.core.admission import admission_errors
 from flotilla.platform.base import (
+    SECURITY_OPTIONS,
     Capabilities,
     ErrorCategory,
     ExternalPolicy,
@@ -22,6 +22,7 @@ from flotilla.platform.base import (
     InstanceSpec,
     Resources,
 )
+from flotilla.platform.opensandbox.privileged import combination_errors
 from flotilla.runtime.manager import Manager
 from flotilla.runtime.types import RunRequest
 from flotilla.testing.planning import APP, _caps, _task, plan, plan_project
@@ -64,7 +65,8 @@ def test_kvm_and_tun_are_normalized(devices: list[object]) -> None:
     project = normalize(_service(devices=devices, cap_add=["NET_ADMIN"]))
     assert not project.rejected, project.findings
     assert project.services["main"].devices == {"kvm", "tun"}
-    assert [(f.path, f.kind) for f in project.findings] == [("services.main.cap_add", "note")]
+    assert not project.findings
+    assert project.services["main"].security.cap_add == {"NET_ADMIN"}
 
 
 @pytest.mark.parametrize(
@@ -92,8 +94,14 @@ def test_other_devices_are_rejected(devices: object, path: str) -> None:
         (["/dev/net/tun"], "NET_ADMIN"),
     ],
 )
-def test_cap_add_is_only_net_admin_with_tun(devices: list[str], cap_add: object) -> None:
-    assert _rejected(_service(devices=devices, cap_add=cap_add)) == ["services.main.cap_add"]
+def test_opensandbox_cap_add_is_only_net_admin_with_tun(devices: list[str], cap_add: object) -> None:
+    if isinstance(cap_add, str):
+        assert _rejected(_service(devices=devices, cap_add=cap_add)) == ["services.main.cap_add"]
+        return
+    project = normalize(_service(devices=devices, cap_add=cap_add))
+    assert not project.rejected  # the parser takes it; OpenSandbox's privileged runtime refuses it at admission
+    limited = replace(_device_caps(_caps()), security=SECURITY_OPTIONS, combination_errors=combination_errors)
+    assert any("NET_ADMIN" in e for e in _errors(project, limited))
 
 
 def test_cap_prefix_is_accepted() -> None:
@@ -101,21 +109,26 @@ def test_cap_prefix_is_accepted() -> None:
 
 
 def _device_caps(caps: Capabilities) -> Capabilities:
-    return replace(caps, privileged_runtime=True, devices=frozenset({"fuse", "kvm", "tun"}))
+    return replace(caps, privileged=True, devices=frozenset({"fuse", "kvm", "tun"}))
 
 
 def test_admission_requires_device_evidence(caps: Capabilities) -> None:
     project = normalize({"services": {"main": OSWORLD}})
-    # A device unit runs on the privileged runtime, so a deployment without one is short of both.
+    # Each device is its own capability; cap_add is a security option the deployment must apply.
     assert _errors(project, caps) == [
+        "main: deployment cannot apply security options ['cap_add']",
         "main: deployment does not support devices ['kvm', 'tun']",
-        "main: deployment has no privileged runtime",
     ]
-    assert _errors(project, replace(_device_caps(caps), devices=frozenset({"kvm"})))
-    assert not _errors(project, _device_caps(caps))
+    devices = replace(_device_caps(caps), security=SECURITY_OPTIONS)
+    assert _errors(project, replace(devices, devices=frozenset({"kvm"})))
+    assert not _errors(project, devices)
     readonly = normalize({"services": {"main": {**OSWORLD, "read_only": True}}})
-    with pytest.raises(PlanError, match="readonly_rootfs"):
-        plan_project(readonly)  # readonly rootfs on the privileged runtime is refused at planning
+    supported = replace(devices, readonly_rootfs=True, native_tmpfs=True)
+    assert not _errors(readonly, supported)
+    # On OpenSandbox devices put the unit on the privileged runtime, which has no read-only root.
+    assert any(
+        "readonly_rootfs" in e for e in _errors(readonly, replace(supported, combination_errors=combination_errors))
+    )
 
 
 def test_devices_roundtrip_to_the_plan(tmp_path: Path) -> None:
@@ -127,10 +140,10 @@ def test_devices_roundtrip_to_the_plan(tmp_path: Path) -> None:
     assert _errors(task.project, _caps())
     assert not _errors(task.project, _device_caps(_caps()))
     unit = plan(task).units["main"]
-    assert unit.devices == {"kvm", "tun"} and unit.privileged  # devices put the unit on the privileged runtime
+    assert unit.devices == {"kvm", "tun"} and not unit.privileged  # a device does not make the service privileged
 
 
-def test_instance_spec_devices_need_the_privileged_runtime() -> None:
+def test_instance_spec_devices_are_known() -> None:
     spec = InstanceSpec(
         image="r.io/app@sha256:" + "0" * 64,
         entrypoint=("sleep",),
@@ -139,11 +152,8 @@ def test_instance_spec_devices_need_the_privileged_runtime() -> None:
         resources=Resources(cpu="1", memory="1Gi"),
         mounts=(),
         external=ExternalPolicy(mode="none"),
-        privileged=True,
         devices=frozenset({"kvm", "tun"}),
     )
-    with pytest.raises(ValueError, match="privileged runtime"):
-        replace(spec, privileged=False)
     with pytest.raises(ValueError, match="unknown devices"):
         replace(spec, devices=frozenset({"sda"}))  # type: ignore[arg-type]
 
@@ -158,11 +168,11 @@ async def test_device_units_open_on_the_privileged_runtime(
         base, units={"main": replace(base.units["main"], privileged=True, devices=frozenset({"kvm", "tun"}))}
     )
     # A deployment whose runtime has no device support at all refuses the task before any create.
-    platform.caps = replace(platform.caps, privileged_runtime=False, devices=frozenset())
+    platform.caps = replace(platform.caps, privileged=False, devices=frozenset())
     with pytest.raises(FlotillaError, match="devices") as failure:
         Manager(cfg, platform=platform).plan(RunRequest(prepared, "devices"))
     assert failure.value.category is ErrorCategory.INVALID and platform.calls["create"] == 0
-    platform.caps = replace(platform.caps, privileged_runtime=True, devices=frozenset({"kvm"}))
+    platform.caps = replace(platform.caps, privileged=True, devices=frozenset({"kvm"}))
     with pytest.raises(FlotillaError, match="tun"):
         Manager(cfg, platform=platform).plan(RunRequest(prepared, "devices"))
     platform.caps = _device_caps(platform.caps)

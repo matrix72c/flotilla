@@ -129,9 +129,8 @@ def test_a_named_identity_is_refused_rather_than_looked_up_in_the_image(tmp_path
     numeric = _task(tmp_path, "numeric", compose=f'services:\n  main:\n    image: {APP}\n    user: "123:456"\n')
     context = plan(load_task(numeric)).units["main"].context
     assert (context.uid, context.gid) == (123, 456)
-    # A non-root image USER is refused too: the exec daemon is the sandbox entrypoint.
-    with pytest.raises(PlanError, match="USER"):
-        plan(load_task(numeric), configs=FakeConfigs(user="1000:1000"))
+    unit = plan(load_task(numeric), configs=FakeConfigs(user="1000:1000")).units["main"]
+    assert unit.non_root_image_user == "1000:1000" and unit.context.uid == 123
 
 
 def test_resource_policy_is_task_scoped() -> None:

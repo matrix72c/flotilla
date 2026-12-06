@@ -19,8 +19,8 @@ from flotilla.compose.model import (
     NetworkAttachment,
     NetworkDef,
     Project,
-    RestartPolicy,
     Service,
+    VolumeDriver,
     VolumeMount,
 )
 from flotilla.compose.paths import valid_name
@@ -41,59 +41,38 @@ KEEPALIVE = ("sh", "-c", "sleep infinity")
 
 # Service fields that are only recorded: they do not affect flotilla's behavior.
 _EQUIVALENT = {
+    "domainname": "recorded only; the sandbox domain name is not set",
+    "platform": "the pinned image digest fixes its platform; the planner does not select another image",
     "labels": "metadata only; not applied as Docker container labels",
     "expose": "does not publish ports or restrict peer connectivity in Compose",
     "init": "recorded only; the sandbox supplies its own PID 1",
     "logging": "recorded only; output is collected through the exec API",
     "pull_policy": "recorded only; planning pins each image to a digest",
 }
-# Why a rejected field is rejected, which is also what to do about it. The documented table
-# carries the same category for every key, and a test keeps the two from drifting.
+# Why a rejected field is not supported, which is also what to do about it. The documented table
+# carries the same category for every key, and a test keeps the two from drifting. A field whose
+# semantics a backend could honor is not here: it is carried into the plan and admission checks it
+# against the deployment's capabilities.
 #
-#   unimplemented     flotilla's own work; nothing outside it is missing
-#   out-of-scope      a different job than orchestration; preparation consumes published images
-#   platform-gap      the task semantics are real, but the sandbox API has no request surface for them
-#   no-model          a sandbox is one container in one isolation domain, so the field has no subject
-#   unsafe            honoring it would remove the isolation the sandbox exists to provide
-#   not-reproducible  it shares state across trials, which training requires to stay independent
-#   docker-internal   a Docker mechanism with no meaning here; emulating it would invent a semantics
-#
-# A field whose values span categories is marked `mixed` in the documentation and carries the
-# strictest category here: the whole field is rejected, which is coarse but never wrong.
-Category = Literal[
-    "unimplemented", "out-of-scope", "platform-gap", "no-model", "unsafe", "not-reproducible", "docker-internal"
-]  # fmt: skip
+#   unimplemented  flotilla's own work, not done yet
+#   out-of-scope   a different job than orchestration; preparation consumes published images
+#   isolation      honoring it would break the isolation each sandbox has from the others and the host
+#   cross-run      it shares state across runs, which every run must keep to itself
+Category = Literal["unimplemented", "out-of-scope", "isolation", "cross-run"]
 
-# Rejected service fields, as (category, reason). A `platform-gap` reason names the sandbox API's
-# request surface: each sandbox is created from one image with cpu/memory, volumes, ports, tmpfs,
-# a network policy and a fixed set of extension keys. Those fields have no counterpart there, so
-# the task cannot be honored rather than merely being unimplemented here.
 _REJECT: dict[str, tuple[Category, str]] = {
     "build": (
         "out-of-scope",
         "building an image is a different job from orchestrating one; "
         "preparation consumes images that are already published",
     ),
-    "sysctls": (
-        "unsafe",
-        "mixed: namespaced keys (`net.*`, `kernel.shm*`, `fs.mqueue.*`) affect only this sandbox, "
-        "but the rest reach the host and its neighbours; the whole field is rejected",
-    ),
-    "dns": ("docker-internal", "the sandbox resolver is the platform's; a task resolver would fight the policy"),
-    "dns_search": ("docker-internal", "the sandbox API exposes no resolver configuration"),
-    "dns_opt": ("docker-internal", "the sandbox API exposes no resolver configuration"),
-    "platform": ("docker-internal", "planning pins every image to a digest, which fixes its platform"),
-    "memswap_limit": ("docker-internal", "the sandbox takes cpu and memory only; swap is not separately accountable"),
-    "cgroup": ("no-model", "the sandbox owns its own cgroup placement"),
-    "tty": ("platform-gap", "requires a pty; the sandbox API exposes no terminal allocation"),
-    "stdin_open": ("platform-gap", "requires a pty; the sandbox API exposes no terminal allocation"),
-    "pid": ("no-model", "pid sharing needs two containers in one sandbox; a sandbox runs exactly one"),
-    "ipc": ("no-model", "ipc sharing needs two containers in one sandbox; a sandbox runs exactly one"),
-    "userns_mode": ("no-model", "the sandbox is already the isolation domain; there is no mapping to choose"),
-    "runtime": ("no-model", "the runtime is a deployment property, not something a task selects"),
-    "extends": ("unimplemented", "the input gate stops it before the Compose CLI, which would expand it"),
-    "profiles": ("unimplemented", "not implemented yet (not seen in task data)"),
-    "domainname": ("docker-internal", "an NIS domain has no counterpart in a sandbox"),
+    "cgroup": ("isolation", "cgroup placement outside its own would share the host's or another sandbox's"),
+    "pid": ("isolation", "sharing a pid namespace joins this service to another or to the host"),
+    "ipc": ("isolation", "sharing an ipc namespace joins this service to another or to the host"),
+    "userns_mode": ("isolation", "leaving the user namespace the deployment chose would share the host's"),
+    "runtime": ("isolation", "the container runtime is the deployment's isolation boundary, not the task's choice"),
+    "extends": ("unimplemented", "merging a service from another definition is not implemented"),
+    "profiles": ("unimplemented", "selecting Compose profiles is not implemented"),
     "scale": ("unimplemented", "replicas would be several sandboxes; not implemented yet"),
 }
 # Bridge driver options with no effect on platform networks.
@@ -110,6 +89,7 @@ _HANDLED = {
     "networks", "network_mode", "volumes", "tmpfs", "shm_size", "restart", "privileged", "hostname", "ports",
     "cpus", "mem_limit", "deploy", "container_name", "devices", "cap_add", "extra_hosts",
     "cap_drop", "security_opt", "group_add", "ulimits", "pids_limit",
+    "tty", "stdin_open", "memswap_limit", "sysctls", "dns", "dns_search", "dns_opt",
     "links", "volumes_from", "read_only", "secrets", "configs", "stop_signal", "stop_grace_period",
 }  # fmt: skip
 
@@ -122,6 +102,9 @@ class _Collector:
 
     def note(self, path: str, reason: str) -> None:
         self.findings.append(Finding(path, "note", reason))
+
+    def unimplemented(self, path: str, reason: str) -> None:
+        self.findings.append(Finding(path, "unimplemented", reason))
 
     def reject(self, path: str, reason: str) -> None:
         self.findings.append(Finding(path, "reject", reason))
@@ -143,6 +126,11 @@ def normalize(compose: Mapping[str, Any], *, require_main: bool = True) -> Proje
             # extension field is leftover metadata. Compose strips the service-,
             # network- and volume-level ones, which is why only the top level needs this.
             c.note(key, "extension field; recorded only, nothing here reads it")
+        elif key == "include":
+            if isinstance(compose[key], list):
+                c.unimplemented(key, "including additional Compose files is not implemented")
+            else:
+                c.reject(key, "must be a list of Compose files")
         elif key not in ("services", "networks", "volumes", "secrets", "configs", "name", "version"):
             c.reject(key, "unsupported top-level field")
     raw_services = compose.get("services")
@@ -168,7 +156,7 @@ def normalize(compose: Mapping[str, Any], *, require_main: bool = True) -> Proje
             continue
         env_raw = _environment(raw.get("environment"), f"{path}.environment", c)
         rest = {k: v for k, v in raw.items() if k != "environment"}
-        services[name] = _service(name, rest, env_raw, volumes, attachments, c)
+        services[name] = _service(name, rest, env_raw, set(volumes), attachments, c)
         links[name] = _links(raw.get("links"), f"{path}.links", c)
         donors[name] = _volumes_from(raw.get("volumes_from"), f"{path}.volumes_from", c)
 
@@ -186,7 +174,8 @@ def normalize(compose: Mapping[str, Any], *, require_main: bool = True) -> Proje
     return Project(
         services=services,
         networks={k: v for k, v in network_defs.items() if k in used},
-        volumes=frozenset(volumes & mounted),
+        volumes=frozenset(set(volumes) & mounted),
+        volume_drivers={k: v for k, v in volumes.items() if k in mounted and v is not None},
         findings=tuple(c.findings),
     )
 
@@ -204,9 +193,26 @@ def _service(
         if key in _HANDLED:
             continue
         if key in _EQUIVALENT:
-            c.note(f"{path}.{key}", _EQUIVALENT[key])
+            if key in ("domainname", "platform") and not isinstance(raw[key], str):
+                c.reject(f"{path}.{key}", "must be a string")
+            else:
+                c.note(f"{path}.{key}", _EQUIVALENT[key])
         elif key in _REJECT:
-            c.reject(f"{path}.{key}", _REJECT[key][1])
+            category, reason = _REJECT[key]
+            if key == "scale" and (type(raw[key]) is not int or raw[key] < 0):
+                c.reject(f"{path}.{key}", "must be a nonnegative integer")
+            elif key == "profiles" and not (
+                isinstance(raw[key], list) and all(isinstance(item, str) and item for item in raw[key])
+            ):
+                c.reject(f"{path}.{key}", "must be a list of profile names")
+            elif key == "extends" and not (
+                isinstance(raw[key], str) or (isinstance(raw[key], dict) and isinstance(raw[key].get("service"), str))
+            ):
+                c.reject(f"{path}.{key}", "must name a service")
+            elif category == "unimplemented":
+                c.unimplemented(f"{path}.{key}", reason)
+            else:
+                c.reject(f"{path}.{key}", reason)
         else:
             c.reject(f"{path}.{key}", "unsupported field")
 
@@ -216,16 +222,11 @@ def _service(
             "runs on the privileged runtime: root holds all capabilities in its own user namespace, not on the host",
         )
     devices = _devices(raw.get("devices"), f"{path}.devices", c)
-    runtime_root = raw.get("privileged") is True or bool(devices)
-    cap_add = _cap_add(raw.get("cap_add"), f"{path}.cap_add", devices, runtime_root, c)
+    cap_add: frozenset[str] = frozenset()
+    if raw.get("cap_add") not in (None, []):
+        cap_add = _capabilities(raw["cap_add"], f"{path}.cap_add", c, allow_all=False) or frozenset()
     security = _security(raw, path, cap_add, c)
-    if runtime_root and security.narrows:
-        c.reject(
-            path,
-            "capability, no-new-privileges and seccomp options cannot be combined with `privileged` or `devices`: "
-            "those services run on the privileged runtime, which the platform does not narrow",
-        )
-    if "image" not in raw:
+    if "image" not in raw and "extends" not in raw:
         c.reject(path, "no image")
     hc, hc_disabled = _healthcheck(raw.get("healthcheck"), f"{path}.healthcheck", c)
     mounts = list(_volumes(raw.get("volumes"), f"{path}.volumes", volumes, c))
@@ -263,6 +264,13 @@ def _service(
         extra_hosts=_extra_hosts(raw.get("extra_hosts"), f"{path}.extra_hosts", c),
         container_name=_hostname(raw.get("container_name"), f"{path}.container_name", c, field="container_name"),
         hostname=_hostname(raw.get("hostname"), f"{path}.hostname", c, field="hostname"),
+        tty=_boolean(raw.get("tty", False), f"{path}.tty", c),
+        stdin_open=_boolean(raw.get("stdin_open", False), f"{path}.stdin_open", c),
+        memswap_limit=_memswap_limit(raw.get("memswap_limit"), f"{path}.memswap_limit", c),
+        dns=_strings(raw.get("dns"), f"{path}.dns", c, addresses=True),
+        dns_search=_strings(raw.get("dns_search"), f"{path}.dns_search", c),
+        dns_opt=_strings(raw.get("dns_opt"), f"{path}.dns_opt", c),
+        sysctls=_sysctls(raw.get("sysctls"), f"{path}.sysctls", c),
         udp_ports=_ports(raw.get("ports"), f"{path}.ports", c),
     )
 
@@ -322,26 +330,6 @@ def _devices(value: object, path: str, c: _Collector) -> frozenset[TaskDevice]:
         else:
             out.add(device)
     return frozenset(out)
-
-
-def _cap_add(
-    value: object, path: str, devices: frozenset[TaskDevice], runtime_root: bool, c: _Collector
-) -> frozenset[str]:
-    """The capabilities to request from the platform. `NET_ADMIN` alongside `/dev/net/tun` on the privileged
-    runtime is the one case the runtime itself grants (root holds it in the sandbox network namespace, which the
-    TUN probe verifies by creating a TAP interface), so it is recorded and not requested."""
-    if value is None or value == []:
-        return frozenset()
-    names = _capabilities(value, path, c, allow_all=False)
-    if names is None:
-        return frozenset()
-    if not runtime_root:
-        return names
-    if names == {"NET_ADMIN"} and "tun" in devices:
-        c.note(path, "root in the privileged runtime holds NET_ADMIN in the sandbox network namespace")
-    else:
-        c.reject(path, "on the privileged runtime only NET_ADMIN together with /dev/net/tun is supported")
-    return frozenset()
 
 
 def _capabilities(value: object, path: str, c: _Collector, *, allow_all: bool) -> frozenset[str] | None:
@@ -542,8 +530,7 @@ def _healthcheck(value: object, path: str, c: _Collector) -> tuple[Healthcheck |
     elif isinstance(test, list) and len(test) == 2 and test[0] == "CMD-SHELL":
         argv = ("/bin/sh", "-c", str(test[1]))
     elif test is None:
-        c.reject(path, "overriding timings while inheriting the image HEALTHCHECK test is not implemented yet")
-        return None, False
+        argv = ()  # Validate timings before attributing an inherited test to missing framework support.
     else:
         c.reject(f"{path}.test", f"unrecognized syntax: {test!r}")
         return None, False
@@ -564,6 +551,9 @@ def _healthcheck(value: object, path: str, c: _Collector) -> tuple[Healthcheck |
         return None, False
     if hc.interval_s <= 0 or hc.timeout_s <= 0 or hc.retries < 1:
         c.reject(path, "healthcheck interval and timeout must be > 0 and retries >= 1")
+        return None, False
+    if not argv:
+        c.unimplemented(path, "overriding timings while inheriting the image HEALTHCHECK test is not implemented")
         return None, False
     return hc, False
 
@@ -623,19 +613,28 @@ def _service_networks(raw: Mapping[str, Any], path: str, c: _Collector) -> dict[
     out: dict[str, NetworkAttachment] = {}
     for net, spec in nets.items():
         spec = _mapping(spec, f"{path}.networks.{net}", c)
+        addresses: list[str] = []
         for key in spec:
             if key in ("gw_priority", "priority"):
                 if spec[key] != 0:
                     c.note(f"{path}.networks.{net}.{key}", "egress follows the sandbox policy, not a gateway choice")
             elif key in ("ipv4_address", "ipv6_address"):
-                c.reject(f"{path}.networks.{net}.{key}", "addresses are platform-assigned; fixed-IP access cannot hold")
+                version = 4 if key == "ipv4_address" else 6
+                try:
+                    address = ipaddress.ip_address(str(spec[key]))
+                except ValueError:
+                    address = None
+                if address is None or address.version != version:
+                    c.reject(f"{path}.networks.{net}.{key}", f"must be an IPv{version} address")
+                else:
+                    addresses.append(str(address))
             elif key != "aliases":
                 c.reject(f"{path}.networks.{net}.{key}", "unsupported network field")
         aliases = [] if spec.get("aliases") is None else spec["aliases"]
         if not isinstance(aliases, list) or any(not valid_name(alias) for alias in aliases):
             c.reject(f"{path}.networks.{net}.aliases", "aliases must be a list of valid hostnames")
             aliases = []
-        out[str(net)] = NetworkAttachment(aliases=tuple(aliases))
+        out[str(net)] = NetworkAttachment(aliases=tuple(aliases), addresses=tuple(addresses))
     return out
 
 
@@ -650,7 +649,9 @@ def _volumes(value: object, path: str, named: set[str], c: _Collector) -> tuple[
         p = f"{path}[{i}]"
         if isinstance(v, str):
             parts = v.split(":")
-            if len(parts) in (2, 3) and (len(parts) == 2 or parts[2] in ("ro", "rw")):
+            if len(parts) == 1 and v.startswith("/"):
+                v = {"type": "volume", "target": v}
+            elif len(parts) in (2, 3) and (len(parts) == 2 or parts[2] in ("ro", "rw")):
                 short_source, short_target = parts[:2]
                 v = {
                     "type": "bind" if short_source.startswith((".", "/", "~")) else "volume",
@@ -661,7 +662,7 @@ def _volumes(value: object, path: str, named: set[str], c: _Collector) -> tuple[
         if not isinstance(v, dict):
             c.reject(
                 p,
-                "volumes must use long syntax or source:target[:ro|rw]; anonymous volumes and options unsupported",
+                "volumes must use long syntax, an absolute target, or source:target[:ro|rw]",
             )
             continue
         kind = v.get("type")
@@ -679,8 +680,11 @@ def _volumes(value: object, path: str, named: set[str], c: _Collector) -> tuple[
             c.reject(p, f"unsupported volume type: {kind!r}")
             continue
         source = v.get("source")
+        if kind == "volume" and "source" not in v:
+            c.unimplemented(p, "anonymous volumes are not implemented")
+            continue
         if not isinstance(source, str) or not source:
-            c.reject(p, "anonymous volumes are not implemented yet")
+            c.reject(p, "source must be a nonempty string")
             continue
         for key in v:
             if key not in ("type", "source", "target", "read_only", "volume", "bind"):
@@ -892,6 +896,18 @@ def _tmpfs_mount(target: object, options: Mapping[str, object], path: str, c: _C
         return None
 
 
+def _memswap_limit(value: object, path: str, c: _Collector) -> int | None:
+    if value is None or (type(value) in (str, int) and value in (0, "0")):
+        return None  # Docker treats zero as unset
+    if type(value) in (str, int) and value in (-1, "-1"):
+        return -1
+    try:
+        return memory_bytes(memory(value))
+    except ValueError as exc:
+        c.reject(path, str(exc))
+        return None
+
+
 def _shm_size(value: object, path: str, c: _Collector) -> int | None:
     if value is None:
         return None
@@ -904,25 +920,20 @@ def _shm_size(value: object, path: str, c: _Collector) -> int | None:
         return None
 
 
-_RESTART: dict[str, RestartPolicy] = {
-    "no": "no",
-    "always": "always",
-    "unless-stopped": "unless-stopped",
-    "on-failure": "on-failure",
-}
 _ON_FAILURE_COUNT = re.compile(r"on-failure:[1-9][0-9]*")
 
 
-def _restart(value: object, path: str, c: _Collector) -> RestartPolicy:
+def _restart(value: object, path: str, c: _Collector) -> str:
     if value is None or value is False:
         return "no"
     text = str(value)
-    if _ON_FAILURE_COUNT.fullmatch(text):
-        text = "on-failure"
-    if text in _RESTART:
+    if text in ("no", "always", "unless-stopped", "on-failure") or _ON_FAILURE_COUNT.fullmatch(text):
         if text != "no":
-            c.note(path, "services are not restarted; an exit Docker would restart voids the sample")
-        return _RESTART[text]
+            c.note(
+                path,
+                "restarted by a backend that declares restart; elsewhere an exit Docker restarts voids the run",
+            )
+        return text
     c.reject(path, f"unknown restart policy: {text!r}")
     return "no"
 
@@ -980,9 +991,7 @@ def _hostname(value: object, path: str, c: _Collector, *, field: str) -> str | N
     if not valid_name(value):
         c.reject(path, "must be a valid hostname")
         return None
-    if field == "hostname":
-        c.note(path, "added as a name peers resolve; gethostname() in the sandbox returns the platform's name")
-    else:
+    if field == "container_name":
         c.note(path, "added as a name peers resolve")
     return str(value)
 
@@ -1031,6 +1040,7 @@ def _networks(value: object, c: _Collector) -> dict[str, NetworkDef]:
     for name, spec in value.items():
         path = f"networks.{name}"
         spec = _mapping(spec, path, c)
+        ipam: dict[str, Any] | None = None
         for key, v in spec.items():
             if key == "internal":
                 continue
@@ -1038,8 +1048,10 @@ def _networks(value: object, c: _Collector) -> dict[str, NetworkDef]:
                 if v != "bridge":
                     c.reject(f"{path}.driver", f"only bridge is accepted: {v!r}")
             elif key == "ipam":
-                if v not in ({}, None) and v != {"driver": "default"}:
-                    c.reject(f"{path}.ipam", "subnets, ranges, or gateways specified: addresses are platform-assigned")
+                if not isinstance(v, dict | None):
+                    c.reject(f"{path}.ipam", "must be a mapping")
+                elif v not in ({}, None) and v != {"driver": "default"}:
+                    ipam = dict(v)
             elif key == "driver_opts":
                 for opt in _mapping(v, f"{path}.driver_opts", c):
                     if opt in _BRIDGE_OPTIONS:
@@ -1050,26 +1062,38 @@ def _networks(value: object, c: _Collector) -> dict[str, NetworkDef]:
                 c.reject(f"{path}.external", "external networks shared across trials do not exist in training")
             else:
                 c.reject(f"{path}.{key}", "unsupported network field")
-        out[str(name)] = NetworkDef(internal=_boolean(spec.get("internal", False), f"{path}.internal", c))
+        out[str(name)] = NetworkDef(internal=_boolean(spec.get("internal", False), f"{path}.internal", c), ipam=ipam)
     return out
 
 
-def _top_volumes(value: object, c: _Collector) -> set[str]:
+def _top_volumes(value: object, c: _Collector) -> dict[str, VolumeDriver | None]:
+    """Declared named volumes, with the driver each asks for (None is the default local driver, no options)."""
     if not isinstance(value, dict):
         c.reject("volumes", f"unrecognized syntax: {value!r}")
-        return set()
+        return {}
+    out: dict[str, VolumeDriver | None] = {}
     for name, spec in value.items():
         if not valid_name(name):
             c.reject(
                 f"volumes.{name}",
                 "volume names must start with a letter or digit and contain only letters, digits, _, ., and -",
             )
-        for key in _mapping(spec, f"volumes.{name}", c):
+        fields = _mapping(spec, f"volumes.{name}", c)
+        for key in fields:
             if key == "external":
                 c.reject(f"volumes.{name}.external", "external volumes shared across trials do not exist in training")
-            else:
+            elif key not in ("driver", "driver_opts"):
                 c.reject(f"volumes.{name}.{key}", "unsupported volume field")
-    return {str(n) for n in value}
+        driver = fields.get("driver")
+        if driver is not None and not isinstance(driver, str):
+            c.reject(f"volumes.{name}.driver", "must be a string")
+            driver = None
+        options = {
+            str(k): str(v) for k, v in _mapping(fields.get("driver_opts"), f"volumes.{name}.driver_opts", c).items()
+        }
+        default = driver in (None, "local") and not options
+        out[str(name)] = None if default else VolumeDriver(driver=driver or "local", options=options)
+    return out
 
 
 def _links(value: object, path: str, c: _Collector) -> tuple[tuple[str, str], ...]:
@@ -1221,4 +1245,51 @@ def _resources(raw: Mapping[str, Any], path: str, c: _Collector) -> dict[str, st
                 out[dest] = value
         except ValueError as exc:
             c.reject(f"{path}.{field}", str(exc))
+    return out
+
+
+def _strings(value: object, path: str, c: _Collector, *, addresses: bool = False) -> tuple[str, ...]:
+    """One string or a list of them, as Compose takes `dns`, `dns_search` and `dns_opt`."""
+    if value is None:
+        return ()
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, list) or not all(isinstance(item, str) and item for item in items):
+        c.reject(path, "must be a string or a list of strings")
+        return ()
+    if addresses:
+        for item in items:
+            try:
+                ipaddress.ip_address(item)
+            except ValueError:
+                c.reject(path, f"not an IP address: {item!r}")
+                return ()
+    return tuple(items)
+
+
+#: Kernel parameters that live in the sandbox's own namespaces (Docker's list): anything else is the host's.
+_NAMESPACED_SYSCTLS = frozenset(
+    {"kernel.msgmax", "kernel.msgmnb", "kernel.msgmni", "kernel.sem", "kernel.shmall", "kernel.shmmax",
+     "kernel.shmmni", "kernel.shm_rmid_forced"}
+)  # fmt: skip
+
+
+def _sysctls(value: object, path: str, c: _Collector) -> dict[str, str]:
+    if value is None:
+        return {}
+    if isinstance(value, list):
+        pairs: dict[str, object] = {}
+        for item in value:
+            key, sep, setting = str(item).partition("=")
+            if not sep:
+                c.reject(path, f"expected key=value: {item!r}")
+                return {}
+            pairs[key] = setting
+        value = pairs
+    out: dict[str, str] = {}
+    for key, setting in _mapping(value, path, c).items():
+        name = str(key)
+        if name.startswith(("net.", "fs.mqueue.")) or name in _NAMESPACED_SYSCTLS:
+            out[name] = str(setting)
+        else:
+            c.reject(f"{path}.{name}", "not namespaced: it would set the host's kernel for every sandbox on it")
     return out

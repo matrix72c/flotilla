@@ -1450,7 +1450,7 @@ async def test_devices_are_per_instance_extensions_on_the_privileged_runtime(
     # Device evidence is decided at admission; here the compiled request is what matters.
     spec = dataclasses.replace(_spec("vm"), privileged=True, devices=frozenset({"tun", "kvm"}))
     kwargs: dict[str, Any] = {"privileged_extensions": {"runtimeClassName": "sysbox-runc"}}
-    caps = dataclasses.replace(caps, privileged_runtime=True, devices=frozenset({"kvm", "tun"}))
+    caps = dataclasses.replace(caps, privileged=True, devices=frozenset({"kvm", "tun"}))
     body = await _create_body(clock, caps, spec, **kwargs)
     assert body["extensions"] == {"project": "p1", "runtimeClassName": "sysbox-runc", "kvm": "true", "tun": "true"}
     plain = await _create_body(clock, caps, dataclasses.replace(spec, devices=frozenset()), **kwargs)

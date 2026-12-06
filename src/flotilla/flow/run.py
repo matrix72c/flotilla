@@ -15,6 +15,7 @@ from harbor.models.task.paths import TaskPaths
 from harbor.models.task.verifier_mode import resolve_verifier_environment_definition
 
 from flotilla.compose.definition import load_definition, substitute
+from flotilla.compose.plan_task import UnimplementedCompose
 from flotilla.compose.task import TaskError, load_environment
 from flotilla.config import PlatformConfig
 from flotilla.core.waiting import Expired, within
@@ -198,6 +199,8 @@ def _group(
             ),
         )
         plan.validate()
+    except UnimplementedCompose as exc:
+        raise Refused(str(exc), origin="flow") from exc
     except ValueError as exc:
         raise Refused(f"{task.name} does not resolve to a consistent trial: {exc}") from exc
     return _Group(plan, environment)
@@ -533,8 +536,7 @@ def _unscored(
             else:
                 origin, reason = running, str(exc) or "the phase ran out of time"
         case FlotillaError() as raised:
-            # The core files a service that does not come up, or exits against its restart policy, under
-            # SERVICE: the task's own fault, not the platform's.
+            # SERVICE covers a service that did not come up: the task's own fault, not the platform's.
             origin = "task" if raised.category is ErrorCategory.SERVICE else "platform"
             reason, retryable = f"{type(exc).__name__}: {exc}", True
         case CleanupError():

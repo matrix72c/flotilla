@@ -49,14 +49,14 @@ class FilesystemSettings:
         caps = replace(caps, file_owner_needs=frozenset({"SETUID", "SETGID"}), max_transfer_bytes=TRANSFER_LIMIT_BYTES)
         if self.protocol == "sandbox-system-v1":
             return replace(caps, filesystem_limits=INTERNAL_LIMITS)
-        if caps.readonly_rootfs or caps.native_tmpfs or caps.shm_size or caps.container_security:
-            return replace(caps, readonly_rootfs=False, native_tmpfs=False, shm_size=False, container_security=False)
+        if caps.readonly_rootfs or caps.native_tmpfs or caps.shm_size or caps.security:
+            return replace(caps, readonly_rootfs=False, native_tmpfs=False, shm_size=False, security=frozenset())
         return caps
 
-    def extensions(self, spec: InstanceSpec) -> dict[str, str]:
+    def extensions(self, spec: InstanceSpec, security: SecurityOptions) -> dict[str, str]:
         if self.protocol == "upstream":
             return {}
-        out = security_extensions(spec.security)
+        out = security_extensions(security)
         if spec.shm_size_bytes is not None:
             out[SHM_SIZE_EXTENSION] = str(spec.shm_size_bytes)
         return out
