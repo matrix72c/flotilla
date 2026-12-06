@@ -11,9 +11,8 @@ import pytest
 from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.flow.harness import HarnessCapabilities
-from flotilla.models.platform import ExecAttempt, ExecResult, InstanceHandle, ProcessSpec
+from flotilla.models.platform import ExecResult, InstanceHandle
 from flotilla.models.task import ActorSpec
-from flotilla.platform.sandbox_root import BUSYBOX
 from flotilla.testing.harness import ScriptedHarness, Sleep, Write
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 from flotilla.testing.protocol_task import INSPECT, LEDGER, PICK, write_warehouse_task
@@ -125,14 +124,14 @@ async def test_unit_files_and_id(
         handle = await fleet.open(task())
         service = handle.service("main")
         await service.write_file("/etc/passwd", b"picker:x:1001:202::/:/bin/sh\n")
-        for flag, number in (("-u", b"1001"), ("-g", b"202")):
-            assert (await service.exec([BUSYBOX, "id", flag, "picker"])).stdout.strip() == number
+        assert await service.identity("picker") == (1001, 202)
         source = tmp_path / "source"
         (source / "empty").mkdir(parents=True)
         (source / "SKILL.md").write_bytes(b"pack")
         await service.upload_dir(source, "/skills/packing")
-        for flag, path, rc in (("-d", "empty", 0), ("-d", "SKILL.md", 1), ("-e", "SKILL.md", 0), ("-e", "missing", 1)):
-            assert (await service.exec([BUSYBOX, "test", flag, f"/skills/packing/{path}"])).exit_code == rc
+        for path, kind in (("empty", "dir"), ("SKILL.md", "file"), ("missing", None)):
+            found = await service.stat(f"/skills/packing/{path}")
+            assert (found and found.kind) == kind
         assert await service.read_file("/skills/packing/SKILL.md") == b"pack"
         await service.download_dir("/skills/packing", tmp_path / "saved")
         assert (tmp_path / "saved/empty").is_dir()
@@ -144,30 +143,32 @@ async def test_unit_files_and_id(
 async def test_upload_dir_as_root_is_readable_by_every_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deployment: DeploymentFixture
 ) -> None:
+    """A tree placed as root keeps its bits with `a+rX` added; one placed as the service keeps them as they are."""
     cfg, platform, _ = deployment
     TaskHarness(platform, monkeypatch)
-    target = "/skills/packing"
-    commands: list[tuple[tuple[str, ...], int | None]] = []
-    original = platform.exec
+    written: list[tuple[str, int, int, int]] = []
+    original = platform.write_file
 
-    async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
-        if proc.argv[-1] == target:
-            commands.append((proc.argv[1:-1], proc.uid))
-        return await original(handle, proc, attempt=attempt)
+    async def write(handle: InstanceHandle, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
+        written.append((path, mode, uid, gid))
+        await original(handle, path, data, mode=mode, uid=uid, gid=gid)
 
-    monkeypatch.setattr(platform, "exec", execute)
+    monkeypatch.setattr(platform, "write_file", write)
     source = tmp_path / "source"
     source.mkdir()
     (source / "SKILL.md").write_bytes(b"pack")
+    (source / "SKILL.md").chmod(0o600)
     async with Flotilla(config=cfg) as fleet:
         handle = await fleet.open(task())
         service = handle.service("main")
-        await service.upload_dir(source, target)
-        assert [(argv[0], uid) for argv, uid in commands] == [("mkdir", 0), ("tar", 0)]
-        commands.clear()
-        await service.upload_dir(source, target, uid=0, gid=0)
-        assert [(argv[0], uid) for argv, uid in commands] == [("mkdir", 0), ("tar", 0), ("chmod", 0)]
-        assert commands[-1] == (("chmod", "-R", "a+rX"), 0)
+        written.clear()
+        await service.upload_dir(source, "/skills/packing")
+        await service.upload_dir(source, "/skills/root", uid=0, gid=0)
+        assert [entry[:2] for entry in written] == [
+            ("/skills/packing/SKILL.md", 0o600),
+            ("/skills/root/SKILL.md", 0o644),
+        ]
+        assert written[1][2:] == (0, 0)
         await handle.release()
 
 

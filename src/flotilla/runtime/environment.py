@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import posixpath
 import stat
 import time
-import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from flotilla._io import owned_io
 from flotilla.core import volumes
+from flotilla.models.identity import resolve_user
 from flotilla.platform.base import (
     ErrorCategory,
     ExecAttempt,
@@ -24,7 +25,7 @@ from flotilla.platform.base import (
     ProcessStatus,
     refused_before_effect,
 )
-from flotilla.platform.fileroot import MAX_TRANSFER_BYTES, pack_dir, unpack_dir
+from flotilla.platform.fileroot import FileRoot, FileStat
 from flotilla.runtime.manager import Manager, Run
 from flotilla.runtime.types import CleanupReport, EnvironmentInfo, require_timeout
 
@@ -248,40 +249,61 @@ class Service:
         pid = await self._env._client._call(call, settle_cancel=True, cancel_result=undelivered)
         return Process(self, pid)
 
-    async def read_file(self, path: str) -> bytes:
-        async def call(manager: Manager) -> bytes:
-            async def read(run: Run) -> bytes:
-                assert run.ready is not None
-                data = await manager.platform.read_file(run.ready.handles[self.name], path)
-                if len(data) > MAX_TRANSFER_BYTES:
-                    raise ValueError("file exceeds transfer limit")
-                return data
+    async def _files[T](self, operation: Callable[[FileRoot, Run, Manager], Awaitable[T]]) -> T:
+        """Run `operation` on this service's `FileRoot` as one runtime operation."""
 
-            return await manager.operation(self._env.id, self.name, read)
+        async def call(manager: Manager) -> T:
+            async def run_on(run: Run) -> T:
+                assert run.ready is not None
+                return await operation(manager.platform.files(run.ready.handles[self.name]), run, manager)
+
+            return await manager.operation(self._env.id, self.name, run_on)
 
         return await self._env._client._call(call)
 
+    async def stat(self, path: str, *, follow: bool = False) -> FileStat | None:
+        """What is at `path` in the sandbox, or None when nothing is; `follow` looks through a link."""
+        key = _key(path)
+        return await self._files(lambda files, run, manager: files.stat(key, follow=follow))
+
+    async def identity(self, user: str) -> tuple[int, int]:
+        """`user` (`name`, `uid`, optionally `:group`) as `uid:gid`, by Docker's rules against the image's own
+        `/etc/passwd` and `/etc/group`. Raises `ValueError` when a name is not there."""
+        name, _, group = user.partition(":")
+        if name.isdecimal() and group.isdecimal():
+            return int(name), int(group)
+
+        async def read(files: FileRoot, run: Run, manager: Manager) -> tuple[str | None, str | None]:
+            texts: list[str | None] = []
+            for key in ("etc/passwd", "etc/group"):
+                found = await files.stat(key, follow=True)
+                texts.append(None if found is None else (await files.read(key)).decode(errors="replace"))
+            return texts[0], texts[1]
+
+        passwd, groups = await self._files(read)
+        return resolve_user(user, passwd, groups)
+
+    async def read_file(self, path: str) -> bytes:
+        key = _key(path)
+        return await self._files(lambda files, run, manager: files.read(key))
+
     async def write_file(self, path: str, data: bytes, *, mode: int = 0o644) -> None:
-        if len(data) > MAX_TRANSFER_BYTES or not 0 <= mode <= 0o777:
-            raise ValueError("invalid file size or mode")
+        """Write one file, owned by the service's own identity."""
+        if not 0 <= mode <= 0o777:
+            raise ValueError("invalid file mode")
+        key = _key(path)
 
-        async def call(manager: Manager) -> None:
-            async def write(run: Run) -> None:
-                assert run.ready is not None
-                ctx = run.plan.units[self.name].context
-                await manager.platform.write_file(
-                    run.ready.handles[self.name], path, data, mode=mode, uid=ctx.uid, gid=ctx.gid
-                )
+        async def write(files: FileRoot, run: Run, manager: Manager) -> None:
+            ctx = run.plan.units[self.name].context
+            await files.write(key, data, mode=mode, uid=ctx.uid, gid=ctx.gid)
 
-            await manager.operation(self._env.id, self.name, write)
-
-        await self._env._client._call(call)
+        await self._files(write)
 
     async def upload_file(self, source: str | Path, target: str) -> None:
         path = Path(source)
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_TRANSFER_BYTES:
-            raise ValueError("upload requires a regular file within the transfer limit")
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("upload requires a regular file")
         data = await owned_io(path.read_bytes)
         await self.write_file(target, data, mode=stat.S_IMODE(info.st_mode) & 0o777)
 
@@ -295,57 +317,38 @@ class Service:
     async def upload_dir(
         self, source: str | Path, target: str, *, uid: int | None = None, gid: int | None = None
     ) -> None:
-        """Copy a directory into the sandbox; `uid`/`gid` default to the service's own identity.
+        """Copy a directory into the sandbox, owned by `uid`/`gid`, which default to the service's own identity.
 
-        Files placed for another identity to use, such as a non-root Actor's Skills, are
-        unpacked as root: the service's identity may not write where they go, as with `docker cp`.
-        A tree unpacked as root is then made readable by every identity: extraction keeps the
-        package's modes, and one checked out under a restrictive umask hides its files from the
-        identity they are for.
+        Files placed for another identity to use, such as a non-root Actor's Skills, are placed as root
+        (`uid=0`), as with `docker cp`, and made readable by every identity: they keep the package's modes, and
+        one checked out under a restrictive umask would hide its files from the identity they are for.
         """
-        data = await owned_io(pack_dir, Path(source))
-        temporary = await self._temporary_path()
-        try:
-            await self.write_file(temporary, data, mode=0o600)
-            _success(await self.exec(["/.flotilla/bin/busybox", "mkdir", "-p", target], uid=uid, gid=gid))
-            _success(
-                await self.exec(["/.flotilla/bin/busybox", "tar", "-xf", temporary, "-C", target], uid=uid, gid=gid)
-            )
-            if uid == 0:
-                _success(await self.exec(["/.flotilla/bin/busybox", "chmod", "-R", "a+rX", target], uid=0, gid=gid))
-        finally:
-            await self._remove_temporary(temporary)
+        local, key = Path(source), _key(target)
+
+        async def put(files: FileRoot, run: Run, manager: Manager) -> None:
+            ctx = run.plan.units[self.name].context
+            owner = (ctx.uid if uid is None else uid, ctx.gid if gid is None else gid)
+            await files.put_tree(local, key, uid=owner[0], gid=owner[1], readable=uid == 0)
+
+        await self._files(put)
 
     async def download_dir(self, source: str, target: str | Path, *, exclude: Sequence[str] = ()) -> None:
-        temporary = await self._temporary_path()
-        try:
-            flags = [f"--exclude={pattern}" for pattern in exclude]
-            _success(await self.exec(["/.flotilla/bin/busybox", "tar", *flags, "-cf", temporary, "-C", source, "."]))
-            data = await self.read_file(temporary)
-            skipped = await owned_io(unpack_dir, data, Path(target))
-            if skipped:
-                log.warning(
-                    "%s: skipped %d links or special files under %s: %s",
-                    self.name,
-                    len(skipped),
-                    source,
-                    ", ".join(skipped[:20]),
-                )
-        finally:
-            await self._remove_temporary(temporary)
+        """Fetch a directory by Harbor's rules: links inside it are kept, the rest are skipped and logged."""
+        key = _key(source)
 
-    async def _temporary_path(self) -> str:
-        async def call(manager: Manager) -> str:
-            unit = manager.get(self._env.id, self.name).plan.units[self.name]
-            return volumes.scratch_dir(unit, manager.cfg.transfer.scratch_dir)
+        async def get(files: FileRoot, run: Run, manager: Manager) -> list[str]:
+            scratch = volumes.scratch_dir(run.plan.units[self.name], manager.cfg.transfer.scratch_dir)
+            return await files.get_tree(key, Path(target), exclude=exclude, scratch_dir=scratch)
 
-        directory = await self._env._client._call(call)
-        return f"{directory}/flotilla-{uuid.uuid4().hex}.tar"
-
-    async def _remove_temporary(self, path: str) -> None:
-        # Environment release also removes its private /tmp; cleanup cannot mask the transfer error.
-        with suppress(Exception):
-            await self.exec(["/.flotilla/bin/busybox", "rm", "-f", path])
+        skipped = await self._files(get)
+        if skipped:
+            log.warning(
+                "%s: skipped %d links or special files under %s: %s",
+                self.name,
+                len(skipped),
+                source,
+                ", ".join(skipped[:20]),
+            )
 
 
 class Process:
@@ -416,6 +419,8 @@ def _args(argv: Sequence[str], timeout: float, env: Mapping[str, str] | None) ->
     return tuple(argv)
 
 
-def _success(result: ExecResult) -> None:
-    if result.exit_code != 0 or result.timed_out:
-        raise RuntimeError(f"file transfer command failed: {result.stderr[:1024]!r}")
+def _key(path: str) -> str:
+    """A sandbox path as a key of the instance's `FileRoot` (rooted at `/`)."""
+    if not path.startswith("/"):
+        raise ValueError(f"sandbox paths are absolute: {path!r}")
+    return posixpath.normpath(path).lstrip("/")

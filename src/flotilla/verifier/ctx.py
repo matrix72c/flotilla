@@ -20,7 +20,6 @@ from pydantic import TypeAdapter, ValidationError
 from flotilla.compose.paths import confined
 from flotilla.models.platform import ExecResult, FlotillaError
 from flotilla.models.task import EnvironmentMode
-from flotilla.platform.sandbox_root import BUSYBOX
 from flotilla.runtime.environment import Environment, Service
 from flotilla.verifier import Infra, Result
 
@@ -61,30 +60,18 @@ class ServiceContext:
     async def _identity(self, user: str | None) -> tuple[int | None, int | None]:
         if user is None:
             return None, None
-        uid, _, gid = user.partition(":")
-        if uid.isdecimal() and gid.isdecimal():
-            return int(uid), int(gid)
+        name, _, group = user.partition(":")
+        if name.isdecimal() and group.isdecimal():
+            return int(name), int(group)
         async with self._user_lock:
             if user not in self._users:
-                values = []
-                for flag in ("-u", "-g"):
-                    result = await _observe(
-                        self._service.exec([BUSYBOX, "id", flag, user], timeout=self._ctx._remaining())
-                    )
-                    if result.timed_out:
-                        raise Infra(f"identity lookup timed out for {user!r} on {self.name}", retryable=True)
-                    value = result.stdout.strip()
-                    if result.exit_code or not value.isdigit():
-                        raise ValueError(f"cannot resolve execution identity {user!r} on {self.name}")
-                    values.append(int(value))
-                self._users[user] = values[0], values[1]
+                self._users[user] = await _observe(self._service.identity(user))
             return self._users[user]
 
-    async def _test(self, predicate: str, source: str) -> bool:
-        result = await _observe(self._service.exec([BUSYBOX, "test", predicate, source]))
-        if result.timed_out or result.exit_code not in (0, 1) or result.stderr:
-            raise Infra(f"cannot inspect evidence on {self.name}: {source}", retryable=True)
-        return result.exit_code == 0
+    async def _kind(self, source: str) -> str | None:
+        """What `source` is, looking through links, or None when it is missing."""
+        found = await _observe(self._service.stat(source, follow=True))
+        return None if found is None else found.kind
 
     async def run(
         self,
@@ -143,13 +130,14 @@ class ServiceContext:
                 if saved.is_relative_to(destination) or Path(destination).is_relative_to(saved):
                     raise ValueError(f"overlapping evidence destination: {name!r}")
             else:
-                if not await self._test("-e", source):
+                found = await self._kind(source)
+                if found is None:
                     status = "failed"
                 else:
                     if target.exists():
                         raise ValueError(f"evidence destination already exists: {name!r}")
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    if await self._test("-d", source):
+                    if found == "dir":
                         kind = "directory"
                         await _observe(self._service.download_dir(source, target, exclude=exclude))
                         status = "ok" if any(target.iterdir()) else "empty"

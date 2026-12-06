@@ -18,6 +18,13 @@ Before writing code, check that the platform can do the following. Flotilla does
 | A per-instance egress policy: none, an allowlist, or any | Network isolation |
 | A way for instances of one environment to reach each other by address | Multi-service tasks (optional: single-service tasks work without it) |
 
+A backend that needs the instance to retain Linux capabilities for non-root file ownership must
+list them in `Capabilities.file_owner_needs`. An empty set means ownership does not depend on the
+instance retaining capabilities. OpenSandbox declares `SETUID` and `SETGID`: execd writes as the
+requested uid:gid, not as a platform-side copier that assigns ownership afterwards. The target
+identity still needs permission to write in the destination directory. Admission rejects a non-root
+upload when the security options drop a required capability; it does not add capabilities back.
+
 ## Layout
 
 `Platform` is the union of four boundaries, one protocol each under `flotilla/platform/`:
@@ -26,7 +33,7 @@ Before writing code, check that the platform can do the following. Flotilla does
 |---|---|---|
 | `Lifecycle` | `lifecycle.py` | `create`, `forget_creates`, `get`, `aclose`, `delete`, `list`, `renew` |
 | `Execution` | `execution.py` | `exec`, `start_process`, `interrupt`, `process_status`, `process_logs`, `ping` |
-| `Files` | `files.py` | `make_dir`, `write_file`, `read_file` |
+| `Files` | `files.py` | `files` (the instance's `FileRoot`), and `make_dir`, `write_file`, `read_file` |
 | `Network` | `network.py` | `internal_address`, `link` |
 
 [`base.py`](../src/flotilla/platform/base.py) composes them into `Platform` (the four plus `caps`), holds `Capabilities`, and re-exports them, the `Clock` protocol (`clock.py`) and the value objects and error categories from `flotilla.models`, so a backend imports everything from that one module. Each boundary is `@runtime_checkable`: `isinstance` checks that an object has the boundary's calls, never their signatures.
@@ -188,7 +195,7 @@ Never include raw response bodies, credentials, environment values, or command o
 
 **Execution.**
 
-- `exec` runs exactly `proc.argv` (no shell) as `proc.uid:proc.gid` in `proc.cwd` with exactly `proc.env`. Do not merge in the platform agent's environment. If the platform cannot express identity or a clean environment natively, wrap the command; OpenSandbox runs it through the BusyBox the core writes to `/.flotilla/bin/busybox`.
+- `exec` runs exactly `proc.argv` (no shell) as `proc.uid:proc.gid` in `proc.cwd` with exactly `proc.env`. Do not merge in the platform agent's environment. If the platform cannot express identity or a clean environment natively, wrap the command; OpenSandbox runs it through the BusyBox written to `/.flotilla/bin/busybox` (the toolkit's `install_busybox`).
 - `proc.timeout_s` also bounds the wait before the command is sent: when it passes unsent, raise a retryable `CAPACITY` error and leave `attempt.sent` unset. Once the command is sent, it starts again as the command's deadline. When it passes then, stop the process and confirm it stopped before returning `ExecResult(timed_out=True)`. If you cannot confirm, raise `ExecOutcomeUnknown`. Never retry a command that may have been sent.
 - Record progress in `attempt` when given: set `attempt.sent = True` once the request may have reached the platform, and `attempt.command_id` once the platform assigns an ID. Cancellation uses these to decide whether it must interrupt and confirm.
 - An explicit "busy, not accepted" rejection from the exec channel is `CommandBusy`. Use it only when the platform guarantees the command did not start.
@@ -196,7 +203,15 @@ Never include raw response bodies, credentials, environment values, or command o
 - `process_logs(handle, pid, nbytes)` returns the last `nbytes` of a background process's combined output. Diagnostics only: a failed read must surface as a normal `FlotillaError` (the core treats it as no logs and never masks the original error with it), so it needs no own timeout or retry contract beyond the read itself.
 - `ping` asks the instance's daemon whether it is alive, without running a command. Return as soon as it answers and raise otherwise; never wait for the daemon to come up, since the core uses it to review a probe the command channel never answered. Readiness is not part of the contract: when the platform reports an instance running before it takes requests, hold back its first request inside the backend (OpenSandbox waits for execd's `GET /ready`; its `ping` is `GET /ping`, 3 s per attempt and up to three attempts).
 
-**Files.** `make_dir` creates a directory and any missing parents, `write_file` creates the file (its parent must exist), both with the given numeric `uid`, `gid`, and `mode`, and `read_file` returns raw bytes; reads and writes are binary-safe. None of them may run a command in the instance: the core uses `make_dir` and `write_file` to put BusyBox at `/.flotilla/bin/busybox` before the instance has any tools.
+**Files.** `files(handle)` returns the instance's filesystem as a `FileRoot` ([`fileroot.py`](../src/flotilla/platform/fileroot.py)) rooted at `/`, and it is the only file interface the core, the runtime, the flow and the grading SDK use: `stat` (kind, permission bits, owner, size; None when the path does not exist), `read`, `write`, `mkdir`, `put_tree`, `get_tree`, `remove`, `list`. A backend guarantees:
+
+1. Docker-cp semantics: the result is owned by the `uid:gid` the caller gives, whoever the instance process runs as and whatever capabilities it dropped. A backend that can only write by acting as the owner declares the Linux capabilities the instance must keep for that in `Capabilities.file_owner_needs` (OpenSandbox: `SETUID`, `SETGID`); admission refuses a plan whose non-root uploads would need a dropped one. Keeping them does not make a parent directory the owner cannot write writable.
+2. No dependence on the image's tools, and availability once the instance runs.
+3. "Missing" is an answer (`stat` returns None); a channel that cannot answer raises.
+4. Trees: `put_tree` takes regular files and directories and keeps their permission bits; `get_tree` follows Harbor's rules (`unpack_dir`): links inside the tree are kept, links leaving it and special files are skipped one by one and returned, `exclude` globs are relative to the tree.
+5. The largest file or archive one operation carries is `Capabilities.max_transfer_bytes` (None: no limit); the core does not assume one.
+
+`make_dir`, `write_file` and `read_file` are the plain file interface below it: a directory with any missing parents, a file whose parent exists, both with numeric `uid`, `gid` and `mode`, and raw bytes back. None of them may run a command. An "exec + files" platform builds its `FileRoot` on them and on BusyBox commands with [`flotilla/platform/toolkit/`](../src/flotilla/platform/toolkit/) (`InstanceRoot`), as OpenSandbox does; volume preparation still calls them directly until storage is its own layer.
 
 **Storage.** `spec.mounts` is a tuple of `SharedVolume(key, mount_path, read_only, root, owner)`. `key` is a path relative to the shared root (`""` means the root itself, mounted by a storage sandbox). `root` is `"work"` (`[storage]`) or the name of an `[inputs.<name>]` root; input volumes are always read-only. `owner` is the `(uid, gid)` the core wants a writable volume's mount point owned by, `None` on read-only mounts. The platform creates a volume's directory with the first instance that mounts it; nothing else does. Honor `owner` when your platform can declare a volume entry's owner, as OpenSandbox does under its `volume_ownership` setting, and return that handle with `mount_ownership_declared=True`: the core then leaves the directory as the platform made it. Without the flag the core changes the owner itself, as root, through the instances that mount the volume, so a root that cannot `chown` on the mount must report the command's non-zero exit, not a zero one. Compile each volume against its root's settings and reject unknown names. Mount exactly these and nothing else: anything extra is a `no_auto_mount` security gap.
 

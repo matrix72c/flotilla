@@ -12,14 +12,13 @@ import pytest_asyncio
 
 from flotilla.platform.base import (
     ExternalPolicy,
-    FlotillaError,
     InstanceHandle,
     InstanceSpec,
     Resources,
     SharedVolume,
 )
 from flotilla.platform.fileroot import FileRoot, LocalRoot
-from flotilla.platform.sandbox_root import SandboxRoot
+from flotilla.platform.toolkit import InstanceRoot, SandboxRoot
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 UID, GID = os.getuid(), os.getgid()
@@ -62,7 +61,7 @@ async def test_mkdir_creates_parents_and_lists_entries(root: FileRoot) -> None:
     await root.mkdir("")
     await root.mkdir("a/b/c")
     await root.mkdir("a/d")
-    assert await root.exists("a/b/c")
+    assert await root.stat("a/b/c") is not None
     assert await root.list("a") == ["b", "d"]
 
 
@@ -72,15 +71,15 @@ async def test_write_read_and_stat(root: FileRoot) -> None:
     await root.write("dir/file", b"hello", mode=0o640, uid=UID, gid=GID)
     assert await root.read("dir/file") == b"hello"
     info = await root.stat("dir/file")
-    assert (info.mode, info.uid, info.gid, info.size) == (0o640, UID, GID, 5)
+    assert info is not None
+    assert (info.mode, info.uid, info.gid, info.size, info.kind) == (0o640, UID, GID, 5, "file")
+    assert getattr(await root.stat("dir"), "kind", None) == "dir"
 
 
 @pytest.mark.asyncio
 async def test_missing_entries(root: FileRoot) -> None:
     await root.mkdir("")
-    assert not await root.exists("nope")
-    with pytest.raises(FlotillaError):
-        await root.stat("nope")
+    assert await root.stat("nope") is None
 
 
 @pytest.mark.asyncio
@@ -88,7 +87,7 @@ async def test_remove_deletes_a_whole_directory_and_refuses_the_root(root: FileR
     await root.mkdir("a/b")
     await root.write("a/b/f", b"x", mode=0o644, uid=UID, gid=GID)
     await root.remove("a")
-    assert not await root.exists("a")
+    assert await root.stat("a") is None
     await root.remove("a")  # already gone
     with pytest.raises(ValueError):
         await root.remove("")
@@ -129,13 +128,15 @@ async def test_put_tree_keeps_permission_bits_and_empty_directories_and_refuses_
     (source / "secret").chmod(0o600)
     (source / "empty").mkdir()
     await root.put_tree(source, "tree", uid=UID, gid=GID)
-    assert (await root.stat("tree/bin/run.sh")).mode == 0o755
-    assert (await root.stat("tree/secret")).mode == 0o600
+    assert [(await root.stat(key) or pytest.fail(key)).mode for key in ("tree/bin/run.sh", "tree/secret")] == [
+        0o755,
+        0o600,
+    ]
     assert await root.list("tree/empty") == []
     (source / "link").symlink_to("bin")
     with pytest.raises(ValueError, match="links"):
         await root.put_tree(source, "again", uid=UID, gid=GID)
-    assert not await root.exists("again")  # refused before anything was written
+    assert await root.stat("again") is None  # refused before anything was written
 
 
 @pytest.mark.asyncio
@@ -228,3 +229,24 @@ async def test_local_get_tree_round_trips(tmp_path: Path) -> None:
     await root.put_tree(source, "tree", uid=UID, gid=GID)
     await root.get_tree("tree", tmp_path / "back")
     assert (tmp_path / "back" / "nested" / "data.txt").read_bytes() == b"data"
+
+
+@pytest.mark.asyncio
+async def test_an_instance_root_writes_as_the_owner_through_the_file_interface(
+    platform: FakePlatform, clock: ManualClock
+) -> None:
+    """On an "exec + files" backend the owner is the identity the write is routed as (`file_owner_needs`)."""
+    root = await storage_root(platform, clock)
+    calls: list[tuple[str, int, int, int]] = []
+    original = platform.write_file
+
+    async def write(handle: InstanceHandle, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
+        calls.append((path, mode, uid, gid))
+        await original(handle, path, data, mode=mode, uid=uid, gid=gid)
+
+    platform.write_file = write  # type: ignore[method-assign]
+    instance = InstanceRoot(platform, root.handle, clock=clock, limit=4)
+    await instance.write("storage/note", b"pack", mode=0o640, uid=1001, gid=202)
+    assert calls == [("/storage/note", 0o640, 1001, 202)]
+    with pytest.raises(ValueError, match="transfer limit"):
+        await instance.write("storage/big", b"packed", mode=0o640, uid=1001, gid=202)

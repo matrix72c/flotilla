@@ -9,6 +9,7 @@ from typing import Any, Literal
 from flotilla.models.filesystem import memory_bytes
 from flotilla.models.platform import SecurityOptions
 from flotilla.platform.base import Capabilities, FilesystemLimits, FilesystemState, InstanceSpec, TmpfsMount
+from flotilla.platform.toolkit import TRANSFER_LIMIT_BYTES
 
 FilesystemProtocol = Literal["upstream", "sandbox-system-v1"]
 #: Internal `/dev/shm` size extension (Kubernetes quantity, at most the requested memory). Managed per instance.
@@ -45,6 +46,7 @@ class FilesystemSettings:
     protocol: FilesystemProtocol = "upstream"
 
     def capabilities(self, caps: Capabilities) -> Capabilities:
+        caps = replace(caps, file_owner_needs=frozenset({"SETUID", "SETGID"}), max_transfer_bytes=TRANSFER_LIMIT_BYTES)
         if self.protocol == "sandbox-system-v1":
             return replace(caps, filesystem_limits=INTERNAL_LIMITS)
         if caps.readonly_rootfs or caps.native_tmpfs or caps.shm_size or caps.container_security:

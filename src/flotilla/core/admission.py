@@ -43,15 +43,13 @@ def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
             yield f"{name}: {exc}"
         if unit.security.declared and not caps.container_security:
             yield f"{name}: deployment cannot apply container security options"
-        elif (
-            unit.uploads
-            and (unit.context.uid, unit.context.gid) != (0, 0)
-            and not (unit.security.keeps("SETUID") and unit.security.keeps("SETGID"))
-        ):
-            yield (
-                f"{name}: uploads are written as uid {unit.context.uid}, which needs SETUID and SETGID, "
-                "and cap_drop removes them"
-            )
+        elif unit.uploads and (unit.context.uid, unit.context.gid) != (0, 0):
+            dropped = sorted(cap for cap in caps.file_owner_needs if not unit.security.keeps(cap))
+            if dropped:
+                yield (
+                    f"{name}: uploads owned by {unit.context.uid}:{unit.context.gid} require "
+                    f"capabilities removed by cap_drop: {', '.join(dropped)}"
+                )
         if unit.mounts and not caps.shared_volume:
             yield f"{name}: file-backed mounts require attempt-owned storage"
         if unit.udp_ports and not caps.link_udp:

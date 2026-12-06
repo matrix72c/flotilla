@@ -24,7 +24,7 @@ from flotilla.platform.base import (
     Stage,
     at_stage,
 )
-from flotilla.platform.sandbox_root import SandboxRoot, install_busybox
+from flotilla.platform.toolkit import SandboxRoot, install_busybox
 
 log = logging.getLogger(__name__)
 
@@ -279,7 +279,7 @@ class Trial:
         spec = self._plan.units[unit]
         if not spec.uploads:
             return
-        unit_root = SandboxRoot(self._platform, self._handles[unit], "/", clock=self._clock)
+        unit_root = self._platform.files(self._handles[unit])
         # Within a unit the plan's order holds: an outer target is uploaded before a nested one.
         for upload in spec.uploads:
             source = None if upload.source is None else self._plan.task_dir / upload.source
@@ -368,11 +368,12 @@ class Trial:
 
     async def _write_unit_hosts(self, unit: str, addresses: Mapping[str, str]) -> None:
         """Read the original hosts, replace the marked block, write, and verify by reading back."""
-        handle = self._handles[unit]
-        original = (await self._platform.read_file(handle, HOSTS_PATH)).decode()
+        files = self._platform.files(self._handles[unit])
+        key = HOSTS_PATH.lstrip("/")
+        original = (await files.read(key)).decode()
         content = hosts.merge(original, hosts.block(hosts.entries(self._plan, unit, addresses))).encode()
-        await self._platform.write_file(handle, HOSTS_PATH, content, mode=0o644, uid=0, gid=0)
-        if await self._platform.read_file(handle, HOSTS_PATH) != content:
+        await files.write(key, content, mode=0o644, uid=0, gid=0)
+        if await files.read(key) != content:
             raise FlotillaError(
                 f"{unit}: /etc/hosts read-back differs from what was written (the platform may rewrite it at runtime)",
                 stage="hosts",

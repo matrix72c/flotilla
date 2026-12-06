@@ -24,7 +24,7 @@ from flotilla.platform.base import (
     ProcessStatus,
     refused_before_effect,
 )
-from flotilla.platform.sandbox_root import BUSYBOX
+from flotilla.platform.toolkit import BUSYBOX
 
 log = logging.getLogger(__name__)
 

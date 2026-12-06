@@ -7,9 +7,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from flotilla.models.platform import ExecResult
+from flotilla.models.platform import ErrorCategory, FlotillaError
 from flotilla.models.task import EnvironmentMode
-from flotilla.platform.sandbox_root import BUSYBOX
+from flotilla.platform.fileroot import FileStat
 from flotilla.runtime.environment import Environment, Service
 from flotilla.verifier import Infra
 from flotilla.verifier.ctx import Context, Phase
@@ -27,16 +27,16 @@ class Warehouse:
         self.service = Mock(spec_set=Service(self.environment, "packing-desk"))
         self.service.name = "packing-desk"
         self.environment.service.side_effect = {"packing-desk": self.service}.__getitem__
-        self.service.exec.side_effect = self.probe
+        self.service.stat.side_effect = self.probe
         self.service.download_file.side_effect = shutil.copyfile
         self.service.download_dir.side_effect = self.copy_dir
 
-    def probe(self, argv: Sequence[str], **kwargs: object) -> ExecResult:
-        binary, applet, flag, source = argv
-        assert (binary, applet) == (BUSYBOX, "test")
+    def probe(self, source: str, *, follow: bool = False) -> FileStat | None:
+        assert follow
         path = Path(source)
-        present = {"-e": path.exists, "-d": path.is_dir}[flag]()
-        return ExecResult(0 if present else 1, b"", b"")
+        if not path.exists():
+            return None
+        return FileStat(0o755, 0, 0, 0, "dir" if path.is_dir() else "file")
 
     def copy_dir(self, source: str, target: Path, *, exclude: Sequence[str] = ()) -> None:
         shutil.copytree(source, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns(*exclude))
@@ -134,16 +134,13 @@ async def test_missing_then_present_then_duplicate_keeps_first_success(warehouse
     assert invoice.read_text() == "first invoice"
 
 
-@pytest.mark.parametrize("flag", ["-e", "-d"])
-@pytest.mark.parametrize("error", [ExecResult(1, b"", b"", timed_out=True), ExecResult(2, b"", b"bad probe")])
-async def test_probe_errors_are_infra_not_absence(warehouse: Warehouse, flag: str, error: ExecResult) -> None:
+@pytest.mark.parametrize(
+    "error", [FlotillaError("file channel timed out", category=ErrorCategory.TRANSIENT, retryable=True), OSError()]
+)
+async def test_a_stat_that_cannot_answer_is_infra_not_absence(warehouse: Warehouse, error: Exception) -> None:
     source = warehouse.shelf / "stock"
     source.touch()
-
-    def probe(argv: Sequence[str], **kwargs: object) -> ExecResult:
-        return error if list(argv) == [BUSYBOX, "test", flag, str(source)] else warehouse.probe(argv, **kwargs)
-
-    warehouse.service.exec.side_effect = probe
+    warehouse.service.stat.side_effect = error
     with pytest.raises(Infra):
         await warehouse.context("collect").service("packing-desk").save(str(source), "stock")
     assert "failed" not in [e["status"] for e in warehouse.entries()]

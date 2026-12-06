@@ -4,7 +4,6 @@ from unittest.mock import Mock, call
 import pytest
 
 from flotilla.models.platform import CommandBusy, ExecResult
-from flotilla.platform.sandbox_root import BUSYBOX
 from flotilla.runtime.environment import Environment, Service
 from flotilla.verifier import Infra
 from flotilla.verifier.ctx import Context, Phase
@@ -55,75 +54,32 @@ async def test_command_channel_failure_has_no_score(tmp_path: Path) -> None:
 
 
 async def test_named_user_resolves_once_per_service_and_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each service resolves a name against its own image, once."""
     monkeypatch.setattr("flotilla.verifier.ctx.monotonic", lambda: 100.0)
     ctx, services = warehouse(tmp_path, user="picker")
     argv = ["count-cartons"]
     done = ExecResult(0, b"12", b"")
-    for name, uid, gid in (("packing", 45, 52), ("returns", 19, 20)):
-        exec_ = services[name].exec
-        exec_.side_effect = [
-            ExecResult(0, f"{uid}\n".encode(), b""),
-            ExecResult(0, str(gid).encode(), b""),
-            done,
-            done,
-            ExecResult(0, b"10", b""),
-            ExecResult(0, b"11", b""),
-            done,
-        ]
+    for name, picker in (("packing", (45, 52)), ("returns", (19, 20))):
+        service = services[name]
+        service.identity.side_effect = {"picker": picker, "clerk": (10, 11)}.__getitem__
+        service.exec.return_value = done
         for user in (None, "picker", "clerk"):
             assert await ctx.service(name).run(argv, user=user) is done
+        assert service.identity.await_args_list == [call("picker"), call("clerk")]
         run = {"timeout": 20.0, "env": {"DEPOT": "west", "SHIFT": "day"}}
-        assert exec_.await_args_list == [
-            call([BUSYBOX, "id", "-u", "picker"], timeout=20.0),
-            call([BUSYBOX, "id", "-g", "picker"], timeout=20.0),
-            call(argv, uid=uid, gid=gid, **run),
-            call(argv, uid=uid, gid=gid, **run),
-            call([BUSYBOX, "id", "-u", "clerk"], timeout=20.0),
-            call([BUSYBOX, "id", "-g", "clerk"], timeout=20.0),
+        assert service.exec.await_args_list == [
+            call(argv, uid=picker[0], gid=picker[1], **run),
+            call(argv, uid=picker[0], gid=picker[1], **run),
             call(argv, uid=10, gid=11, **run),
         ]
 
 
-async def test_bare_uid_uses_primary_group_in_each_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("flotilla.verifier.ctx.monotonic", lambda: 100.0)
-    ctx, services = warehouse(tmp_path, user="42")
-    argv = ["count-cartons"]
-    done = ExecResult(0, b"12", b"")
-    for name, gid in (("packing", 58), ("returns", 37)):
-        exec_ = services[name].exec
-        exec_.side_effect = [ExecResult(0, b"42", b""), ExecResult(0, str(gid).encode(), b""), done, done]
-        assert await ctx.service(name).run(argv) is done
-        assert await ctx.service(name).run(argv, user="42") is done
-        run = call(argv, uid=42, gid=gid, timeout=20.0, env={"DEPOT": "west", "SHIFT": "day"})
-        assert exec_.await_args_list == [
-            call([BUSYBOX, "id", "-u", "42"], timeout=20.0),
-            call([BUSYBOX, "id", "-g", "42"], timeout=20.0),
-            run,
-            run,
-        ]
-
-
-async def test_bare_uid_without_primary_group_does_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("flotilla.verifier.ctx.monotonic", lambda: 100.0)
-    ctx, services = warehouse(tmp_path, user="42")
-    exec_ = services["packing"].exec
-    exec_.side_effect = [ExecResult(0, b"42", b""), ExecResult(1, b"", b"unknown group")]
-    with pytest.raises(ValueError, match="cannot resolve execution identity"):
+async def test_a_user_the_service_cannot_resolve_does_not_run(tmp_path: Path) -> None:
+    ctx, services = warehouse(tmp_path, user="42:night")
+    services["packing"].identity.side_effect = ValueError("no group 'night' in /etc/group")
+    with pytest.raises(ValueError, match="no group 'night'"):
         await ctx.service("packing").run(["count-cartons"])
-    assert exec_.await_count == 2
-
-
-async def test_lookup_consumes_remaining_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    clock = iter([117.0, 118.0, 120.0])
-    monkeypatch.setattr("flotilla.verifier.ctx.monotonic", lambda: next(clock))
-    ctx, services = warehouse(tmp_path, user="picker")
-    services["packing"].exec.return_value = ExecResult(0, b"10", b"")
-    with pytest.raises(TimeoutError):
-        await ctx.service("packing").run(["count-cartons"])
-    assert services["packing"].exec.await_args_list == [
-        call([BUSYBOX, "id", "-u", "picker"], timeout=3),
-        call([BUSYBOX, "id", "-g", "picker"], timeout=2),
-    ]
+    services["packing"].exec.assert_not_awaited()
 
 
 async def test_file_operations_delegate_to_selected_service(tmp_path: Path) -> None:

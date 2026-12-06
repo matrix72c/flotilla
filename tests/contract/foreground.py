@@ -24,7 +24,7 @@ from flotilla.models.plan import Network as PlanNetwork
 from flotilla.platform.base import ErrorCategory, FlotillaError, Resources
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.opensandbox import build
-from flotilla.platform.sandbox_root import SandboxRoot
+from flotilla.platform.toolkit import SandboxRoot
 from flotilla.testing.environments import FixtureRequest as RunRequest
 from flotilla.testing.environments import open_fixture
 
@@ -244,9 +244,9 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
             directory = f"launches/{cleanup.launch_id}"
 
             async def collect(root: SandboxRoot) -> None:
-                if await root.exists(directory):
+                if await root.stat(directory) is not None:
                     await root.remove(directory)
-                result["independent_directory_absent"] = not await root.exists(directory)
+                result["independent_directory_absent"] = await root.stat(directory) is None
 
             async with work_root(observer, SystemClock(), cfg.storage_sandbox_settings()) as root:
                 await collect(root)

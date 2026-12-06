@@ -21,6 +21,9 @@ def attach_local_files(platform: FakePlatform, root: Path) -> None:
     original_exec = platform.exec_handler
     original_read = platform.read_file
     original_write = platform.write_file
+    original_make_dir = platform.make_dir
+    original_file = platform.file
+    original_paths = platform.paths
 
     def local(iid: str, path: str) -> Path:
         base = root / iid
@@ -41,6 +44,21 @@ def attach_local_files(platform: FakePlatform, root: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         target.chmod(mode)
+
+    async def make_dir(handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
+        await original_make_dir(handle, path, mode=mode, uid=uid, gid=gid)
+        local(handle.iid, path).mkdir(parents=True, exist_ok=True)
+
+    def file(iid: str, path: str) -> bytes | None:
+        target = local(iid, path)
+        return target.read_bytes() if target.is_file() else original_file(iid, path)
+
+    def paths(iid: str) -> tuple[set[str], set[str]]:
+        files, dirs = original_paths(iid)
+        base = root / iid
+        for entry in base.rglob("*") if base.is_dir() else ():
+            (dirs if entry.is_dir() else files).add("/" + entry.relative_to(base).as_posix())
+        return files, dirs
 
     def execute(iid: str, proc: ProcessSpec) -> ExecResult:
         if platform.spec_of(iid).labels.get(labels.ROLE) == labels.ROLE_STORAGE:
@@ -73,4 +91,7 @@ def attach_local_files(platform: FakePlatform, root: Path) -> None:
 
     platform.read_file = read  # type: ignore[method-assign]
     platform.write_file = write  # type: ignore[method-assign]
+    platform.make_dir = make_dir  # type: ignore[method-assign]
+    platform.file = file  # type: ignore[method-assign]
+    platform.paths = paths  # type: ignore[method-assign]
     platform.set_exec_handler(execute)

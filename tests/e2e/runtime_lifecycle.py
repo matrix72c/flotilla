@@ -29,10 +29,14 @@ from flotilla.models.plan import Healthcheck, TrialPlan, TrialVolume
 from flotilla.platform.base import ErrorCategory, FlotillaError, SharedVolume
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.opensandbox import build
-from flotilla.platform.sandbox_root import SandboxRoot
+from flotilla.platform.toolkit import SandboxRoot
 from flotilla.testing.environments import FixtureRequest as RunRequest
 from flotilla.testing.environments import open_fixture
 from tests.e2e.web_app_db import web_app_db
+
+
+async def _present(root: SandboxRoot, key: str) -> bool:
+    return await root.stat(key) is not None
 
 
 def fixture(image: str, *, single: bool = False, waiting: bool = False) -> TrialPlan:
@@ -282,7 +286,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     remaining=[s.iid for s in states],
                 )
                 # The launch directory stays on shared storage for `flotilla gc`; the fallback below plays gc.
-                out["launch_directory_left_for_gc"] = await on_storage(lambda root: root.exists(f"launches/{launch}"))
+                out["launch_directory_left_for_gc"] = await on_storage(
+                    lambda root: _present(root, f"launches/{launch}")
+                )
         except Exception as exc:
             out["cleanup_error"] = {"type": type(exc).__name__, "message": str(exc)}
         finally:
@@ -295,7 +301,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                             out["fallback_instances_clean"] = await scope.sweep(
                                 {labels.LAUNCH: launch}, until=clock.monotonic() + observer.caps.list_visibility_s
                             )
-                        if await on_storage(lambda root: root.exists(f"launches/{launch}")):
+                        if await on_storage(lambda root: _present(root, f"launches/{launch}")):
                             await on_storage(lambda root: root.remove(f"launches/{launch}"))
                     finally:
                         scope.cancel()

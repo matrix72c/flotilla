@@ -219,7 +219,7 @@ async def test_undeclared_options_are_not_verified(clock: Any, caps: Capabilitie
     await platform.aclose()
 
 
-def test_uploads_as_a_non_root_user_need_setuid_and_setgid(caps: Capabilities) -> None:
+def test_upload_owner_checks_only_backend_required_capabilities(caps: Capabilities) -> None:
     caps = replace(caps, container_security=True)
     plan = plan_project(normalize(_service(cap_drop=["ALL"])))
     unit = plan.units["main"]
@@ -231,7 +231,13 @@ def test_uploads_as_a_non_root_user_need_setuid_and_setgid(caps: Capabilities) -
         return list(admission_errors(replace(plan, units={"main": changed}), caps))
 
     dropped = SecurityOptions(cap_drop=frozenset({"ALL"}))
-    assert any("SETUID" in e for e in errors(1000, dropped))
+    assert not errors(1000, dropped)
+    caps = INTERNAL.capabilities(caps)
+    assert caps.file_owner_needs == {"SETUID", "SETGID"}
+    assert any("SETGID, SETUID" in e for e in errors(1000, dropped))
+    assert errors(1000, SecurityOptions(cap_drop=frozenset({"SETGID"}))) == [
+        "main: uploads owned by 1000:1000 require capabilities removed by cap_drop: SETGID"
+    ]
     assert not errors(0, dropped)
     assert not errors(1000, replace(dropped, cap_add=frozenset({"SETUID", "SETGID"})))
     assert not errors(1000, SecurityOptions(cap_drop=frozenset({"NET_RAW"})))

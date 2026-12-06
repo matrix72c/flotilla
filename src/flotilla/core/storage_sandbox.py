@@ -24,7 +24,7 @@ from flotilla.platform.base import (
     SharedVolume,
     at_stage,
 )
-from flotilla.platform.sandbox_root import SandboxRoot
+from flotilla.platform.toolkit import SandboxRoot
 
 log = logging.getLogger(__name__)
 
