@@ -14,7 +14,6 @@ from flotilla.platform.toolkit.sandbox_root import (
     InstanceRoot,
     SandboxRoot,
     busybox_binary,
-    install_busybox,
 )
 
 __all__ = [
@@ -25,5 +24,4 @@ __all__ = [
     "InstanceRoot",
     "SandboxRoot",
     "busybox_binary",
-    "install_busybox",
 ]

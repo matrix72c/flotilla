@@ -22,6 +22,7 @@ from flotilla.platform.base import (
     InstanceSpec,
     InstanceState,
     InstanceStatus,
+    MainProcess,
     ProcessSpec,
     Resources,
 )
@@ -49,7 +50,7 @@ async def _ready(
         h = await platform.create(
             InstanceSpec(
                 image="x",
-                entrypoint=("sleep",),
+                main=MainProcess(("serve",), 0, 0, "/", {}),
                 labels={labels.UNIT: name},
                 timeout_seconds=min(settings.ttl_s, platform.caps.max_ttl_seconds or settings.ttl_s),
                 resources=Resources(cpu="1", memory="1Gi"),
@@ -58,8 +59,11 @@ async def _ready(
             )
         )
         handles[name] = h
-        pids[name] = await platform.start_process(h, ProcessSpec(("serve",), 0, 0, "/", {}, None))
-    monitor = Monitor(platform, clock, plan, handles, pids, settings)
+        await platform.start(h)
+        pid = platform.main_pid(h.iid)
+        assert pid is not None
+        pids[name] = pid
+    monitor = Monitor(platform, clock, plan, handles, settings)
     monitor.start()
     return monitor, handles, pids
 
@@ -492,7 +496,7 @@ async def test_renewal_timing_is_clamped_to_the_ttl(
     caps: Capabilities, clock: ManualClock, settings: MonitorSettings
 ) -> None:
     """Out-of-order renewal values are clamped, not rejected: the config passes reaper values through raw."""
-    monitor = Monitor(FakePlatform(caps, clock=clock), clock, _plan(), {}, {}, settings)
+    monitor = Monitor(FakePlatform(caps, clock=clock), clock, _plan(), {}, settings)
     assert 0 < monitor._renew_margin < monitor._renew_before < monitor._ttl
 
 

@@ -25,6 +25,8 @@ from flotilla.platform.base import (
     InstanceHandle,
     InstanceSpec,
     InstanceStatus,
+    MainProcess,
+    MainState,
     Platform,
     ProcessSpec,
     Resources,
@@ -1334,3 +1336,53 @@ def test_static_extensions_cannot_set_device_keys(clock: ManualClock, caps: Capa
     kwargs: dict[str, Any] = {field: {key: "true"}}
     with pytest.raises(ValueError, match=key):
         _platform(lambda r: httpx.Response(200), clock, caps=caps, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_a_service_instance_gets_busybox_before_its_first_command_and_its_main_process_on_start(
+    clock: ManualClock, caps: Capabilities
+) -> None:
+    """A unit is created with the backend's placeholder; BusyBox is written once before the first command, and
+    `start` runs the main process as an execd background command that `state` then reports on."""
+    requests: list[tuple[str, str]] = []
+    bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/v1/sandboxes/sb-1/proxy/44772")
+        requests.append((request.method, path))
+        if path == "/ready":
+            return httpx.Response(200)
+        if path == "/command" and request.method == "POST":
+            body = json.loads(request.content)
+            bodies.append(body)
+            if body.get("background"):
+                return httpx.Response(200, content=b'{"type":"init","text":"main-1"}\n\n')
+            return httpx.Response(200, content=b'{"type":"init","text":"c"}\n\n{"type":"execution_complete"}\n\n')
+        if path.startswith("/command/status/"):
+            return httpx.Response(200, json={"running": True})
+        return httpx.Response(200, json={})
+
+    sent: list[dict[str, object]] = []
+
+    def create(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/sandboxes" and request.method == "POST":
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"id": "sb-1"})
+        return handler(request)
+
+    platform = _platform(create, clock, caps=caps)
+    main = MainProcess(("serve", "--port", "80"), 1000, 1000, "/app", {"MODE": "prod"})
+    spec = dataclasses.replace(_spec("web"), entrypoint=(), main=main)
+    handle = await clock.run(platform.create(spec))
+    assert sent[0]["entrypoint"] == ["tail", "-f", "/dev/null"]
+    assert "MODE" not in json.dumps(sent[0])  # the main process's env is not part of the create request
+    assert await clock.run(platform.state(handle)) == MainState("created")
+    proc = ProcessSpec(argv=("true",), uid=0, gid=0, cwd="/", env={}, timeout_s=5.0)
+    await clock.run(platform.exec(handle, proc))
+    await clock.run(platform.exec(handle, proc))
+    files = [path for method, path in requests if path.endswith(("/directories", "/files/upload"))]
+    assert len(files) == 2  # the directory and the binary, once
+    assert requests.index(("POST", "/command")) > max(requests.index((m, p)) for m, p in requests if p in files)
+    await clock.run(platform.start(handle))
+    assert bodies[-1].get("background") and "serve" in json.dumps(bodies[-1])
+    assert await clock.run(platform.state(handle)) == MainState("running")

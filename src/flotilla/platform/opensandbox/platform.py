@@ -31,11 +31,12 @@ from flotilla.platform.opensandbox.filesystem import (
 )
 from flotilla.platform.opensandbox.http import DEFAULT_RETRY, Http, RetryPolicy
 from flotilla.platform.opensandbox.lifecycle import Lifecycle, SandboxApi
+from flotilla.platform.opensandbox.main import MainProcesses
 from flotilla.platform.opensandbox.network import Network, NetworkSettings
 from flotilla.platform.opensandbox.storage import StorageSettings
 
 
-class OpenSandboxPlatform(Lifecycle, Execution, Files, Network):
+class OpenSandboxPlatform(Lifecycle, MainProcesses, Execution, Files, Network):
     """OpenSandbox backend: the `Lifecycle`, `Execution`, `Files` and `Network` parts over one shared state."""
 
     def __init__(
@@ -99,6 +100,9 @@ class OpenSandboxPlatform(Lifecycle, Execution, Files, Network):
         # iid -> internal address (fixed while alive): the platform's `podIP`, else the address read inside the sandbox
         self._addresses: dict[str, str] = {}
         self._ready: set[str] = set()  # instances whose execd has been awaited once
+        self._main_pids: dict[str, str] = {}
+        self._tooled: set[str] = set()
+        self._tool_locks: dict[str, asyncio.Lock] = {}
 
 
 def build(

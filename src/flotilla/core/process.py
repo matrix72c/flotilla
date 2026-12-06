@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
 
 from flotilla.core.waiting import run_all
 from flotilla.models.plan import Condition, Healthcheck, TrialPlan, Unit
@@ -15,6 +14,7 @@ from flotilla.platform.base import (
     ExecResult,
     FlotillaError,
     InstanceHandle,
+    MainProcess,
     Platform,
     ProcessSpec,
     refused_before_effect,
@@ -32,28 +32,33 @@ def service_spec(unit: Unit, argv: tuple[str, ...], *, timeout_s: float | None) 
     return ProcessSpec(argv=argv, uid=ctx.uid, gid=ctx.gid, cwd=ctx.cwd, env=ctx.env, timeout_s=timeout_s)
 
 
+def main_process(unit: Unit) -> MainProcess | None:
+    """The unit's main process as its instance is created with it; None for a unit without a command."""
+    if unit.command is None:
+        return None
+    ctx = unit.context
+    return MainProcess(
+        unit.command, ctx.uid, ctx.gid, ctx.cwd, ctx.env, stop_signal=unit.stop_signal, stop_grace_s=unit.stop_grace_s
+    )
+
+
 def own_spec(argv: tuple[str, ...], *, timeout_s: float = _OWN_TIMEOUT_S) -> ProcessSpec:
     """The orchestration core's own operations: empty env, root, `/`."""
     return ProcessSpec(argv=argv, uid=0, gid=0, cwd="/", env={}, timeout_s=timeout_s)
 
 
-async def launch(platform: Platform, handle: InstanceHandle, service: str, unit: Unit) -> str:
-    """Start the main process as a background command. Return the process ID.
-
-    execd captures the command's combined output, so the argv is the unit command itself (the env handling is
-    `env -i`, applied by the backend's command layer, not a shell wrapper here).
-    """
-    assert unit.command is not None
+async def launch(platform: Platform, handle: InstanceHandle, service: str) -> None:
+    """Start the unit's main process, the one its spec defines (`InstanceSpec.main`)."""
     try:
-        return await platform.start_process(handle, service_spec(unit, unit.command, timeout_s=None))
+        await platform.start(handle)
     except FlotillaError as exc:
         raise _infra(service, exc) from exc
 
 
-async def tail(platform: Platform, handle: InstanceHandle, pid: str, nbytes: int = TAIL_BYTES) -> str:
-    """Tail of the process's combined output; empty if unreadable (diagnostics only; never masks the error)."""
+async def tail(platform: Platform, handle: InstanceHandle, nbytes: int = TAIL_BYTES) -> str:
+    """Tail of the main process's combined output; empty if unreadable (diagnostics only; never masks the error)."""
     try:
-        data = await platform.process_logs(handle, pid, nbytes=nbytes)
+        data = await platform.logs(handle, nbytes=nbytes)
     except FlotillaError:
         return ""
     return data.decode(errors="replace")
@@ -65,7 +70,6 @@ async def wait_healthy(
     handle: InstanceHandle,
     service: str,
     unit: Unit,
-    pid: str,
     *,
     started_at: float,
 ) -> None:
@@ -87,10 +91,10 @@ async def wait_healthy(
         result = await _probe(platform, handle, service, unit, hc)
         if result is None:
             continue
-        exit_code = await _exited(platform, handle, service, pid)
+        exit_code = await _exited(platform, handle, service)
         if exit_code is not None:
             raise await _service_error(
-                platform, handle, service, pid, f"process exited during healthcheck (exit code {exit_code})"
+                platform, handle, service, f"process exited during healthcheck (exit code {exit_code})"
             )
         if result.exit_code == 0 and not result.timed_out:
             return
@@ -99,7 +103,7 @@ async def wait_healthy(
         if failures >= hc.retries:
             why = "timeout" if result.timed_out else f"exit code {result.exit_code}"
             raise await _service_error(
-                platform, handle, service, pid, f"healthcheck failed {failures} consecutive times (last: {why})"
+                platform, handle, service, f"healthcheck failed {failures} consecutive times (last: {why})"
             )
 
 
@@ -108,13 +112,13 @@ async def wait_exit(
     clock: Clock,
     handle: InstanceHandle,
     service: str,
-    pid: str,
     *,
     poll_interval_s: float,
 ) -> int:
-    """Poll `process_status` every `poll_interval_s` and return the exit code (exit detection during start)."""
+    """Poll the main process's `state` every `poll_interval_s` and return its exit code (exit detection during
+    start)."""
     while True:
-        exit_code = await _exited(platform, handle, service, pid)
+        exit_code = await _exited(platform, handle, service)
         if exit_code is not None:
             return exit_code
         await clock.sleep(poll_interval_s)
@@ -138,28 +142,28 @@ async def _probe(
         raise _infra(service, exc) from exc
 
 
-async def _exited(platform: Platform, handle: InstanceHandle, service: str, pid: str) -> int | None:
-    """Return the exit code if exited, None if running. A missing process (exec daemon lost it) is an infra failure."""
+async def _exited(platform: Platform, handle: InstanceHandle, service: str) -> int | None:
+    """Return the exit code if exited, None if running. A main process the platform lost is an infra failure."""
     try:
-        status = await platform.process_status(handle, pid)
+        state = await platform.state(handle)
     except FlotillaError as exc:
         if exc.category in (ErrorCategory.TRANSIENT, ErrorCategory.RATE_LIMITED):
             return None
         raise _infra(service, exc) from exc
-    if not status.found:
+    if state.status == "gone":
         raise FlotillaError(
-            f"{service}: main process {pid} not found (exec daemon may have restarted)",
+            f"{service}: main process is gone" + (f" ({state.reason})" if state.reason else ""),
             stage="start",
             category=ErrorCategory.TRANSIENT,
             retryable=True,
             service=service,
         )
-    if status.running:
+    if state.status != "exited":
         return None
-    if status.error:
-        # The log tail cannot say why a process that never started or was signalled ended; execd's reason can.
-        log.warning("%s: main process %s exited: %s", service, pid, status.error)
-    return status.exit_code if status.exit_code is not None else -1
+    if state.reason:
+        # The log tail cannot say why a process that never started or was signalled ended; the platform's reason can.
+        log.warning("%s: main process exited: %s", service, state.reason)
+    return state.exit_code if state.exit_code is not None else -1
 
 
 def _infra(service: str, exc: FlotillaError) -> FlotillaError:
@@ -175,17 +179,10 @@ def _infra(service: str, exc: FlotillaError) -> FlotillaError:
     return FlotillaError(str(exc), stage="start", category=exc.category, retryable=exc.retryable, service=service)
 
 
-async def _service_error(platform: Platform, handle: InstanceHandle, service: str, pid: str, why: str) -> FlotillaError:
-    logs = await tail(platform, handle, pid)
+async def _service_error(platform: Platform, handle: InstanceHandle, service: str, why: str) -> FlotillaError:
+    logs = await tail(platform, handle)
     message = f"{service}: {why}" + (f"\n--- log tail ---\n{logs}" if logs else "")
     return FlotillaError(message, stage="start", category=ErrorCategory.SERVICE, retryable=False, service=service)
-
-
-@dataclass(frozen=True)
-class Started:
-    """Result of the start stage: process IDs per service (excluding those without one)."""
-
-    pids: Mapping[str, str]
 
 
 async def start_all(
@@ -195,10 +192,9 @@ async def start_all(
     handles: Mapping[str, InstanceHandle],
     *,
     poll_interval_s: float = 2.0,
-) -> Started:
+) -> None:
     """Start all services gated by depends_on and wait until ready (see module docs). Any failure cancels the rest."""
-    runner = _Runner(platform, clock, plan, handles, poll_interval_s)
-    return await runner.run()
+    await _Runner(platform, clock, plan, handles, poll_interval_s).run()
 
 
 class _Gate:
@@ -241,11 +237,9 @@ class _Runner:
         awaited = {(dep, d.condition) for deps in plan.depends_on.values() for dep, d in deps.items()}
         self._wait_exit = {u for u, c in awaited if c == "service_completed_successfully"}
         self._wait_health = {u for u, c in awaited if c == "service_healthy"}
-        self._pids: dict[str, str] = {}
 
-    async def run(self) -> Started:
+    async def run(self) -> None:
         await run_all(self._service(u) for u in sorted(self._plan.units))
-        return Started(pids=dict(self._pids))
 
     async def _service(self, name: str) -> None:
         unit = self._plan.units[name]
@@ -254,19 +248,17 @@ class _Runner:
         if unit.command is None:  # standalone sandbox driven only by client exec: no main process
             self._gates[(name, "service_started")].open()
             return
-        handle = self._handles[name]
-        pid = await launch(self._platform, handle, name, unit)
+        await launch(self._platform, self._handles[name], name)
         started_at = self._clock.monotonic()
-        self._pids[name] = pid
         self._gates[(name, "service_started")].open()
         if name in self._wait_exit:
             if name in self._wait_health:
-                await run_all((self._health(name, unit, pid, started_at), self._completion(name, pid)))
+                await run_all((self._health(name, unit, started_at), self._completion(name)))
             else:
                 # A one-shot service only needs health when a dependent explicitly requires it.
-                await self._completion(name, pid)
+                await self._completion(name)
         elif unit.healthcheck is not None:
-            await self._health(name, unit, pid, started_at)
+            await self._health(name, unit, started_at)
 
     async def _wait_dependencies(self, name: str) -> bool:
         """Wait for dependency conditions. False if a required dependency failed (the dependent must not start)."""
@@ -281,22 +273,22 @@ class _Runner:
                 log.info("%s: optional dependency %s did not reach %s, not blocking", name, dep, d.condition)
         return True
 
-    async def _health(self, name: str, unit: Unit, pid: str, started_at: float) -> None:
+    async def _health(self, name: str, unit: Unit, started_at: float) -> None:
         gate = self._gates[(name, "service_healthy")]
         try:
-            await wait_healthy(self._platform, self._clock, self._handles[name], name, unit, pid, started_at=started_at)
+            await wait_healthy(self._platform, self._clock, self._handles[name], name, unit, started_at=started_at)
         except FlotillaError as exc:
             gate.fail(exc)
             raise
         gate.open()
 
-    async def _completion(self, name: str, pid: str) -> None:
+    async def _completion(self, name: str) -> None:
         gate = self._gates[(name, "service_completed_successfully")]
         handle = self._handles[name]
         try:
-            code = await wait_exit(self._platform, self._clock, handle, name, pid, poll_interval_s=self._poll)
+            code = await wait_exit(self._platform, self._clock, handle, name, poll_interval_s=self._poll)
             if code != 0:
-                raise await _service_error(self._platform, handle, name, pid, f"one-shot service exit code {code}")
+                raise await _service_error(self._platform, handle, name, f"one-shot service exit code {code}")
         except FlotillaError as exc:
             gate.fail(exc)
             raise

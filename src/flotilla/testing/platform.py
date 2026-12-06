@@ -15,7 +15,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from flotilla.core.labels import ROLE, ROLE_UNIT
 from flotilla.platform.base import (
     WORK_ROOT,
     Capabilities,
@@ -28,6 +27,7 @@ from flotilla.platform.base import (
     InstanceSpec,
     InstanceState,
     InstanceStatus,
+    MainState,
     ProcessSpec,
     ProcessStatus,
     SharedVolume,
@@ -64,6 +64,9 @@ PlatformMethod = Literal[
     "renew",
     "exec",
     "start_process",
+    "start",
+    "state",
+    "stop",
     "process_status",
     "process_logs",
     "ping",
@@ -252,6 +255,7 @@ class _Instance:
     files: dict[str, bytes] = field(default_factory=dict)
     dirs: set[str] = field(default_factory=set)
     processes: dict[str, _Process] = field(default_factory=dict)
+    main_pid: str | None = None  # the main process `start` started
     topology: Topology | None = None  # topology applied by the most recent link
     reason: str | None = None
 
@@ -447,14 +451,6 @@ class FakePlatform:
             raise _read_only()
         return tmpfs
 
-    @staticmethod
-    def _missing_tool(inst: _Instance, proc: ProcessSpec) -> ExecResult | None:
-        """A unit has no BusyBox until one is written into it (its image does not ship one): a command naming it
-        fails the way a missing executable does."""
-        if inst.spec.labels.get(ROLE) != ROLE_UNIT or proc.argv[0] != _BUSYBOX or _BUSYBOX in inst.files:
-            return None
-        return ExecResult(127, b"", f"{_BUSYBOX}: not found".encode())
-
     def _visible(self, inst: _Instance) -> bool:
         return self.clock.monotonic() >= inst.visible_at
 
@@ -578,9 +574,7 @@ class FakePlatform:
             if attempt is not None and refused_before_effect(fault.error):
                 attempt.sent = False
             raise fault.error
-        missing = self._missing_tool(self._require(handle.iid), proc)
-        if missing is not None:
-            return missing
+        self._require(handle.iid)
         return self._exec_handler(handle.iid, proc)
 
     async def start_process(
@@ -595,13 +589,58 @@ class FakePlatform:
         pid = f"p{self._pid_counter}"
         self._pid_counter += 1
         inst.processes[pid] = _Process(pid=pid, spec=proc)
-        missing = self._missing_tool(inst, proc)
-        if missing is not None:
-            # execd reports an argv that never started as exited 255, with the reason as its error.
-            inst.processes[pid] = _Process(pid, proc, running=False, exit_code=255, error=missing.stderr.decode())
         if attempt is not None:
             attempt.command_id = pid
         return pid
+
+    async def start(self, handle: InstanceHandle) -> None:
+        """Start `InstanceSpec.main` as a process record (`main_pid` names it; `finish_process` ends it)."""
+        fault = await self._call("start", handle.iid)
+        if fault is not None:
+            raise fault.error
+        inst = self._require(handle.iid)
+        main = inst.spec.main
+        if main is None:
+            return
+        pid = f"p{self._pid_counter}"
+        self._pid_counter += 1
+        proc = ProcessSpec(argv=main.argv, uid=main.uid, gid=main.gid, cwd=main.cwd, env=main.env, timeout_s=None)
+        inst.processes[pid] = _Process(pid=pid, spec=proc)
+        inst.main_pid = pid
+
+    async def state(self, handle: InstanceHandle) -> MainState:
+        fault = await self._call("state", handle.iid)
+        if fault is not None:
+            raise fault.error
+        inst = self._require(handle.iid)
+        if inst.spec.main is None:
+            return MainState("running")
+        if inst.main_pid is None:
+            return MainState("created")
+        proc = inst.processes.get(inst.main_pid)
+        if proc is None:
+            return MainState("gone", reason="process record lost")
+        if proc.running:
+            return MainState("running")
+        return MainState("exited", proc.exit_code, proc.error)
+
+    async def logs(self, handle: InstanceHandle, *, nbytes: int) -> bytes:
+        inst = self._require(handle.iid)
+        proc = None if inst.main_pid is None else inst.processes.get(inst.main_pid)
+        return b"" if proc is None or nbytes <= 0 else proc.logs[-nbytes:]
+
+    async def stop(self, handle: InstanceHandle) -> None:
+        fault = await self._call("stop", handle.iid)
+        if fault is not None:
+            raise fault.error
+        inst = self._require(handle.iid)
+        proc = None if inst.main_pid is None else inst.processes.get(inst.main_pid)
+        if proc is not None and proc.running:
+            self.finish_process(handle.iid, proc.pid, -15)
+
+    def main_pid(self, iid: str) -> str | None:
+        """The process ID of the instance's main process, once started."""
+        return self._instances[iid].main_pid
 
     async def interrupt(self, handle: InstanceHandle, pid: str) -> None:
         state = await self.process_status(handle, pid)

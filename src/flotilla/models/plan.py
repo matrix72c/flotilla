@@ -75,6 +75,8 @@ class Unit(Sandbox):
     )  # main process argv; None means no main process (a standalone sandbox driven only by client exec)
     healthcheck: Healthcheck | None = None
     restart: RestartPolicy = "no"
+    stop_signal: str = "SIGTERM"  # `stop` sends it, then kills after `stop_grace_s`
+    stop_grace_s: float = 10.0
     uploads: tuple[Upload, ...] = ()
     udp_ports: tuple[int, ...] = ()  # declared UDP ports: peer UDP traffic the task expects to work
     extra_hosts: Mapping[str, str] = field(default_factory=dict)  # name -> literal address

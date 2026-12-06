@@ -77,6 +77,8 @@ class Service:
     shm_size_bytes: int | None = None
     readonly_rootfs: bool = False
     restart: RestartPolicy = "no"
+    stop_signal: str = "SIGTERM"
+    stop_grace_s: float = 10.0
     privileged: bool = False
     devices: frozenset[TaskDevice] = frozenset()  # run on the privileged runtime
     security: SecurityOptions = NO_SECURITY

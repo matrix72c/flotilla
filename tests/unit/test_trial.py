@@ -42,7 +42,7 @@ from flotilla.platform.base import (
     TmpfsMount,
     Topology,
 )
-from flotilla.platform.toolkit import BUSYBOX, busybox_binary
+from flotilla.platform.toolkit import BUSYBOX
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 CTX = ExecContext(env={"PATH": "/usr/bin:/bin"}, uid=0, gid=0, cwd="/")
@@ -127,7 +127,7 @@ async def test_three_unit_trial_reaches_ready(
     trial = _new_trial(platform, clock, reaper, _three())
     ready = await clock.run(trial.start())
     assert set(ready.handles) == {"main", "app", "db"}
-    assert set(ready.pids) == {"main", "app", "db"}
+    assert all(platform.main_pid(handle.iid) for handle in ready.handles.values())
     assert set(ready.timings) == {"create", "address", "hosts", "wire", "start"}
     assert not ready.recreated
     # One link, members are all units, topology is the default network.
@@ -142,7 +142,7 @@ async def test_three_unit_trial_reaches_ready(
 
 
 @pytest.mark.asyncio
-async def test_readonly_root_gets_the_framework_tmpfs_and_busybox_on_every_attempt(
+async def test_readonly_root_gets_the_framework_tmpfs_on_every_attempt(
     platform: FakePlatform,
     clock: ManualClock,
     reaper: Reaper,
@@ -167,13 +167,14 @@ async def test_readonly_root_gets_the_framework_tmpfs_and_busybox_on_every_attem
     assert all(spec.tmpfs_mounts == (*main.tmpfs_mounts, FRAMEWORK_TMPFS) for spec in attempts)
     assert FRAMEWORK_TMPFS.mount_path == "/.flotilla" and FRAMEWORK_TMPFS.mode == 0o1777
     handle = ready.handles["main"]
-    assert platform.file(handle.iid, BUSYBOX) == busybox_binary()  # written again into the replacement
     with pytest.raises(FlotillaError, match="read-only"):
         await platform.write_file(handle, "/root-write", b"no", mode=0o600, uid=0, gid=0)
     await platform.write_file(handle, "/tmp/works", b"yes", mode=0o600, uid=1000, gid=1001)
     assert await platform.read_file(handle, "/tmp/works") == b"yes"
     await platform.write_file(handle, "/.flotilla/scratch.tar", b"yes", mode=0o600, uid=1000, gid=1001)
-    process = platform.process_spec(handle.iid, ready.pids["main"])
+    main_pid = platform.main_pid(handle.iid)
+    assert main_pid is not None
+    process = platform.process_spec(handle.iid, main_pid)
     assert process.argv == ("serve",)  # the unit command itself; no wrapper, no log file
     assert process.uid == 1000 and process.gid == 1001 and process.env == CTX.env
     reaper.release("t1")
@@ -221,7 +222,8 @@ async def test_spec_has_placeholder_entrypoint_labels_and_policy(
     _seed_hosts(platform)
     ready = await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     spec = platform.spec_of(ready.handles["app"].iid)
-    assert spec.entrypoint == ("tail", "-f", "/dev/null")
+    assert spec.entrypoint == ()  # the backend's own placeholder, if it needs one
+    assert spec.main is not None and spec.main.argv == _three().units["app"].command
     assert spec.labels[labels.TRIAL] == "t1" and spec.labels[labels.UNIT] == "app"
     assert spec.labels[labels.ROLE] == labels.ROLE_UNIT and spec.labels[labels.LAUNCH] == "L1"
     assert spec.mounts == () and spec.tmpfs_mounts == ()
@@ -267,7 +269,7 @@ async def test_business_starts_only_after_wire_and_hosts(
     # PRD N1: main processes start only after the topology is in effect and hosts are written.
     _seed_hosts(platform)
     order: list[str] = []
-    for name in ("link", "write_file", "start_process"):
+    for name in ("link", "write_file", "start"):
         original = getattr(platform, name)
 
         async def wrapped(*a: object, _orig: object = original, _name: str = name, **kw: object) -> object:
@@ -276,52 +278,10 @@ async def test_business_starts_only_after_wire_and_hosts(
 
         monkeypatch.setattr(platform, name, wrapped)
     await clock.run(_new_trial(platform, clock, reaper, _three()).start())
-    first_start = order.index("start_process")
+    first_start = order.index("start")
     assert order.index("link") < first_start
-    # BusyBox and the hosts file per unit.
-    assert order.count("write_file") == 6 and all(i < first_start for i, op in enumerate(order) if op == "write_file")
-
-
-@pytest.mark.asyncio
-async def test_busybox_is_written_into_each_unit_before_its_first_command(
-    platform: FakePlatform,
-    clock: ManualClock,
-    reaper: Reaper,
-    shell: Shell,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Two file-interface requests per unit, as root: `/.flotilla/bin`, then the packaged binary at mode 0755."""
-    _seed_hosts(platform)
-    requests: list[tuple[str, str, str, int, int, int]] = []
-    make_dir, write_file, execute = platform.make_dir, platform.write_file, platform.exec
-
-    async def record_dir(handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
-        requests.append(("make_dir", handle.iid, path, mode, uid, gid))
-        await make_dir(handle, path, mode=mode, uid=uid, gid=gid)
-
-    async def record_write(handle: InstanceHandle, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
-        if path == BUSYBOX:
-            assert data == busybox_binary()
-            requests.append(("write_file", handle.iid, path, mode, uid, gid))
-        await write_file(handle, path, data, mode=mode, uid=uid, gid=gid)
-
-    async def record_exec(
-        handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
-    ) -> ExecResult:
-        requests.append(("exec", handle.iid, proc.argv[0], 0, 0, 0))
-        return await execute(handle, proc, attempt=attempt)
-
-    monkeypatch.setattr(platform, "make_dir", record_dir)
-    monkeypatch.setattr(platform, "write_file", record_write)
-    monkeypatch.setattr(platform, "exec", record_exec)
-    ready = await clock.run(_new_trial(platform, clock, reaper, _three()).start())
-    for handle in ready.handles.values():
-        mine = [r for r in requests if r[1] == handle.iid]
-        assert mine[:2] == [
-            ("make_dir", handle.iid, "/.flotilla/bin", 0o755, 0, 0),
-            ("write_file", handle.iid, BUSYBOX, 0o755, 0, 0),
-        ]
-        assert platform.file(handle.iid, BUSYBOX) == busybox_binary()
+    # The hosts file per unit (BusyBox is the backend's, written before an instance's first command).
+    assert order.count("write_file") == 3 and all(i < first_start for i, op in enumerate(order) if op == "write_file")
 
 
 @pytest.mark.asyncio

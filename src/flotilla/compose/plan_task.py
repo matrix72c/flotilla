@@ -263,6 +263,8 @@ def _unit(
             start_interval_s=check.start_interval_s,
         ),
         restart=svc.restart,
+        stop_signal=svc.stop_signal,
+        stop_grace_s=svc.stop_grace_s,
         mounts=tuple(
             SharedVolume(key=m.key, mount_path=m.target, read_only=m.read_only) for m in layout.mounts.get(svc.name, ())
         ),

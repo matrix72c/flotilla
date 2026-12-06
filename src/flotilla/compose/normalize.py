@@ -45,8 +45,6 @@ _EQUIVALENT = {
     "expose": "does not publish ports or restrict peer connectivity in Compose",
     "init": "recorded only; the sandbox supplies its own PID 1",
     "logging": "recorded only; output is collected through the exec API",
-    "stop_signal": "recorded only; sandboxes are deleted, not stopped",
-    "stop_grace_period": "recorded only; sandboxes are deleted, not stopped",
     "pull_policy": "recorded only; planning pins each image to a digest",
 }
 # Why a rejected field is rejected, which is also what to do about it. The documented table
@@ -112,7 +110,7 @@ _HANDLED = {
     "networks", "network_mode", "volumes", "tmpfs", "shm_size", "restart", "privileged", "hostname", "ports",
     "cpus", "mem_limit", "deploy", "container_name", "devices", "cap_add", "extra_hosts",
     "cap_drop", "security_opt", "group_add", "ulimits", "pids_limit",
-    "links", "volumes_from", "read_only", "secrets", "configs",
+    "links", "volumes_from", "read_only", "secrets", "configs", "stop_signal", "stop_grace_period",
 }  # fmt: skip
 
 
@@ -257,6 +255,8 @@ def _service(
         shm_size_bytes=_shm_size(raw.get("shm_size"), f"{path}.shm_size", c),
         readonly_rootfs=_boolean(raw.get("read_only", False), f"{path}.read_only", c),
         restart=_restart(raw.get("restart"), f"{path}.restart", c),
+        stop_signal=_stop_signal(raw.get("stop_signal", "SIGTERM"), f"{path}.stop_signal", c),
+        stop_grace_s=parse_duration(raw.get("stop_grace_period", "10s"), path=f"{path}.stop_grace_period"),
         privileged=_boolean(raw.get("privileged", False), f"{path}.privileged", c),
         devices=devices,
         security=security,
@@ -265,6 +265,18 @@ def _service(
         hostname=_hostname(raw.get("hostname"), f"{path}.hostname", c, field="hostname"),
         udp_ports=_ports(raw.get("ports"), f"{path}.ports", c),
     )
+
+
+def _stop_signal(value: object, path: str, c: _Collector) -> str:
+    """A signal name (`SIGTERM`, `TERM`) or number, as Docker takes it; kept as the `SIG...` name or the number."""
+    text = str(value).strip().upper() if isinstance(value, str | int) and not isinstance(value, bool) else ""
+    if text.isdecimal() and 0 < int(text) < 65:
+        return text
+    name = text if text.startswith("SIG") else f"SIG{text}"
+    if not re.fullmatch(r"SIG(RT(MIN|MAX)([+-]\d+)?|[A-Z0-9]+)", name) or name == "SIG":
+        c.reject(path, f"not a signal: {value!r}")
+        return "SIGTERM"
+    return name
 
 
 def _devices(value: object, path: str, c: _Collector) -> frozenset[TaskDevice]:

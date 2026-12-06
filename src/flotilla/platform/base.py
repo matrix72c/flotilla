@@ -79,6 +79,12 @@ from flotilla.models.platform import (
     InstanceStatus as InstanceStatus,
 )
 from flotilla.models.platform import (
+    MainProcess as MainProcess,
+)
+from flotilla.models.platform import (
+    MainState as MainState,
+)
+from flotilla.models.platform import (
     ProcessSpec as ProcessSpec,
 )
 from flotilla.models.platform import (
@@ -178,6 +184,11 @@ class Capabilities:
     tpu: bool = False
     supported_os: frozenset[str] = frozenset({"linux"})
 
+    #: Restarts a main process by its Compose `restart` policy. Without it, a main process that exits the way
+    #: Docker would restart voids the run.
+    restart: bool = False
+    #: `stop` sends the main process's `stop_signal`; without it the backend stops it its own way within the grace.
+    stop_signal: bool = False
     # Capabilities the instance must retain for uploads with a non-root owner.
     file_owner_needs: frozenset[str] = frozenset()
     #: The largest file, or fetched tree archive, one file operation carries; None is no limit.

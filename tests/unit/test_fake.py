@@ -21,6 +21,8 @@ from flotilla.platform.base import (
     FlotillaError,
     InstanceSpec,
     InstanceStatus,
+    MainProcess,
+    MainState,
     ProcessSpec,
     Resources,
     SharedVolume,
@@ -364,18 +366,28 @@ async def test_unit_busybox_reaches_its_mounted_volume(platform: FakePlatform) -
 
 
 @pytest.mark.asyncio
-async def test_a_unit_runs_busybox_only_once_it_is_written(platform: FakePlatform) -> None:
-    """A unit's image ships no BusyBox: commands naming it fail until it is written; the directory comes first."""
-    unit = await platform.create(_spec(labels={"flotilla/role": "unit"}))
-    busybox = "/.flotilla/bin/busybox"
-    assert (await platform.exec(unit, _proc((busybox, "true")))).exit_code == 127
-    pid = await platform.start_process(unit, _proc((busybox, "sh")))
-    status = await platform.process_status(unit, pid)
-    assert not status.running and status.exit_code == 255 and status.error
-    await platform.make_dir(unit, "/.flotilla/bin", mode=0o755, uid=0, gid=0)
-    await platform.write_file(unit, busybox, b"bb", mode=0o755, uid=0, gid=0)
-    assert (await platform.exec(unit, _proc((busybox, "true")))).exit_code == 0
-    assert platform.calls["make_dir"] == 1
+async def test_the_main_process_runs_from_start_until_it_exits_or_is_stopped(platform: FakePlatform) -> None:
+    """created -> start -> running -> exited, as a container's main process; one without a command just runs."""
+    unit = await platform.create(replace(_spec(), main=MainProcess(("serve",), 1000, 1000, "/app", {"A": "1"})))
+    assert await platform.state(unit) == MainState("created")
+    await platform.start(unit)
+    assert await platform.state(unit) == MainState("running")
+    pid = platform.main_pid(unit.iid)
+    assert pid is not None and platform.process_spec(unit.iid, pid).argv == ("serve",)
+    platform.set_process_logs(unit.iid, pid, b"listening")
+    assert await platform.logs(unit, nbytes=4) == b"ning"
+    platform.finish_process(unit.iid, pid, 3)
+    assert await platform.state(unit) == MainState("exited", 3)
+    platform.lose_processes(unit.iid)
+    assert (await platform.state(unit)).status == "gone"
+
+    other = await platform.create(replace(_spec(), main=MainProcess(("serve",), 0, 0, "/", {})))
+    await platform.start(other)
+    await platform.stop(other)
+    assert (await platform.state(other)).status == "exited"
+    bare = await platform.create(_spec())
+    await platform.start(bare)
+    assert await platform.state(bare) == MainState("running")
 
 
 @pytest.mark.asyncio

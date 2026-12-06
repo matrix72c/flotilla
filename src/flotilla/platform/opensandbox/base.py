@@ -7,6 +7,7 @@ boundary live here.
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
@@ -14,7 +15,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
-from flotilla.models.platform import NO_SECURITY
+from flotilla._io import owned_io
+from flotilla.models.platform import NO_SECURITY, MainProcess
 from flotilla.platform.base import (
     Capabilities,
     ErrorCategory,
@@ -26,6 +28,7 @@ from flotilla.platform.base import (
     TaskDevice,
 )
 from flotilla.platform.opensandbox.execd import Execd
+from flotilla.platform.toolkit import BUSYBOX, BUSYBOX_DIR, busybox_binary
 
 if TYPE_CHECKING:
     from flotilla.platform.opensandbox.execd import ExecdSettings
@@ -87,6 +90,8 @@ class _Unit:
     token: str  # execd access token
     filesystem: FilesystemState
     security: SecurityOptions = NO_SECURITY
+    main: MainProcess | None = None  # the service's main process, started by `start`
+    tools: bool = True  # BusyBox is written in before the first command (not for an image with its own entrypoint)
 
 
 class _State(ABC):
@@ -116,6 +121,9 @@ class _State(ABC):
     _pending: dict[frozenset[tuple[str, str]], _Unit]
     _addresses: dict[str, str]
     _ready: set[str]
+    _main_pids: dict[str, str]  # iid -> execd command id of the started main process
+    _tooled: set[str]  # instances BusyBox has been written into
+    _tool_locks: dict[str, asyncio.Lock]
 
     @abstractmethod
     async def get(self, iid: str) -> InstanceState:
@@ -144,7 +152,23 @@ class _State(ABC):
         if unit is not None:
             self._units[state.iid] = unit
 
+    async def _tool(self, iid: str) -> None:
+        """Write BusyBox into the instance before its first command: every command runs through it
+        (`Execd` wraps argv in `busybox env -i`), and the image need not ship one. Two file requests, once."""
+        if iid in self._tooled or not (await self._unit_of(iid)).tools:
+            return
+        async with self._tool_locks.setdefault(iid, asyncio.Lock()):
+            if iid in self._tooled:
+                return
+            execd = await self._execd_of(iid)
+            data = await owned_io(busybox_binary)
+            await execd.make_dir(BUSYBOX_DIR, mode=0o755, uid=0, gid=0)
+            await execd.write_file(BUSYBOX, data, mode=0o755, uid=0, gid=0)
+            self._tooled.add(iid)
+
     def _forget(self, iid: str) -> None:
+        self._tooled.discard(iid)
+        self._tool_locks.pop(iid, None)
         self._units.pop(iid, None)
         self._addresses.pop(iid, None)
         self._ready.discard(iid)

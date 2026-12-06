@@ -20,8 +20,8 @@ from flotilla.platform.base import (
     ExecResult,
     FlotillaError,
     InstanceHandle,
+    MainState,
     ProcessSpec,
-    ProcessStatus,
     Resources,
 )
 from flotilla.platform.clock import SystemClock
@@ -223,11 +223,11 @@ async def test_busy_healthcheck_skips_one_interval(
         async def execute(handle: InstanceHandle, proc: ProcessSpec) -> ExecResult:
             return await execd.exec(proc)
 
-        async def status(handle: InstanceHandle, pid: str) -> ProcessStatus:
-            return ProcessStatus(found=True, running=True, exit_code=None)
+        async def state(handle: InstanceHandle) -> MainState:
+            return MainState("running")
 
         monkeypatch.setattr(platform, "exec", execute)
-        monkeypatch.setattr(platform, "process_status", status)
+        monkeypatch.setattr(platform, "state", state)
         unit = Unit(
             image="test",
             resources=Resources(cpu="1", memory="1Gi"),
@@ -236,7 +236,7 @@ async def test_busy_healthcheck_skips_one_interval(
             healthcheck=Healthcheck(test=("check",), interval_s=2, timeout_s=10, retries=1),
         )
         started = clock.monotonic()
-        await clock.run(wait_healthy(platform, clock, InstanceHandle("sb-1"), "web", unit, "pid", started_at=started))
+        await clock.run(wait_healthy(platform, clock, InstanceHandle("sb-1"), "web", unit, started_at=started))
     assert sent_at == [started + 2, started + 4]  # busy did not consume the single allowed healthcheck failure
 
 
