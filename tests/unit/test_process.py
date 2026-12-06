@@ -73,7 +73,7 @@ async def _handles(platform: FakePlatform, script: Script, plan: TrialPlan) -> d
         h = await platform.create(
             InstanceSpec(
                 image="x",
-                entrypoint=("sleep",),
+                main=process.main_process(plan.units[name]),
                 labels={"flotilla/unit": name},
                 timeout_seconds=3600,
                 resources=Resources(cpu="1", memory="1Gi"),
@@ -119,7 +119,7 @@ async def test_launch_uses_context_without_wrapper(platform: FakePlatform, clock
     plan = _plan({"web": _unit()})
     script = Script(platform)
     handles = await _handles(platform, script, plan)
-    await process.launch(platform, handles["web"], "web", plan.units["web"])
+    await process.launch(platform, handles["web"], "web")
     [pid] = platform.pids(handles["web"].iid)
     proc = platform.process_spec(handles["web"].iid, pid)
     assert proc.argv == ("serve",)  # the unit command itself; the backend captures its output
@@ -136,7 +136,7 @@ async def test_launch_on_readonly_rootfs_is_the_same(platform: FakePlatform, clo
     plan = _plan({"web": _unit(readonly_rootfs=True)})
     script = Script(platform)
     handles = await _handles(platform, script, plan)
-    await process.launch(platform, handles["web"], "web", plan.units["web"])
+    await process.launch(platform, handles["web"], "web")
     [pid] = platform.pids(handles["web"].iid)
     assert platform.process_spec(handles["web"].iid, pid).argv == ("serve",)
 
@@ -146,11 +146,11 @@ async def test_tail_reads_last_nbytes_and_decodes(platform: FakePlatform, clock:
     plan = _plan({"web": _unit()})
     script = Script(platform)
     handles = await _handles(platform, script, plan)
-    await process.launch(platform, handles["web"], "web", plan.units["web"])
+    await process.launch(platform, handles["web"], "web")
     [pid] = platform.pids(handles["web"].iid)
     platform.set_process_logs(handles["web"].iid, pid, b"abc\xffdef")
-    assert await process.tail(platform, handles["web"], pid, nbytes=4) == "�def"
-    assert await process.tail(platform, handles["web"], pid, nbytes=100) == "abc�def"
+    assert await process.tail(platform, handles["web"], nbytes=4) == "�def"
+    assert await process.tail(platform, handles["web"], nbytes=100) == "abc�def"
 
 
 @pytest.mark.asyncio
@@ -158,12 +158,11 @@ async def test_tail_error_is_empty(platform: FakePlatform, clock: ManualClock) -
     plan = _plan({"web": _unit()})
     script = Script(platform)
     handles = await _handles(platform, script, plan)
-    await process.launch(platform, handles["web"], "web", plan.units["web"])
-    [pid] = platform.pids(handles["web"].iid)
+    await process.launch(platform, handles["web"], "web")
     platform.inject_fault(
         "process_logs", FlotillaError("logs unavailable", category=ErrorCategory.TRANSIENT, retryable=True)
     )
-    assert await process.tail(platform, handles["web"], pid) == ""
+    assert await process.tail(platform, handles["web"]) == ""
 
 
 @pytest.mark.asyncio
@@ -242,11 +241,10 @@ async def test_transient_exec_error_is_skipped_not_counted(platform: FakePlatfor
     plan = _plan({"db": _unit(healthcheck=_hc(retries=1))})
     script = Script(platform)
     handles = await _handles(platform, script, plan)
-    await process.launch(platform, handles["db"], "db", plan.units["db"])  # start the main process; launch does no exec
+    await process.launch(platform, handles["db"], "db")  # start the main process; launch does no exec
     platform.inject_fault("exec", FlotillaError("503", category=ErrorCategory.TRANSIENT, retryable=True))
-    [pid] = platform.pids(handles["db"].iid)
     await clock.run(
-        process.wait_healthy(platform, clock, handles["db"], "db", plan.units["db"], pid, started_at=clock.monotonic())
+        process.wait_healthy(platform, clock, handles["db"], "db", plan.units["db"], started_at=clock.monotonic())
     )
     assert script.checks("db") == 1  # 1st lost to an exec channel error, 2nd succeeds; retries=1 not unhealthy
 
@@ -330,8 +328,8 @@ async def test_completed_successfully_waits_for_exit_zero(platform: FakePlatform
     await clock.advance(7.0)
     assert not _started(platform, handles, "app")
     _finish(platform, handles, "init", 0)
-    started = await clock.run(task)
-    assert set(started.pids) == {"init", "app"}
+    await clock.run(task)
+    assert _started(platform, handles, "init") and _started(platform, handles, "app")
 
 
 @pytest.mark.asyncio
@@ -407,8 +405,8 @@ async def test_unit_without_process_is_started_immediately(platform: FakePlatfor
     plan = _plan({"judge": _unit(command=None), "main": _unit()}, {"main": {"judge": Dependency("service_started")}})
     script = Script(platform)
     handles = await _handles(platform, script, plan)
-    started = await clock.run(process.start_all(platform, clock, plan, handles))
-    assert set(started.pids) == {"main"}
+    await clock.run(process.start_all(platform, clock, plan, handles))
+    assert _started(platform, handles, "main") and not _started(platform, handles, "judge")
 
 
 @pytest.mark.asyncio
@@ -510,7 +508,7 @@ async def test_instance_gone_at_launch_is_retryable(platform: FakePlatform, cloc
     script = Script(platform)
     handles = await _handles(platform, script, plan)
     gone = FlotillaError("404", category=ErrorCategory.NOT_FOUND, retryable=False)
-    platform.inject_fault("start_process", gone)
+    platform.inject_fault("start", gone)
     with pytest.raises(FlotillaError) as exc:
         await clock.run(process.start_all(platform, clock, plan, handles))
     err = exc.value

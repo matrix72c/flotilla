@@ -1,4 +1,4 @@
-"""The lifecycle boundary of a backend: creating, finding, renewing and deleting instances."""
+"""The lifecycle boundary of a backend: creating, starting, stopping, finding, renewing and deleting instances."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from flotilla.models.platform import InstanceHandle, InstanceSpec, InstanceState
+from flotilla.models.platform import InstanceHandle, InstanceSpec, InstanceState, MainState
 
 
 @runtime_checkable
@@ -32,6 +32,25 @@ class Lifecycle(Protocol):
         ...
 
     async def get(self, iid: str) -> InstanceState: ...
+
+    async def start(self, handle: InstanceHandle) -> None:
+        """Start the main process of the spec the instance was created with (`InstanceSpec.main`). An instance
+        without one needs no start; calling it is a no-op."""
+        ...
+
+    async def state(self, handle: InstanceHandle) -> MainState:
+        """The main process as it stands. A record the platform lost is `gone`, not an inference left to the core;
+        an instance without a main process is `running` while the instance runs."""
+        ...
+
+    async def logs(self, handle: InstanceHandle, *, nbytes: int) -> bytes:
+        """The last `nbytes` of the main process's combined output."""
+        ...
+
+    async def stop(self, handle: InstanceHandle) -> None:
+        """Stop the main process: `stop_signal`, then a kill after `stop_grace_s`. Returns once it is confirmed
+        stopped; a stop that cannot be confirmed raises `ExecOutcomeUnknown`."""
+        ...
 
     async def aclose(self) -> None:
         """Close transport resources owned by this platform."""

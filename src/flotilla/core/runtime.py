@@ -20,8 +20,8 @@ from flotilla.platform.base import (
     InstanceHandle,
     InstanceState,
     InstanceStatus,
+    MainState,
     Platform,
-    ProcessStatus,
     refused_before_effect,
 )
 from flotilla.platform.toolkit import BUSYBOX
@@ -57,7 +57,7 @@ class UnitProbe:
 
     state: InstanceState
     noop: ExecResult | None = None
-    process: ProcessStatus | None = None
+    main: MainState | None = None
 
 
 class Monitor:
@@ -69,14 +69,12 @@ class Monitor:
         clock: Clock,
         plan: TrialPlan,
         handles: Mapping[str, InstanceHandle],
-        pids: Mapping[str, str],
         settings: MonitorSettings,
     ) -> None:
         self._platform = platform
         self._clock = clock
         self._plan = plan
         self._handles = dict(handles)
-        self._pids = dict(pids)
         self._settings = settings
         max_ttl = platform.caps.max_ttl_seconds
         self._ttl = min(settings.ttl_s, max_ttl) if max_ttl is not None else settings.ttl_s
@@ -234,7 +232,7 @@ class Monitor:
 
     async def _probe_one(self, unit: str, evidence: set[str]) -> UnitProbe | FlotillaError:
         """One unit's readings, each read once (the restart verdict reuses the process status): instance state,
-        a no-op exec, and the main-process status. A failed query is returned as the error rather than raised
+        a no-op exec, and the main process's state. A failed query is returned as the error rather than raised
         so retirement can still drop the unit afterwards. The exec and process reads are skipped when the
         instance is not `RUNNING`."""
         handle = self._handles[unit]
@@ -252,8 +250,7 @@ class Monitor:
             noop = await self._platform.exec(
                 handle, process.own_spec((BUSYBOX, "true"), timeout_s=NOOP_PROBE_TIMEOUT_S), attempt=attempt
             )
-            pid = self._pids.get(unit)
-            main = await self._platform.process_status(handle, pid) if pid is not None else None
+            main = await self._platform.state(handle)
         except FlotillaError as exc:
             refused = refused_before_effect(exc)
             if refused:
@@ -272,7 +269,7 @@ class Monitor:
             # Also on cancellation by the check deadline, which is the usual way a slow probe ends.
             if attempt.sent and not refused:
                 evidence.add(unit)
-        return UnitProbe(state=state, noop=noop, process=main)
+        return UnitProbe(state=state, noop=noop, main=main)
 
     def _liveness(self, unit: str, probe: UnitProbe) -> FlotillaError | None:
         """The unit's health verdict: `lost` when the instance, the exec channel, or the main process is gone.
@@ -293,16 +290,16 @@ class Monitor:
             )
         if probe.noop.exit_code != 0:
             return self.mark_lost(f"unit {unit} exec channel unavailable (no-op {probe.noop.exit_code})")
-        if probe.process is not None and not probe.process.found:
-            pid = self._pids[unit]
-            return self.mark_lost(f"unit {unit} main process {pid} not found (exec daemon may have restarted)")
+        if probe.main is not None and probe.main.status == "gone":
+            why = f" ({probe.main.reason})" if probe.main.reason else ""
+            return self.mark_lost(f"unit {unit} main process is gone{why}")
         return None
 
     def _restart(self, unit: str, probe: UnitProbe) -> FlotillaError | None:
         """If a service with a non-`no` restart policy exited and Docker would restart it, the sample is void."""
         policy = self._plan.units[unit].restart
-        main = probe.process
-        if policy == "no" or main is None or main.running:
+        main = probe.main
+        if policy == "no" or main is None or main.status != "exited" or self._platform.caps.restart:
             return None
         code = main.exit_code
         if policy in ("always", "unless-stopped") or (policy == "on-failure" and code != 0):

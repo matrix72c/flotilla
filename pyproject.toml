@@ -166,8 +166,8 @@ forbidden_modules = [
 
 # How an "exec + files" backend builds its FileRoot (BusyBox, SandboxRoot) is the backend's business.
 # The listed imports are the ones not yet moved behind the platform contract: the no-op health probe
-# goes with plan step 6; BusyBox installation and the /.flotilla tmpfs of a read-only root with step 5
-# (create/start); volume preparation and the storage sandbox with step 8 (the storage layer).
+# goes with plan step 6; the /.flotilla tmpfs of a read-only root, volume preparation and the storage
+# sandbox with step 8 (the storage layer).
 [[tool.importlinter.contracts]]
 name = "only backends use the exec + files toolkit"
 type = "forbidden"

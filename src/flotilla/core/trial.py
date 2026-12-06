@@ -24,11 +24,10 @@ from flotilla.platform.base import (
     Stage,
     at_stage,
 )
-from flotilla.platform.toolkit import SandboxRoot, install_busybox
+from flotilla.platform.toolkit import SandboxRoot
 
 log = logging.getLogger(__name__)
 
-ENTRYPOINT = ("tail", "-f", "/dev/null")  # placeholder entrypoint, the image's own `tail`
 HOSTS_PATH = "/etc/hosts"
 # Waits before each recreation of a unit whose create failed. Platform trouble comes in windows of minutes, and a
 # retry that waits for nothing lands in the same one.
@@ -60,7 +59,6 @@ class Ready:
 
     handles: Mapping[str, InstanceHandle]
     addresses: Mapping[str, str]
-    pids: Mapping[str, str]
     timings: Mapping[str, float]
     recreated: frozenset[str]
 
@@ -140,7 +138,7 @@ class Trial:
         if any(u.uploads for u in self._plan.units.values()):
             await self._stage("upload", s.upload_timeout_s, self._upload)
         start_timeout = process.start_timeout(self._plan, slack_s=s.start_slack_s, cap_s=s.start_max_s)
-        started = await self._stage(
+        await self._stage(
             "start",
             start_timeout,
             lambda: process.start_all(
@@ -150,7 +148,6 @@ class Trial:
         return Ready(
             handles=dict(self._handles),
             addresses=addresses,
-            pids=started.pids,
             timings=dict(self._timings),
             recreated=frozenset(self._recreated),
         )
@@ -318,20 +315,18 @@ class Trial:
                 await self._clock.sleep(wait_s)
 
     async def _create_once(self, unit: str) -> None:
-        """Create the unit, wait until it runs, and write BusyBox into it: the image does not ship one, and every
-        command the unit runs goes through it."""
+        """Create the unit and wait until it runs; its main process starts later (`process.start_all`)."""
         handle = await self._reaper.create(self._trial_id, unit, self._specs[unit])
         self._handles[unit] = handle
         await wait_running(
             self._platform, self._clock, handle.iid, stage="create", pending_limit_s=self._settings.pending_timeout_s
         )
-        await install_busybox(self._platform, handle)
 
     def _spec(self, unit: str) -> InstanceSpec:
         u = self._plan.units[unit]
         return InstanceSpec(
             image=u.image,
-            entrypoint=ENTRYPOINT,
+            main=process.main_process(u),
             labels=self._labels(unit),
             timeout_seconds=self._ttl,
             resources=u.resources,

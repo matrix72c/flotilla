@@ -10,6 +10,7 @@ class Execution(_State):
     async def exec(
         self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
     ) -> ExecResult:
+        await self._tool(handle.iid)
         execd = await self._execd_of(handle.iid, workload=attempt is not None)
         return await execd.exec(proc, attempt=attempt)
 
@@ -19,6 +20,7 @@ class Execution(_State):
     async def start_process(
         self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
     ) -> str:
+        await self._tool(handle.iid)
         execd = await self._execd_of(handle.iid, workload=attempt is not None)
         return await execd.start_process(proc, attempt=attempt)
 

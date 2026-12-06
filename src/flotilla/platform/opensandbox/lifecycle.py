@@ -30,6 +30,7 @@ from flotilla.platform.opensandbox.base import (
 )
 from flotilla.platform.opensandbox.filesystem import parse_effective, parse_security
 from flotilla.platform.opensandbox.http import Http
+from flotilla.platform.opensandbox.main import PLACEHOLDER_ENTRYPOINT
 from flotilla.platform.opensandbox.network import compile_policy
 from flotilla.platform.opensandbox.storage import compile_volumes
 
@@ -219,6 +220,8 @@ class Lifecycle(_State):
                 spec.shm_size_bytes,
             ),
             security=replace(spec.security, group_add=tuple(sorted(spec.security.group_add))),
+            main=spec.main,
+            tools=not spec.entrypoint,
         )
         body = self._create_body(spec, unit.token)
         body["metadata"] = {**spec.labels, "flotilla/create-id": secrets.token_hex(8)}
@@ -312,7 +315,7 @@ class Lifecycle(_State):
         body: dict[str, Any] = {
             **self._create_fields,
             "image": {"uri": spec.image},
-            "entrypoint": list(spec.entrypoint),
+            "entrypoint": list(spec.entrypoint or PLACEHOLDER_ENTRYPOINT),
             "metadata": dict(spec.labels),
             "timeout": spec.timeout_seconds,
             "resourceLimits": resources,

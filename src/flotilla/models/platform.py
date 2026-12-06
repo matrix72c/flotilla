@@ -358,15 +358,45 @@ class Sandbox:
             raise ValueError("capability, privilege and seccomp options cannot be combined with the privileged runtime")
 
 
+@dataclass(frozen=True)
+class MainProcess:
+    """The service's main process, started by `Lifecycle.start`: what Docker runs as the container's process.
+
+    `env` is the complete process environment; a backend whose query API echoes creation parameters must not put it
+    there. `stop` sends `stop_signal` and kills after `stop_grace_s`.
+    """
+
+    argv: tuple[str, ...]
+    uid: int
+    gid: int
+    cwd: str
+    env: Mapping[str, str]
+    stop_signal: str = "SIGTERM"
+    stop_grace_s: float = 10.0
+
+
+MainStatus = Literal["created", "running", "exited", "gone"]
+
+
+@dataclass(frozen=True)
+class MainState:
+    """The main process as `Lifecycle.state` reports it: not started yet, running, exited with `exit_code`, or gone
+    (its record is lost, so how it ended is unknown). `reason` is the platform's explanation when it gives one."""
+
+    status: MainStatus
+    exit_code: int | None = None
+    reason: str | None = None
+
+
 @dataclass(frozen=True, kw_only=True)
 class InstanceSpec(Sandbox):
     """Parameters for creating one instance. Contains only flotilla concepts.
 
-    There is no env field: workload env vars may contain secrets and platform query APIs may echo creation
-    parameters verbatim, so env is only passed per execution. `mounts` carry keys relative to the shared root.
+    `main` is the service's main process, started later by `Lifecycle.start`; None is a service with no command,
+    which keeps running until it is deleted. `entrypoint` is only for an instance the core runs no service in (a
+    storage sandbox): its own resident process. `mounts` carry keys relative to the shared root.
     """
 
-    entrypoint: tuple[str, ...]  # placeholder entrypoint, not the workload command
     labels: Mapping[str, str]
     timeout_seconds: int  # must be finite
     external: ExternalPolicy
@@ -374,6 +404,8 @@ class InstanceSpec(Sandbox):
     #: flotilla only expresses "same group", not where; deployments that don't need it ignore it. A trial gives
     #: units that must link the same value, one per trial.
     group: str | None = None
+    main: MainProcess | None = None
+    entrypoint: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -82,14 +82,6 @@ def busybox_binary() -> bytes:
     return importlib.resources.files("flotilla.share").joinpath("bin", "busybox").read_bytes()
 
 
-async def install_busybox(platform: Platform, handle: InstanceHandle) -> None:
-    """Write the packaged BusyBox to `BUSYBOX` as root, mode 0755: two file-interface requests, no command, since
-    every command the instance runs goes through BusyBox."""
-    data = await owned_io(busybox_binary)
-    await platform.make_dir(handle, BUSYBOX_DIR, mode=0o755, uid=0, gid=0)
-    await platform.write_file(handle, BUSYBOX, data, mode=0o755, uid=0, gid=0)
-
-
 class SandboxRoot:
     """The file root at `prefix` inside a sandbox: `/` for a unit's own filesystem, a mount point for storage
     mounted into it.

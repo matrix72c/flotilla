@@ -45,6 +45,8 @@ from flotilla.runtime.types import (
     require_timeout,
 )
 
+log = logging.getLogger(__name__)
+
 
 def invalid(message: str) -> FlotillaError:
     return FlotillaError(message, stage="prepare", category=ErrorCategory.INVALID, retryable=False)
@@ -209,7 +211,6 @@ class Manager:
                     self.clock,
                     plan,
                     run.ready.handles,
-                    run.ready.pids,
                     self.cfg.monitor_settings(),
                 )
                 run.monitor.start()
@@ -358,6 +359,10 @@ class Manager:
                             task.cancel()
                         if operations:
                             await asyncio.gather(*operations, return_exceptions=True)
+                        try:  # as `docker compose down`: stop the main process, then delete
+                            await self.platform.stop(handle)
+                        except FlotillaError as exc:
+                            log.warning("%s: main process stop failed, deleting anyway: %s", service, exc)
                         if not await self.deleter.delete(handle.iid):
                             raise TimeoutError("service deletion could not be confirmed")
                     self.emit("service_terminated", eid, service=service)
