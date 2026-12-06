@@ -7,7 +7,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from flotilla.core.waiting import Expired, within
 from flotilla.flow.harness import ActorReport, EndReason, HarnessCapabilities
 from flotilla.models.platform import SharedVolume
 from flotilla.models.task import ActorSpec
@@ -38,7 +37,7 @@ class Sleep:
     seconds: float
 
 
-# None leaves the process running until its Actor timeout or cancellation.
+# None leaves the process running until the flow cancels the Actor at its timeout.
 type Step = Write | Command | WaitFor | Sleep | EndReason | None
 
 
@@ -86,10 +85,8 @@ class ScriptedHarness:
             return "completed"
 
         try:
-            reason = await within(self.clock, actor.timeout_sec, play())
+            reason = await play()
             self.platform.finish_process(iid, process.id, 1 if reason == "failed" else 0)
-        except Expired:
-            reason = "timeout"
         finally:
             await process.stop()
         await service.write_file("/logs/agent/scripted.log", reason.encode())

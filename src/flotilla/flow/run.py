@@ -17,15 +17,18 @@ from harbor.models.task.verifier_mode import resolve_verifier_environment_defini
 from flotilla.compose.definition import load_definition, substitute
 from flotilla.compose.task import TaskError, load_environment
 from flotilla.config import PlatformConfig
+from flotilla.core.waiting import Expired, within
 from flotilla.deployment import Deployment
 from flotilla.flow.harness import ActorReport, Harness, HarnessCapabilities
 from flotilla.flow.verdict import Origin, Phase, Verdict
 from flotilla.models.plan import ExecContext, TrialPlan
 from flotilla.models.platform import ErrorCategory, FlotillaError, SharedVolume
 from flotilla.models.task import ActorSpec, TaskDefinition
+from flotilla.platform.base import Clock
+from flotilla.platform.clock import SystemClock
 from flotilla.platform.sandbox_root import BUSYBOX
 from flotilla.runtime.client import Flotilla, with_options
-from flotilla.runtime.environment import Environment, Service
+from flotilla.runtime.environment import Environment, Process, Service
 from flotilla.runtime.types import CleanupError, OpenOptions
 from flotilla.verifier import Infra, Result
 from flotilla.verifier.ctx import Context, UnknownService
@@ -81,8 +84,10 @@ class _Plans:
     platform: PlatformConfig
 
 
-async def run(deployment: Deployment, fleet: Flotilla, config: RunConfig) -> Verdict:
+async def run(deployment: Deployment, fleet: Flotilla, config: RunConfig, *, clock: Clock | None = None) -> Verdict:
     """Plan, run and grade the task; write `verdict.json` and return it.
+
+    `clock` times the Actors' limits (tests pass a manual one); it defaults to the system clock.
 
     A planning error raises `Refused` before anything is created and writes nothing. Cancellation cleans
     up and writes nothing. The verdict is written before the container groups are released: a
@@ -92,7 +97,7 @@ async def run(deployment: Deployment, fleet: Flotilla, config: RunConfig) -> Ver
     (config.output_dir / "verdict.json").unlink(missing_ok=True)
     groups: list[Environment] = []
     try:
-        verdict = await _execute(fleet, config, plans, groups)
+        verdict = await _execute(fleet, config, plans, groups, clock or SystemClock())
         config.output_dir.mkdir(parents=True, exist_ok=True)
         verdict.write(config.output_dir / "verdict.json")
     except BaseException as failure:
@@ -273,7 +278,9 @@ def _bound(definition: TaskDefinition, params: Mapping[str, str]) -> TaskDefinit
     )
 
 
-async def _execute(fleet: Flotilla, config: RunConfig, plans: _Plans, groups: list[Environment]) -> Verdict:
+async def _execute(
+    fleet: Flotilla, config: RunConfig, plans: _Plans, groups: list[Environment], clock: Clock
+) -> Verdict:
     definition, out = plans.definition, config.output_dir
     task = definition.config
     budgets = _budgets(definition, config)
@@ -312,7 +319,7 @@ async def _execute(fleet: Flotilla, config: RunConfig, plans: _Plans, groups: li
         running = "harness"
         async with asyncio.TaskGroup() as children:
             for actor in specs:
-                children.create_task(_act(config.harnesses[actor.name], actor, environment, out, reports))
+                children.create_task(_act(config.harnesses[actor.name], actor, environment, out, reports, clock))
         running = "flow"
 
         phase = "collect"
@@ -420,10 +427,43 @@ async def _run_script(
     return await asyncio.wait_for(script(ctx), timeout)
 
 
+class _ActorService(Service):
+    """The service handle an Actor's harness gets: it records every process the harness starts, so the
+    flow can stop them when the Actor's time is up."""
+
+    def __init__(self, env: Environment, name: str) -> None:
+        super().__init__(env, name)
+        self.processes: list[Process] = []
+
+    async def start_process(self, *args: Any, **kwargs: Any) -> Process:
+        process = await super().start_process(*args, **kwargs)
+        self.processes.append(process)
+        return process
+
+
 async def _act(
-    harness: Harness, actor: ActorSpec, environment: Environment, out: Path, reports: dict[str, ActorReport]
+    harness: Harness,
+    actor: ActorSpec,
+    environment: Environment,
+    out: Path,
+    reports: dict[str, ActorReport],
+    clock: Clock,
 ) -> None:
-    reports[actor.name] = await harness.run(actor, environment.service(actor.service), out / "actor" / actor.name)
+    """Run one Actor to its end, the flow enforcing its `timeout_sec`.
+
+    At the limit the harness is cancelled and every process it started is stopped with confirmation
+    (`Process.stop` reclaims the environment and raises when it cannot confirm); the Actor's end is
+    `timeout` and the run goes on to be graded, as Harbor grades an agent that timed out.
+    """
+    service = _ActorService(environment, actor.service)
+    began = clock.monotonic()
+    try:
+        report = await within(clock, actor.timeout_sec, harness.run(actor, service, out / "actor" / actor.name))
+    except Expired:
+        for process in service.processes:
+            await process.stop()
+        report = ActorReport("timeout", clock.monotonic() - began)
+    reports[actor.name] = report
 
 
 async def _bind_actor(service: Service, context: ExecContext, actor: ActorSpec, params: Mapping[str, str]) -> ActorSpec:
@@ -492,12 +532,10 @@ def _unscored(
                 # A group was being opened: the platform admitted no slot for it, or did not start it in time.
                 origin, reason = "platform", str(exc) or "the environment did not open in time"
             elif phase == "actors":
-                # The flow gives the actors no budget of its own: a harness that lets one escape ran out of
-                # its Actor's own `timeout_sec`.
-                limits = {actor.timeout_sec for actor in definition.actors}
-                limit = next(iter(limits)) if len(limits) == 1 else None
-                spent = "ran out of time" if limit is None else f"exceeded the Actor's timeout_sec ({limit:g} s)"
-                origin, reason = "harness", str(exc) or f"the phase {spent}"
+                # The flow enforces the Actors' limits itself and grades a timed-out Actor; a `TimeoutError`
+                # out of a harness is the harness's own failure, like any other exception it raises.
+                retryable = False
+                origin, reason = "harness", str(exc) or "the harness raised TimeoutError"
             elif budget := _budgets(definition, config).get(phase):
                 origin, reason = "task", str(exc) or f"the phase exceeded its budget ({budget:g} s)"
             else:
