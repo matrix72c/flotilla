@@ -35,7 +35,7 @@ from flotilla.models.task import ActorSpec, TaskDefinition
 # The Harbor fields an Actor takes over from `[agent]` and `[environment]` (design 4.1, 4.6).
 AGENT_FIELDS = ("timeout_sec", "user")
 ENVIRONMENT_FIELDS = ("env", "workdir", "mcp_servers", "skills_dir")
-ACTOR_FIELDS = frozenset({"name", "service", "instruction", "skills", *AGENT_FIELDS, *ENVIRONMENT_FIELDS})
+ACTOR_FIELDS = frozenset({"name", "service", "instruction", "trajectory", "skills", *AGENT_FIELDS, *ENVIRONMENT_FIELDS})
 SCRIPTS = ("setup", "collect", "verify")
 # Deprecated keys Harbor still accepts and renames before validation.
 LEGACY: dict[type[BaseModel], frozenset[str]] = {
@@ -72,7 +72,7 @@ def load_definition(
         raise TaskError(f"task.toml: {exc}") from exc
 
     harbor_form = "actors" not in raw
-    actors = _harbor_actor(raw) if harbor_form else _actors(raw.pop("actors"))
+    actors = _harbor_actor(raw, root) if harbor_form else _actors(raw.pop("actors"))
     _merge_actors(actors, over.pop("actors", {}))
     task = _merge(raw, over)
 
@@ -135,9 +135,11 @@ def substitute(value: str, params: Mapping[str, str]) -> str:
     return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}", resolve, value)
 
 
-def _harbor_actor(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _harbor_actor(raw: dict[str, Any], root: Path) -> dict[str, dict[str, Any]]:
     """The implicit Actor of the Harbor form takes its fields out of `[agent]` and `[environment]` (4.6)."""
     actor: dict[str, Any] = {"name": MAIN, "service": MAIN, "instruction": "instruction.md"}
+    if (root / TaskPaths.TRAJECTORY_FILENAME).is_file():
+        actor["trajectory"] = TaskPaths.TRAJECTORY_FILENAME
     agent, environment = _table(raw, "agent"), _table(raw, "environment")
     actor |= {key: agent.pop(key) for key in AGENT_FIELDS if key in agent}
     actor |= {key: environment.pop(key) for key in ENVIRONMENT_FIELDS if key in environment}
@@ -264,6 +266,13 @@ def _actor_spec(
     instruction = _inside(root, table["instruction"], f"{where}.instruction")
     if not instruction.is_file():
         raise TaskError(f"{where}.instruction: {table['instruction']!r} is not a file in the task")
+    trajectory = None
+    if "trajectory" in table:
+        if not isinstance(table["trajectory"], str) or not table["trajectory"]:
+            raise TaskError(f"{where}.trajectory: expected a file in the task")
+        trajectory = _inside(root, table["trajectory"], f"{where}.trajectory")
+        if not trajectory.is_file():
+            raise TaskError(f"{where}.trajectory: {table['trajectory']!r} is not a file in the task")
     skill_dirs = tuple(_inside(root, skill, f"{where}.skills") for skill in skills)
     for skill, directory in zip(skills, skill_dirs, strict=True):
         if not directory.is_dir():
@@ -279,6 +288,7 @@ def _actor_spec(
         mcp_servers=tuple(environment.mcp_servers),
         skills_dir=environment.skills_dir,
         skills=skill_dirs,
+        trajectory=trajectory,
     )
 
 
@@ -303,9 +313,8 @@ def _check_unsupported(root: Path, config: TaskConfig) -> None:
         refuse("steps")
     if config.multi_step_reward_strategy is not None:
         refuse("multi_step_reward_strategy")
-    for name in ("steps", TaskPaths.TRAJECTORY_FILENAME):
-        if (root / name).exists():
-            refuse(name)
+    if (root / "steps").exists():
+        refuse("steps")
 
 
 def _separate_bundles_tests(root: Path, config: TaskConfig) -> bool:
@@ -400,6 +409,7 @@ def _task_hash(root: Path, config: TaskConfig, specs: tuple[ActorSpec, ...], fil
                 "mcp_servers": [server.model_dump(mode="json") for server in spec.mcp_servers],
                 "skills_dir": spec.skills_dir,
                 "skills": [skill.relative_to(root).as_posix() for skill in spec.skills],
+                "trajectory": None if spec.trajectory is None else spec.trajectory.relative_to(root).as_posix(),
             }
             for spec in specs
         ],

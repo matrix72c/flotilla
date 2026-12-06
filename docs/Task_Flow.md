@@ -168,8 +168,14 @@ How a task declares its Actors:
 `gpu_types`, `tpu` or `os` for its `main` service. Admission checks the backend's create capabilities;
 requests it cannot express are platform gaps, not malformed tasks. Unset fields and `os = "linux"` need no capability.
 
+A trajectory is the conversation an Actor starts from. The Harbor form's Actor takes the task's
+root `trajectory.json` when there is one; an `[[actors]]` entry names its own file with
+`trajectory`. The file is part of the task and of `task_hash`, and reaches the harness as
+`ActorSpec.trajectory`. A harness declares `HarnessCapabilities.trajectory` when it replays one;
+planning does not check that the file fits the harness, which reports a mismatch when it runs.
+
 Planning refuses: unknown keys; `network_mode = "allowlist"`; multi-step tasks
-(`steps`, a `steps/` directory, `trajectory.json`); a task with neither `tests/verify.py` nor
+(`steps`, a `steps/` directory); a task with neither `tests/verify.py` nor
 `tests/test.sh` nor a separate verifier environment that carries its tests; a separate verifier
 image to build from `tests/Dockerfile`; and `tests/collect.py` together with `artifacts` or
 `verifier.collect`.

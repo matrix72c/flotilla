@@ -382,7 +382,7 @@ def test_unsupported_harbor_fields_are_distinguished(harbor: Path, change: dict[
     assert "support" in str(exc.value).lower()
 
 
-@pytest.mark.parametrize("name", ["tests/Dockerfile", "steps", "trajectory.json"])
+@pytest.mark.parametrize("name", ["tests/Dockerfile", "steps"])
 def test_unsupported_harbor_layout(harbor: Path, name: str) -> None:
     path = harbor / name
     if name == "tests/Dockerfile":
@@ -401,3 +401,20 @@ def test_separate_compose_requires_main_even_without_local_script(harbor: Path) 
     (harbor / "tests/docker-compose.yaml").write_text("services:\n  other:\n    image: example.invalid/checker:1\n")
     with pytest.raises(TaskError, match="main"):
         load_definition(harbor, params={}, overrides={"verifier": {"environment_mode": "separate"}})
+
+
+def test_root_trajectory_is_the_harbor_actors_and_part_of_the_hash(harbor: Path) -> None:
+    before = load_definition(harbor, params={}).task_hash
+    (harbor / "trajectory.json").write_text('{"steps": []}')
+    definition = load_definition(harbor, params={})
+    (actor,) = definition.actors
+    assert actor.trajectory == (harbor / "trajectory.json").resolve()
+    assert definition.task_hash != before
+
+
+def test_an_actor_names_its_own_trajectory(harbor: Path) -> None:
+    (harbor / "replay.json").write_text("{}")
+    definition = load_definition(harbor, params={}, overrides={"actors": {"main": {"trajectory": "replay.json"}}})
+    assert definition.actors[0].trajectory == (harbor / "replay.json").resolve()
+    with pytest.raises(TaskError, match="trajectory"):
+        load_definition(harbor, params={}, overrides={"actors": {"main": {"trajectory": "missing.json"}}})
