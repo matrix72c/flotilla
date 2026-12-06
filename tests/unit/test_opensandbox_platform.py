@@ -21,6 +21,7 @@ import pytest
 from flotilla.platform.base import (
     Capabilities,
     ErrorCategory,
+    ExecResult,
     ExternalPolicy,
     FlotillaError,
     InstanceHandle,
@@ -144,7 +145,6 @@ async def test_create_builds_request_body(clock: ManualClock, caps: Capabilities
 
     handle = await clock.run(_platform(handler, clock, caps=caps).create(_spec("db")))
     assert handle == InstanceHandle(iid="sb-1")
-    assert handle.mount_ownership_declared is False
     (request,) = requests
     assert request.url.path == "/v1/sandboxes"
     assert request.headers.get("OPEN-SANDBOX-API-KEY") == "ak:secret"
@@ -216,16 +216,17 @@ async def test_create_declares_volume_ownership_by_instance_class(
     spec = dataclasses.replace(
         _spec("db"),
         privileged=privileged,
-        mounts=(SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, owner=(33, 33)),),
+        mounts=(
+            SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, writers=frozenset({(33, 33)})),
+        ),
     )
-    entry, handle = await _create_handle(clock, caps, spec, volume_ownership=classes)
+    entry, _ = await _create_handle(clock, caps, spec, volume_ownership=classes)
     assert entry == _OWNED_MOUNT | (_DECLARED if declared else _PLAIN)
-    assert handle == InstanceHandle(iid="x", mount_ownership_declared=declared)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("classes", [("ordinary",), ("privileged",), ("ordinary", "privileged")])
-async def test_a_mount_without_an_owner_declares_nothing_even_where_ownership_is_declared(
+async def test_a_mount_without_writers_declares_nothing_even_where_ownership_is_declared(
     clock: ManualClock, caps: Capabilities, classes: _Classes
 ) -> None:
     # The storage sandbox mounts the work root itself: nothing may name an owner or a mode for it.
@@ -1512,3 +1513,114 @@ async def test_a_service_instance_gets_busybox_before_its_first_command_and_its_
     await clock.run(platform.start(handle))
     assert bodies[-1].get("background") and "serve" in json.dumps(bodies[-1])
     assert await clock.run(platform.state(handle)) == MainState("running")
+
+
+# ───────────────────────────── start: volumes writable by their writers ─────────────────────────────
+
+
+def _volume(writers: set[tuple[int, int]], *, key: str = "launches/L/t/data", target: str = "/data") -> SharedVolume:
+    return SharedVolume(key=key, mount_path=target, read_only=False, writers=frozenset(writers))
+
+
+class _Commands:
+    """Records the root commands a start runs, answering `ls` with `listing`."""
+
+    def __init__(self, platform: OpenSandboxPlatform, monkeypatch: pytest.MonkeyPatch, listing: str = "") -> None:
+        self.argv: list[tuple[str, tuple[str, ...]]] = []
+        self.listing = listing
+        self.fail = False
+
+        async def exec_(handle: InstanceHandle, proc: ProcessSpec, **_: object) -> ExecResult:
+            self.argv.append((handle.iid, proc.argv[1:] if proc.argv[0] == BUSYBOX else proc.argv))
+            assert (proc.uid, proc.gid) == (0, 0)
+            if self.fail:
+                return ExecResult(1, b"", b"Operation not permitted")
+            return ExecResult(0, self.listing.encode() if "ls" in proc.argv else b"", b"")
+
+        monkeypatch.setattr(platform, "exec", exec_)
+
+
+async def _started(
+    platform: OpenSandboxPlatform, clock: ManualClock, *mounts: SharedVolume, privileged: bool = False
+) -> InstanceHandle:
+    spec = dataclasses.replace(_spec("db"), entrypoint=(), main=None, mounts=mounts, privileged=privileged)
+    handle = await clock.run(platform.create(spec))
+    await clock.run(platform.start(handle))
+    return handle
+
+
+def _ids(*ids: str) -> Handler:
+    return _with_create(lambda request: httpx.Response(200, json={}), *ids)
+
+
+@pytest.mark.asyncio
+async def test_one_writer_owns_the_mount_directory_once_per_volume(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform = _platform(_ids("sb-a", "sb-b"), clock, caps=caps)
+    commands = _Commands(platform, monkeypatch)
+    volume = _volume({(33, 33)})
+    await _started(platform, clock, volume, SharedVolume(key="ro", mount_path="/ro", read_only=True))
+    await _started(platform, clock, volume)  # another instance mounting the same volume: already done
+    assert commands.argv == [("sb-a", ("chown", "33:33", "--", "/data"))]
+
+
+@pytest.mark.asyncio
+async def test_a_declared_owner_needs_no_command(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform = _platform(_ids("sb-a"), clock, caps=caps, volume_ownership=("ordinary",))
+    commands = _Commands(platform, monkeypatch)
+    await _started(platform, clock, _volume({(33, 33)}))
+    assert commands.argv == []
+
+
+@pytest.mark.asyncio
+async def test_several_writers_open_the_volume_except_execds_output_directory(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A unit mounting the volume at /tmp has execd's command-output directory at its top level: opened to every
+    identity, it makes execd refuse every command in that unit."""
+    platform = _platform(_ids("sb-a"), clock, caps=caps, volume_ownership=("ordinary",))
+    commands = _Commands(platform, monkeypatch, listing="opensandbox-execd\nconfig.txt\ndata\n")
+    await _started(platform, clock, _volume({(2000, 2000), (1000, 1000)}, target="/tmp"))
+    assert [argv for _, argv in commands.argv] == [
+        ("chown", "1000:1000", "--", "/tmp"),
+        ("chmod", "a+rwX", "--", "/tmp"),
+        ("ls", "-1A", "--", "/tmp"),
+        ("chmod", "-R", "a+rwX", "--", "/tmp/config.txt"),
+        ("chmod", "-R", "a+rwX", "--", "/tmp/data"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_privileged_runtime_writer_opens_the_volume_even_where_ownership_is_declared(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Root of a privileged runtime is not the storage owner: one writer is not enough there."""
+    platform = _platform(_ids("sb-a", "sb-b"), clock, caps=caps, volume_ownership=("ordinary", "privileged"))
+    commands = _Commands(platform, monkeypatch)
+    volume = _volume({(33, 33)})
+    await _started(platform, clock, volume)  # ordinary and declared: nothing
+    await _started(platform, clock, volume, privileged=True)
+    assert [argv for _, argv in commands.argv][:2] == [
+        ("chown", "33:33", "--", "/data"),
+        ("chmod", "a+rwX", "--", "/data"),
+    ]
+    assert {iid for iid, _ in commands.argv} == {"sb-b"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_grant_fails_the_start_and_is_tried_again(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform = _platform(_ids("sb-a"), clock, caps=caps)
+    commands = _Commands(platform, monkeypatch)
+    commands.fail = True
+    spec = dataclasses.replace(_spec("db"), entrypoint=(), main=None, mounts=(_volume({(33, 33)}),))
+    handle = await clock.run(platform.create(spec))
+    with pytest.raises(FlotillaError, match="exited 1"):
+        await clock.run(platform.start(handle))
+    commands.fail = False
+    await clock.run(platform.start(handle))
+    assert [argv for _, argv in commands.argv] == [("chown", "33:33", "--", "/data")] * 2

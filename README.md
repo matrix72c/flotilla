@@ -76,7 +76,7 @@ sandbox_cidrs = ["10.42.0.0/16"]
 [storage]
 host_path = "/shared"
 
-[storage_sandbox]
+[storage.sandbox]
 image = "registry.example.com/team/flotilla-storage@sha256:..."
 ```
 

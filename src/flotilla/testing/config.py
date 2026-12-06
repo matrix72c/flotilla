@@ -15,11 +15,10 @@ def config_data(**sections: Any) -> dict[str, Any]:
             "credential_env": "FLOTILLA_CRED",
             "network": {"sandbox_cidrs": ["10.0.0.0/16"], "platform_cidrs": ["169.254.169.254/32"]},
         },
-        "storage": {"host_path": "/mnt/shared"},
+        "storage": {"host_path": "/mnt/shared", "sandbox": {"image": "reg/flotilla@sha256:" + "a" * 64}},
         # A read-only input root: an external payload shared with this deployment.
         "inputs": {"datasets": {"host_path": "/mnt/datasets"}},
         "network": {"external": ["gateway.example.com", "10.20.0.0/24"]},
-        "storage_sandbox": {"image": "reg/flotilla@sha256:" + "a" * 64},
     }
     data.update(sections)
     return data

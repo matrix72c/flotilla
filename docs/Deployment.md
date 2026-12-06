@@ -36,7 +36,7 @@ result = build_storage_image(
 print(result.pin)   # None unless push succeeded
 ```
 
-BusyBox is downloaded from a fixed source and verified against pinned hashes, and a fresh container exercises the applets without network or source mounts. Publishing uses configurable Docker/Skopeo commands and manifest format (`v2s2` by default for the current internal registry); no `latest` tag is changed. `pin` is the **remote manifest digest** to put in `storage_sandbox.image`, and is `None` when nothing was published — a local Docker image ID is not something the platform can pull.
+BusyBox is downloaded from a fixed source and verified against pinned hashes, and a fresh container exercises the applets without network or source mounts. Publishing uses configurable Docker/Skopeo commands and manifest format (`v2s2` by default for the current internal registry); no `latest` tag is changed. `pin` is the **remote manifest digest** to put in `storage.sandbox.image`, and is `None` when nothing was published — a local Docker image ID is not something the platform can pull.
 
 ## 2. Provision storage
 
@@ -46,7 +46,7 @@ Use one shared root visible consistently to all workers.
 
 ## 3. Declare `[platform]`
 
-Most platform behavior is discovered by request: a platform that cannot host a device, a TTL or a tmpfs refuses the create, and that refusal is a better answer than a stored report. A few facts cannot work that way, because getting one wrong refuses nothing and misbehaves later, so they are declared in `[platform]`: how long a listing may lag (`list_visibility_s`), any TTL cap (`max_ttl_s`), and the label and link limits. `platform.list_visibility_s < reaper.gc_window` and `storage_sandbox.ttl_s <= platform.max_ttl_s` are checked when the config loads.
+Most platform behavior is discovered by request: a platform that cannot host a device, a TTL or a tmpfs refuses the create, and that refusal is a better answer than a stored report. A few facts cannot work that way, because getting one wrong refuses nothing and misbehaves later, so they are declared in `[platform]`: how long a listing may lag (`list_visibility_s`), any TTL cap (`max_ttl_s`), and the label and link limits. `platform.list_visibility_s < reaper.gc_window` and `storage.sandbox.ttl_s <= platform.max_ttl_s` are checked when the config loads.
 
 Isolation is not discovered by request: a deployment that ignores an egress policy, mounts storage a sandbox never asked for, or serves the exec channel without checking the token returns success anyway. Flotilla sends what the task and the deployment declare and does not measure what the platform enforces, so confirm that on the deployment itself. `scripts/check_network.py` is a standalone diagnostic of the platform's peer policies and hosts setup: it takes the endpoint and an image directly, uses only the Python standard library, and nothing in Flotilla reads its result.
 

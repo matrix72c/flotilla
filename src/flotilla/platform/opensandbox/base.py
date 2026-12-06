@@ -25,6 +25,7 @@ from flotilla.platform.base import (
     FlotillaError,
     InstanceState,
     SecurityOptions,
+    SharedVolume,
     TaskDevice,
 )
 from flotilla.platform.opensandbox.execd import Execd
@@ -92,6 +93,9 @@ class _Unit:
     security: SecurityOptions = NO_SECURITY
     main: MainProcess | None = None  # the service's main process, started by `start`
     tools: bool = True  # BusyBox is written in before the first command (not for an image with its own entrypoint)
+    mounts: tuple[SharedVolume, ...] = ()
+    privileged: bool = False
+    declared: bool = False  # create declared the owner of the mount directories the platform makes
 
 
 class _State(ABC):
@@ -125,6 +129,9 @@ class _State(ABC):
     _main_pids: dict[str, str]  # iid -> execd command id of the started main process
     _tooled: set[str]  # instances BusyBox has been written into
     _tool_locks: dict[str, asyncio.Lock]
+    #: Volumes made writable for their writers, by (storage, key, how), with the instances mounting each.
+    _granted: dict[tuple[str, str, str], set[str]]
+    _grant_locks: dict[tuple[str, str, str], asyncio.Lock]
 
     @abstractmethod
     async def get(self, iid: str) -> InstanceState:
@@ -170,6 +177,11 @@ class _State(ABC):
     def _forget(self, iid: str) -> None:
         self._tooled.discard(iid)
         self._tool_locks.pop(iid, None)
+        for grant, users in list(self._granted.items()):
+            users.discard(iid)
+            if not users:
+                del self._granted[grant]
+                self._grant_locks.pop(grant, None)
         self._units.pop(iid, None)
         self._addresses.pop(iid, None)
         self._peers.pop(iid, None)

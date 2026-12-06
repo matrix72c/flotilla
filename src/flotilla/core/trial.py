@@ -6,11 +6,9 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 
 from flotilla.core import labels, network, process, volumes
 from flotilla.core.reaper import Reaper
-from flotilla.core.storage_sandbox import StorageSandboxSettings, storage_sandbox
 from flotilla.core.waiting import Expired, run_all, wait_running, within
 from flotilla.models.plan import TrialPlan, TrialVolume
 from flotilla.platform.base import (
@@ -24,7 +22,7 @@ from flotilla.platform.base import (
     Stage,
     at_stage,
 )
-from flotilla.platform.toolkit import SandboxRoot
+from flotilla.storage import Storage
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +36,6 @@ class TrialSettings:
     """`[timeouts]` and the deployment parameters used by a trial."""
 
     external: ExternalPolicy  # caller egress policy `[network] external`
-    storage: StorageSandboxSettings  # the trial's temporary storage sandbox `[storage_sandbox]`
     ttl_s: int = 6 * 3600  # platform TTL per instance; capped at the deployment max_ttl_seconds
     create_timeout_s: float = 600.0
     pending_timeout_s: float | None = None  # per instance: replace one still pending after this long
@@ -59,18 +56,6 @@ class Ready:
     recreated: frozenset[str]
 
 
-@dataclass(frozen=True)
-class _VolumeWork:
-    """What prepare does for one trial volume. Volumes that need nothing get none."""
-
-    volume: TrialVolume
-    writers: tuple[str, ...]  # units mounting it writable: ordinary ones first, plan order within each class
-    owner: tuple[int, int] | None  # owner to give the directory; None leaves its ownership as it is
-    open: bool  # whether its contents must be writable by every identity
-    content: Path | None  # directory copied into it; None leaves the content as it is
-    content_as: tuple[int, int]  # identity the content is written as
-
-
 class Trial:
     """Startup of one trial. The caller has called `reaper.track(trial_id)`; afterwards (success, failure, or
     cancellation) it must call `reaper.release`.
@@ -88,6 +73,8 @@ class Trial:
         plan: TrialPlan,
         trial_id: str,
         settings: TrialSettings,
+        *,
+        storage: Storage,
     ) -> None:
         plan.validate()
         if settings.ttl_s <= 0:
@@ -101,6 +88,7 @@ class Trial:
         self._plan = plan
         self._trial_id = trial_id
         self._settings = settings
+        self._storage = storage  # the work storage, where trial volumes live
         self._handles: dict[str, InstanceHandle] = {}
         self._timings: dict[str, float] = {}
         self._recreated: set[str] = set()
@@ -117,10 +105,10 @@ class Trial:
 
     async def start(self) -> Ready:
         s = self._settings
+        seeded = [volume for volume in self._plan.volumes if volume.copy_from is not None]
+        if seeded:
+            await self._stage("prepare", s.prepare_timeout_s, lambda: run_all(self._seed(v) for v in seeded))
         await self._stage("create", s.create_timeout_s, self._create_all)
-        work = self._volume_work()
-        if work:
-            await self._stage("prepare", s.prepare_timeout_s, lambda: run_all(self._prepare_volume(w) for w in work))
         members = dict(self._handles)
         await self._stage("connect", s.connect_timeout_s, lambda: self._platform.connect(members, self._topology))
         if any(u.uploads for u in self._plan.units.values()):
@@ -162,98 +150,26 @@ class Trial:
         finally:
             self._timings[stage] = self._clock.monotonic() - began
 
-    def _volume_work(self) -> list[_VolumeWork]:
-        """Per trial volume, in plan order: who writes it, the owner its directory is given, whether its contents
-        are opened to every identity, and the content to copy into it.
+    async def _seed(self, volume: TrialVolume) -> None:
+        """Copy a volume's content from the task directory into the work storage, before any instance mounts it.
 
-        The directory keeps its ownership when every writer's create declared it, all writers share one identity
-        and none runs privileged. Otherwise the first writer (plan order) owns it, and the contents are opened
-        when the writers' identities differ or one of them runs privileged: privileged root is not the owner.
-        Content is written as the first writer's identity, or as root when no unit mounts the volume writable.
+        The content is written as the volume's one writer when it has one, else as root; making it writable by
+        every writer is the backend's. A source the client cannot copy is the task's error; the storage's own
+        errors keep theirs.
         """
-        units = self._plan.units
-        work: list[_VolumeWork] = []
-        for vol in self._plan.volumes:
-            writers = [u for u, spec in units.items() if any(m.key == vol.key and not m.read_only for m in spec.mounts)]
-            first = units[writers[0]].context if writers else None
-            identities = {(units[u].context.uid, units[u].context.gid) for u in writers}
-            privileged = any(units[u].privileged for u in writers)
-            declared = all(self._handles[u].mount_ownership_declared for u in writers)
-            owner: tuple[int, int] | None = None
-            if writers and not (declared and len(identities) == 1 and not privileged):
-                owner = (first.uid, first.gid) if first else None
-            content = None if vol.copy_from is None else self._plan.task_dir / vol.copy_from
-            opened = owner is not None and (len(identities) > 1 or privileged)
-            if owner is not None or opened or content is not None:
-                work.append(
-                    _VolumeWork(
-                        volume=vol,
-                        writers=tuple(sorted(writers, key=lambda u: units[u].privileged)),
-                        owner=owner,
-                        open=opened,
-                        content=content,
-                        content_as=(first.uid, first.gid) if first else (0, 0),
-                    )
-                )
-        return work
-
-    async def _prepare_volume(self, work: _VolumeWork) -> None:
-        """Arrange one volume through a single sandbox: ownership, then content, then permissions.
-
-        The sandbox is the first writer whose root can change the owner, ordinary units before privileged ones;
-        a storage sandbox when none can, or when no unit mounts the volume writable. A unit whose root cannot
-        is passed over; that none can is not an error while the storage sandbox works.
-        """
-        if work.owner is None and work.writers:
-            root, key = self._writer_root(work.writers[0], work.volume)
-            await self._populate(root, key, work)
-            return
-        if work.owner is not None:
-            for unit in work.writers:
-                root, key = self._writer_root(unit, work.volume)
-                try:
-                    await root.chown(key, *work.owner)
-                except FlotillaError as exc:
-                    log.info(
-                        "trial %s: unit %s cannot take ownership of volume %s; trying the next sandbox: %s",
-                        self._trial_id,
-                        unit,
-                        work.volume.key,
-                        exc,
-                    )
-                    continue
-                await self._populate(root, key, work)
-                return
-        async with storage_sandbox(
-            self._platform, self._clock, self._reaper, self._settings.storage, self._trial_id
-        ) as root:
-            if work.owner is not None:
-                await root.chown(work.volume.key, *work.owner)
-            await self._populate(root, work.volume.key, work)
-
-    def _writer_root(self, unit: str, volume: TrialVolume) -> tuple[SandboxRoot, str]:
-        """The root at `/` of the unit and the key of its writable mount of `volume`."""
-        mount = next(m for m in self._plan.units[unit].mounts if m.key == volume.key and not m.read_only)
-        root = SandboxRoot(
-            self._platform, self._handles[unit], "/", clock=self._clock, label=f"unit {unit}", busybox=True
-        )
-        return root, mount.mount_path.lstrip("/")
-
-    async def _populate(self, root: SandboxRoot, key: str, work: _VolumeWork) -> None:
-        """Copy the volume's content through `root`, then make the volume writable by every identity where that
-        is needed. A source the client cannot copy is the task's error; the platform's own errors keep theirs."""
-        if work.content is not None:
-            try:
-                await root.put_tree(work.content, key, uid=work.content_as[0], gid=work.content_as[1])
-            except ValueError as exc:
-                raise FlotillaError(
-                    f"volume {work.volume.key} content cannot be copied: {exc}",
-                    stage="prepare",
-                    category=ErrorCategory.INVALID,
-                    retryable=False,
-                ) from exc
-        if work.open:
-            await root.open_permissions(key)
+        assert volume.copy_from is not None
+        owners = volumes.writers(self._plan, volume.key)
+        uid, gid = next(iter(owners)) if len(owners) == 1 else (0, 0)
+        key = volumes.resolve(volume.key, self._launch_id, self._trial_id)
+        try:
+            await self._storage.files.put_tree(self._plan.task_dir / volume.copy_from, key, uid=uid, gid=gid)
+        except ValueError as exc:
+            raise FlotillaError(
+                f"volume {volume.key} content cannot be copied: {exc}",
+                stage="prepare",
+                category=ErrorCategory.INVALID,
+                retryable=False,
+            ) from exc
 
     async def _upload(self) -> None:
         """Copy each unit's uploads into its sandbox, as that unit's own identity, all units at once."""
@@ -324,7 +240,7 @@ class Trial:
             devices=u.devices,
             security=u.security,
             readonly_rootfs=u.readonly_rootfs,
-            tmpfs_mounts=(*u.tmpfs_mounts, *volumes.framework_tmpfs(u)),
+            tmpfs_mounts=(*u.tmpfs_mounts, *volumes.framework_tmpfs(u, self._platform.caps.max_transfer_bytes)),
             shm_size_bytes=u.shm_size_bytes,
             group=self._group if unit in self._grouped else None,
         )

@@ -34,11 +34,21 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False)
 
 
+class StorageSandbox(_Model):
+    """`[storage.sandbox]`: the image and TTL of the storage sandboxes, temporary instances that mount the work
+    storage root for each file operation on it (seeding a trial volume, `flotilla gc`)."""
+
+    image: str = ""  # storage sandbox image (repo@sha256:..., ships /.flotilla/bin/busybox); required by provider
+    ttl_s: PositiveInt = 600  # platform TTL; a sandbox is deleted as soon as its caller is done with it
+
+
 class Storage(_Model):
     volumes: Literal["host", "pvc"] = "host"
     host_path: str = ""
     claim_name: str = ""
     root_subpath: str = ""
+    #: Only the work storage (`[storage]`) has one: inputs are mounted, never written.
+    sandbox: StorageSandbox | None = None
 
     @model_validator(mode="after")
     def _storage(self) -> Storage:
@@ -243,14 +253,6 @@ class ResourceDefaults(_Model):
         Compose model: the runtime imports this module and must not pull the parser in with it.
         """
         return {name: Resources(**self.effective(task, name, dict(values))) for name, values in declared.items()}
-
-
-class StorageSandbox(_Model):
-    """The image and TTL of the temporary storage sandboxes (`[storage_sandbox]`): ordinary instances that mount a
-    directory of shared storage for the moments a process has to act on it directly."""
-
-    image: str = ""  # storage sandbox image (repo@sha256:..., ships /.flotilla/bin/busybox); required by provider
-    ttl_s: PositiveInt = 600  # platform TTL; a sandbox is deleted as soon as its caller is done with it
 
 
 class PlatformFacts(_Model):

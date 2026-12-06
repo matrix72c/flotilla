@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import dataclasses
 from pathlib import Path
 
 import pytest
-import pytest_asyncio
 
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter
 from flotilla.core.gc import Gc
-from flotilla.core.storage_sandbox import StorageSandboxSettings, work_root
 from flotilla.core.volumes import LAUNCHES
 from flotilla.platform.base import (
     ErrorCategory,
@@ -20,11 +18,11 @@ from flotilla.platform.base import (
     InstanceSpec,
     Resources,
 )
-from flotilla.platform.fileroot import LocalRoot
-from flotilla.platform.toolkit import SandboxRoot
+from flotilla.platform.fileroot import FileRoot, LocalRoot
+from flotilla.storage.sandbox import SandboxSettings, SandboxStorage
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
-STORAGE = StorageSandboxSettings(image="storage@sha256:abc")
+STORAGE = SandboxSettings(image="storage@sha256:abc")
 W = 180.0
 VIS = 30.0  # the fixture platform's list visibility
 
@@ -55,17 +53,16 @@ def _err() -> FlotillaError:
     return FlotillaError("503", category=ErrorCategory.TRANSIENT, retryable=True)
 
 
-@pytest_asyncio.fixture
-async def root(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -> AsyncIterator[SandboxRoot]:
-    """The work root as a temporary storage sandbox mounts it, as `flotilla gc` gets one per round. Runs create
+@pytest.fixture
+def root(platform: FakePlatform, clock: ManualClock, tree: SharedTree) -> FileRoot:
+    """The work storage's files, each operation in a storage sandbox, as `flotilla gc` reaches them. Runs create
     `launches/`; gc lists it."""
     tree.dirs.add(LAUNCHES)
-    async with work_root(platform, clock, STORAGE) as mounted:
-        yield mounted
+    return SandboxStorage("work", platform, clock, STORAGE, labels={labels.ROLE: labels.ROLE_STORAGE}).files
 
 
 @pytest.fixture
-def gc(platform: FakePlatform, clock: ManualClock, root: SandboxRoot) -> Gc:
+def gc(platform: FakePlatform, clock: ManualClock, root: FileRoot) -> Gc:
     return Gc(platform, clock, root, Deleter(platform, clock), window_s=W)
 
 
@@ -90,7 +87,8 @@ async def test_directory_collected_only_after_two_observations(
     assert not (await clock.run(gc.run_once())).removed  # W not yet elapsed
     await clock.advance(1)
     assert (await clock.run(gc.run_once())).removed == {"L0"}
-    assert "launches/L0" not in tree.dirs and platform.calls["delete"] == 0
+    assert "launches/L0" not in tree.dirs
+    assert not platform.instances()  # each storage sandbox went with its operation
 
 
 @pytest.mark.asyncio
@@ -132,10 +130,11 @@ async def test_storage_sandbox_is_not_a_launch(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
 ) -> None:
     # A temporary storage sandbox (another gc round) belongs to no launch: neither alive nor a candidate.
-    async with work_root(platform, clock, STORAGE):
-        await clock.advance(VIS)
-        report = await clock.run(gc.run_once())
-        assert report.alive == frozenset() and not report.candidates and not report.removed
+    spec = _instance("", labels.ROLE_STORAGE)
+    await platform.create(dataclasses.replace(spec, labels={labels.ROLE: labels.ROLE_STORAGE}))
+    await clock.advance(VIS)
+    report = await clock.run(gc.run_once())
+    assert report.alive == frozenset() and not report.candidates and not report.removed
 
 
 @pytest.mark.asyncio
@@ -143,7 +142,7 @@ async def test_leftover_instance_goes_before_the_directory(
     platform: FakePlatform,
     clock: ManualClock,
     tree: SharedTree,
-    root: SandboxRoot,
+    root: FileRoot,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The process died leaving one of its storage sandboxes behind. No unit is listed, so the launch is collected:
@@ -168,7 +167,11 @@ async def test_leftover_instance_goes_before_the_directory(
     await clock.run(gc.run_once())
     await clock.advance(W)
     assert (await clock.run(gc.run_once())).removed == {"L0"}
-    assert order == [f"delete {leftover}", "rm launches/L0"]
+    # (Storage sandboxes of each operation come and go in between.)
+    assert [step for step in order if step in (f"delete {leftover}", "rm launches/L0")] == [
+        f"delete {leftover}",
+        "rm launches/L0",
+    ]
     assert "launches/L0" not in tree.dirs
 
 
@@ -177,7 +180,7 @@ async def test_undeletable_leftover_keeps_directory(
     platform: FakePlatform,
     clock: ManualClock,
     tree: SharedTree,
-    root: SandboxRoot,
+    root: FileRoot,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _dead(tree, "L0")
@@ -211,9 +214,10 @@ async def test_listing_units_failure_aborts_round(
     await clock.run(gc.run_once())
     await clock.advance(W)
     platform.inject_fault("list", _err())
+    deletes = platform.calls["delete"]
     with pytest.raises(FlotillaError):
         await clock.run(gc.run_once())
-    assert "launches/L0" in tree.dirs and platform.calls["delete"] == 0
+    assert "launches/L0" in tree.dirs and platform.calls["delete"] == deletes
     platform.clear_faults()
     assert (await clock.run(gc.run_once())).removed == {"L0"}  # the round is simply run again
 

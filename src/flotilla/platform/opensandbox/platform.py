@@ -100,6 +100,8 @@ class OpenSandboxPlatform(Lifecycle, MainProcesses, Execution, Files, Network):
         # iid -> internal address (fixed while alive): the platform's `podIP`, else the address read inside the sandbox
         self._addresses: dict[str, str] = {}
         self._peers: dict[str, tuple[str, ...]] = {}
+        self._granted: dict[tuple[str, str, str], set[str]] = {}
+        self._grant_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
         self._ready: set[str] = set()  # instances whose execd has been awaited once
         self._main_pids: dict[str, str] = {}
         self._tooled: set[str] = set()

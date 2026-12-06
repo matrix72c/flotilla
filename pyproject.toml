@@ -164,9 +164,8 @@ forbidden_modules = [
   "flotilla.verifier",
 ]
 
-# How an "exec + files" backend builds its FileRoot (BusyBox, SandboxRoot) is the backend's business.
-# The listed imports are the ones not yet moved behind the platform contract: the /.flotilla tmpfs of a
-# read-only root, volume preparation and the storage sandbox go with plan step 8 (the storage layer).
+# How an "exec + files" backend builds its FileRoot (BusyBox, SandboxRoot) is the business of backends and
+# of the storage drivers that run file operations in platform instances.
 [[tool.importlinter.contracts]]
 name = "only backends use the exec + files toolkit"
 type = "forbidden"
@@ -179,18 +178,32 @@ source_modules = [
   "flotilla.config",
 ]
 forbidden_modules = ["flotilla.platform.toolkit"]
-allow_indirect_imports = true  # config builds backends, which use it
-ignore_imports = [
-  "flotilla.core.trial -> flotilla.platform.toolkit",
-  "flotilla.core.volumes -> flotilla.platform.toolkit",
-  "flotilla.core.storage_sandbox -> flotilla.platform.toolkit",
-]
+allow_indirect_imports = true  # config builds backends and storage drivers, which use it
 
 [[tool.importlinter.contracts]]
 name = "platform does not depend on core"
 type = "forbidden"
 source_modules = ["flotilla.platform"]
-forbidden_modules = ["flotilla.core"]
+forbidden_modules = ["flotilla.core", "flotilla.storage"]
+
+# Storage sits on the platform: a driver may run file operations in platform instances, and the core
+# seeds and collects through it, never the other way round.
+[[tool.importlinter.contracts]]
+name = "storage depends only on the platform"
+type = "forbidden"
+source_modules = ["flotilla.storage"]
+forbidden_modules = [
+  "flotilla.core",
+  "flotilla.compose",
+  "flotilla.config",
+  "flotilla.runtime",
+  "flotilla.flow",
+  "flotilla.verifier",
+  "flotilla.integrations",
+  "flotilla.cli",
+  "flotilla.testing",
+  "flotilla.deployment",
+]
 
 # The shared vocabulary is the bottom of the graph: models holds the values every layer passes
 # around, so it may not depend on any of them.

@@ -7,10 +7,12 @@ place. Its record lives here, by instance; `state` reports what execd knows of i
 
 from __future__ import annotations
 
-from flotilla.platform.base import ExecOutcomeUnknown, InstanceHandle, MainState, ProcessSpec
+import asyncio
+
+from flotilla.platform.base import ExecOutcomeUnknown, InstanceHandle, MainState, Platform, ProcessSpec, SharedVolume
 from flotilla.platform.clock import SystemClock
-from flotilla.platform.opensandbox.base import _State
-from flotilla.platform.toolkit import confirm_stopped
+from flotilla.platform.opensandbox.base import _State, _Unit
+from flotilla.platform.toolkit import SandboxRoot, confirm_stopped
 
 #: The sandbox's own process while the service's main process is not running: the image's `tail`.
 PLACEHOLDER_ENTRYPOINT = ("tail", "-f", "/dev/null")
@@ -18,13 +20,43 @@ PLACEHOLDER_ENTRYPOINT = ("tail", "-f", "/dev/null")
 
 class MainProcesses(_State):
     async def start(self, handle: InstanceHandle) -> None:
-        main = (await self._unit_of(handle.iid)).main
+        unit = await self._unit_of(handle.iid)
+        await asyncio.gather(*(self._grant(handle, unit, volume) for volume in unit.mounts if volume.writers))
+        main = unit.main
         if main is None:
             return
         proc = ProcessSpec(argv=main.argv, uid=main.uid, gid=main.gid, cwd=main.cwd, env=main.env, timeout_s=None)
         await self._tool(handle.iid)
         execd = await self._execd_of(handle.iid)
         self._main_pids[handle.iid] = await execd.start_process(proc)
+
+    async def _grant(self, handle: InstanceHandle, unit: _Unit, volume: SharedVolume) -> None:
+        """Make a volume writable by every identity that writes it, before this instance's main process starts.
+
+        One writer on an instance whose create declared it as the mount directory's owner needs nothing (content
+        seeded into the volume was written as that writer). One writer otherwise owns the mount directory. Several
+        writers, or a privileged runtime (whose root is not the storage owner), get the directory owned by the first
+        and everything in it opened to every identity. Each is done once per volume, by the first instance to start
+        that needs it, as root through the instance's own BusyBox.
+        """
+        shared = len(volume.writers) > 1 or unit.privileged
+        if not shared and unit.declared:
+            return
+        how = "open" if shared else "own"
+        grant = (volume.root, volume.key, how)
+        async with self._grant_locks.setdefault(grant, asyncio.Lock()):
+            users = self._granted.get(grant)
+            if users is not None:
+                users.add(handle.iid)
+                return
+            platform: Platform = self  # type: ignore[assignment]  # the parts are one object (OpenSandboxPlatform)
+            root = SandboxRoot(platform, handle, "/", label=f"instance {handle.iid}", busybox=True)
+            key = volume.mount_path.lstrip("/")
+            uid, gid = min(volume.writers)
+            await root.chown(key, uid, gid)
+            if shared:
+                await root.open_permissions(key)
+            self._granted[grant] = {handle.iid}
 
     async def state(self, handle: InstanceHandle) -> MainState:
         if (await self._unit_of(handle.iid)).main is None:

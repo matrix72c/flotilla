@@ -33,10 +33,9 @@ class Gc:
 
     A launch is alive while a listing shows its units. Every other launch is a candidate, and one that two
     observations `window_s` (`W`) apart both find without units is collected: its instances are swept by label,
-    then `root` removes `launches/<id>`. `root` is where directory operations go: a local directory, or the work
-    root as a temporary storage sandbox mounts it (`core.storage_sandbox.work_root`); a process that starts one per
-    round assigns it to `root` before the round. With `root=None` (no storage sandbox could start) gc runs
-    platform-only: it sweeps what it can and reports the directories as skipped.
+    then `root` removes `launches/<id>`. `root` is the work storage's `files`, assigned before the round. With
+    `root=None` (the storage cannot be reached) gc runs platform-only: it sweeps what it can and reports the
+    directories as skipped.
     """
 
     def __init__(

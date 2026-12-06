@@ -24,8 +24,15 @@ async def finish_past_cancel[T](task: asyncio.Future[T]) -> T:
     return task.result()
 
 
+#: Worker-thread calls not yet finished; a virtual test clock waits for them before it jumps time.
+in_flight = 0
+
+
 async def owned_io[T](function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    global in_flight
+    in_flight += 1
     work = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    work.add_done_callback(_finished)
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
@@ -33,3 +40,8 @@ async def owned_io[T](function: Callable[..., T], *args: Any, **kwargs: Any) -> 
         with contextlib.suppress(BaseException):
             await finish_past_cancel(work)
         raise
+
+
+def _finished(_: asyncio.Future[Any]) -> None:
+    global in_flight
+    in_flight -= 1

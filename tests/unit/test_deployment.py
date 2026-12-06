@@ -64,8 +64,7 @@ def write_deployment(base: Path) -> Path:
             "credential_env": "TEST_CREDENTIAL",
             "network": {"link": "sandbox"},
         },
-        "storage": {"host_path": "/srv/shared"},
-        "storage_sandbox": {"image": "fixture/storage:1"},
+        "storage": {"host_path": "/srv/shared", "sandbox": {"image": "fixture/storage:1"}},
     }
     return toml_file(PlatformConfig.from_mapping(spec), base / "platform.toml")
 

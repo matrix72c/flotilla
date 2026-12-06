@@ -24,18 +24,17 @@ from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter
-from flotilla.core.storage_sandbox import work_root
 from flotilla.models.plan import Healthcheck, TrialPlan, TrialVolume
 from flotilla.platform.base import ErrorCategory, FlotillaError, SharedVolume
 from flotilla.platform.clock import SystemClock
+from flotilla.platform.fileroot import FileRoot
 from flotilla.platform.opensandbox import build
-from flotilla.platform.toolkit import SandboxRoot
 from flotilla.testing.environments import FixtureRequest as RunRequest
 from flotilla.testing.environments import open_fixture
 from tests.e2e.web_app_db import web_app_db
 
 
-async def _present(root: SandboxRoot, key: str) -> bool:
+async def _present(root: FileRoot, key: str) -> bool:
     return await root.stat(key) is not None
 
 
@@ -88,12 +87,11 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         group_extension=cfg.opensandbox_settings().group_extension,
         privileged_extensions=cfg.opensandbox_settings().privileged_extensions,
     )
-    storage = cfg.storage_sandbox_settings()
+    storage = cfg.work_storage(observer, clock, labels={"flotilla/purpose": "e2e-audit"})
 
-    async def on_storage[T](action: Callable[[SandboxRoot], Awaitable[T]]) -> T:
-        """Read or change the work root through a temporary storage sandbox, as `flotilla gc` does."""
-        async with work_root(observer, clock, storage, labels={"flotilla/purpose": "e2e-audit"}) as root:
-            return await action(root)
+    async def on_storage[T](action: Callable[[FileRoot], Awaitable[T]]) -> T:
+        """Read or change the work root through storage sandboxes, as `flotilla gc` does."""
+        return await action(storage.files)
 
     fleet = Flotilla(config=cfg)
     out: dict[str, Any] = {"started_at": datetime.now(UTC).isoformat(), "trial_ttl": 180, "checks": [], "instances": {}}

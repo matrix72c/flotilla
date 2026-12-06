@@ -99,16 +99,6 @@ class Reaper:
         self._require_labels(spec, expected)
         return await self._await_created(trial, self._create(trial, unit, spec))
 
-    async def create_storage(self, trial_id: str, spec: InstanceSpec) -> InstanceHandle:
-        """Create the trial's temporary storage sandbox: an ordinary instance with launch/trial/storage labels
-        instead of a unit's. It is deleted like any other instance of the trial, on release or through `discard`.
-        A create of unknown outcome is not reconciled: the error stands and the sweep on release removes it."""
-        trial = self._open(trial_id, "prepare")
-        self._require_labels(
-            spec, {labels.LAUNCH: self.launch_id, labels.TRIAL: trial_id, labels.ROLE: labels.ROLE_STORAGE}
-        )
-        return await self._await_created(trial, self._create(trial, "storage", spec, reconcile=False))
-
     @staticmethod
     def _require_labels(spec: InstanceSpec, expected: Mapping[str, str]) -> None:
         if any(spec.labels.get(k) != v for k, v in expected.items()):
@@ -248,8 +238,8 @@ class Reaper:
             self._create_slots.release()
             raise
 
-    async def _create(self, trial: _Trial, unit: str, spec: InstanceSpec, *, reconcile: bool = True) -> InstanceHandle:
-        """Admit, send and record one create. An unknown outcome is reconciled by labels unless `reconcile` is off."""
+    async def _create(self, trial: _Trial, unit: str, spec: InstanceSpec) -> InstanceHandle:
+        """Admit, send and record one create. An unknown outcome is reconciled by labels."""
         try:
             await within(self._clock, None, self._admit(), abort=(trial.released, self._closed))
         except Aborted:
@@ -292,8 +282,6 @@ class Reaper:
         finally:
             self._create_slots.release()
         # Reconciliation does not hold a create slot.
-        if not reconcile:
-            raise failure
         found = await self._reconcile(trial, unit, deadline=ended)
         if found is None:
             raise failure

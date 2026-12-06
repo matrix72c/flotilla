@@ -6,6 +6,7 @@ See docs/backends/opensandbox.md.
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 from collections.abc import Callable
 
@@ -175,9 +176,9 @@ def test_pvc_volumes_at_claim_root() -> None:
     assert [v.get("subPath") for v in out] == ["share/releases/r1", "launches/L/t/static", None]
 
 
-def test_volume_ownership_is_declared_only_for_owned_mounts() -> None:
+def test_volume_ownership_is_declared_only_for_a_mount_with_one_writer() -> None:
     work = StorageSettings(host_path="/mnt/shared")
-    owned = SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, owner=(33, 33))
+    owned = SharedVolume(key="launches/L/t/data", mount_path="/srv", read_only=False, writers=frozenset({(33, 33)}))
     plain = SharedVolume(key="launches/L/t/conf", mount_path="/etc/conf", read_only=True)
     assert compile_volumes([owned, plain], work) == [
         {
@@ -197,6 +198,8 @@ def test_volume_ownership_is_declared_only_for_owned_mounts() -> None:
     ]
     (entry, _) = compile_volumes([owned, plain], work, ownership=True)
     assert entry["uid"] == 33 and entry["gid"] == 33 and entry["mode"] == "0755"
+    shared = dataclasses.replace(owned, writers=frozenset({(33, 33), (44, 44)}))
+    assert "uid" not in compile_volumes([shared], work, ownership=True)[0]  # several writers: no one owner
 
 
 @pytest.mark.parametrize(

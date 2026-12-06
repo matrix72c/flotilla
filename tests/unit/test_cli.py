@@ -28,8 +28,11 @@ def _deployment(tmp_path: Path, **extra: Any) -> Path:
                     "credential_env": "FLOTILLA_CRED",
                     "network": {"sandbox_cidrs": ["10.0.0.0/16"], "platform_cidrs": ["169.254.169.254/32"]},
                 },
-                "storage": {"volumes": "host", "host_path": "/srv/flotilla"},
-                "storage_sandbox": {"image": "reg/flotilla@sha256:" + "a" * 64},
+                "storage": {
+                    "volumes": "host",
+                    "host_path": "/srv/flotilla",
+                    "sandbox": {"image": "reg/flotilla@sha256:" + "a" * 64},
+                },
                 **extra,
             }
         ),

@@ -130,7 +130,7 @@ host_path = "/path/to/flotilla-local/shared"
 [network]
 external = []                          # sandboxes get no internet access
 
-[storage_sandbox]
+[storage.sandbox]
 image = "localhost:5000/flotilla/storage@sha256:REPLACE_WITH_STORAGE_DIGEST"
 
 [limits]

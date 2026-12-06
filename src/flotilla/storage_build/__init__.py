@@ -55,7 +55,7 @@ class StorageBuildResult:
 
     @property
     def pin(self) -> str | None:
-        """What to put in the config's `storage_sandbox.image`, or None if nothing was published.
+        """What to put in the config's `storage.sandbox.image`, or None if nothing was published.
 
         A local image ID is not a pin: the platform pulls by remote digest, so only a published
         reference can appear in a deployment.
