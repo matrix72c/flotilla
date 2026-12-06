@@ -123,7 +123,7 @@ async def test_public_busy_preserves_environment(
 
         with monkeypatch.context() as patch:
             patch.setattr(platform, "exec", execute)
-            patch.setattr(platform, "start_process", start)
+            patch.setattr(platform, "spawn", start)
             call = env.agent.start_process if background else env.agent.exec
             with pytest.raises(CommandBusy):
                 await call(["true"])
@@ -166,7 +166,7 @@ async def test_rate_limited_public_command_preserves_environment(
 
         with monkeypatch.context() as patch:
             patch.setattr(platform, "exec", execute)
-            patch.setattr(platform, "start_process", start)
+            patch.setattr(platform, "spawn", start)
             call = env.agent.start_process if background else env.agent.exec
             with pytest.raises(FlotillaError) as error:
                 await call(["true"])

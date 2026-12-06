@@ -159,9 +159,7 @@ async def test_tail_error_is_empty(platform: FakePlatform, clock: ManualClock) -
     script = Script(platform)
     handles = await _handles(platform, script, plan)
     await process.launch(platform, handles["web"], "web")
-    platform.inject_fault(
-        "process_logs", FlotillaError("logs unavailable", category=ErrorCategory.TRANSIENT, retryable=True)
-    )
+    platform.inject_fault("output", FlotillaError("logs unavailable", category=ErrorCategory.TRANSIENT, retryable=True))
     assert await process.tail(platform, handles["web"]) == ""
 
 
@@ -202,9 +200,7 @@ async def test_log_read_failure_does_not_mask_the_error(platform: FakePlatform, 
     handles = await _handles(platform, script, plan)
     task = asyncio.create_task(process.start_all(platform, clock, plan, handles))
     await clock.advance(1.0)
-    platform.inject_fault(
-        "process_logs", FlotillaError("logs unavailable", category=ErrorCategory.TRANSIENT, retryable=True)
-    )
+    platform.inject_fault("output", FlotillaError("logs unavailable", category=ErrorCategory.TRANSIENT, retryable=True))
     with pytest.raises(FlotillaError) as exc:
         await clock.run(task)
     assert exc.value.category is ErrorCategory.SERVICE and "healthcheck failed" in str(exc.value)
@@ -528,9 +524,9 @@ async def test_no_background_polling_after_failure(platform: FakePlatform, clock
     handles = await _handles(platform, script, plan)
     with pytest.raises(FlotillaError):
         await clock.run(process.start_all(platform, clock, plan, handles))
-    calls = (platform.calls["process_status"], platform.calls["exec"])
+    calls = (platform.calls["status"], platform.calls["exec"])
     await clock.advance(600.0)
-    assert (platform.calls["process_status"], platform.calls["exec"]) == calls
+    assert (platform.calls["status"], platform.calls["exec"]) == calls
 
 
 @pytest.mark.asyncio

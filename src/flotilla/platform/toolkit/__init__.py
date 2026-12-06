@@ -15,6 +15,7 @@ from flotilla.platform.toolkit.sandbox_root import (
     SandboxRoot,
     busybox_binary,
 )
+from flotilla.platform.toolkit.stopping import confirm_stopped
 
 __all__ = [
     "BUSYBOX",
@@ -24,4 +25,5 @@ __all__ = [
     "InstanceRoot",
     "SandboxRoot",
     "busybox_binary",
+    "confirm_stopped",
 ]

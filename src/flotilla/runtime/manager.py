@@ -32,7 +32,6 @@ from flotilla.platform.base import (
     at_stage,
 )
 from flotilla.platform.clock import SystemClock
-from flotilla.platform.execution import confirm_stopped
 from flotilla.runtime.types import (
     ENVIRONMENT_RESERVATION_COPIES,
     AdmissionTimeout,
@@ -405,13 +404,13 @@ class Manager:
                     if attempt.command_id is None:
                         await self.release(eid, preserve_operation=operation)
                         return
-                    stopped = await confirm_stopped(
-                        self.clock,
-                        attempt.command_id,
-                        lambda pid: self.platform.interrupt(handle, pid),
-                        lambda pid: self.platform.process_status(handle, pid),
-                        self.cfg.runtime.cancel_confirm_timeout_s,
-                    )
+                    try:
+                        await self.platform.stop_process(
+                            handle, attempt.command_id, timeout=self.cfg.runtime.cancel_confirm_timeout_s
+                        )
+                        stopped = True
+                    except FlotillaError:
+                        stopped = False
                     if not stopped:
                         await self.release(eid, preserve_operation=operation)
                     # Only a proven-lost unit invalidates the environment; unconfirmed health is left to `check()`.

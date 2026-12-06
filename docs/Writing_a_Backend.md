@@ -12,7 +12,7 @@ Before writing code, check that the platform can do the following. Flotilla does
 |---|---|
 | Create, get, list-by-label, delete, and renew (extend the expiry of) single-container instances | Ownership, reconciliation after lost create responses, GC |
 | Run a command with an explicit argv, uid/gid, cwd, and a complete environment; stream or return its output and exit code | All execution, health checks, file operations in units and storage sandboxes |
-| Run a command in the background, query its status, and interrupt that exact command | Background processes, confirmed timeouts and cancellation |
+| Run a command in the background, query its status, and stop that exact command | Background processes, confirmed timeouts and cancellation |
 | Create a directory and read and write a file with numeric owner and mode, without running a command | BusyBox at `/.flotilla/bin/busybox`, `/etc/hosts`, task files (one request per directory and per file), file transfer |
 | Mount subdirectories of one shared storage root, read-only or read-write | Trial volumes, read-only input roots, the work root a storage sandbox mounts |
 | A per-instance egress policy: none, an allowlist, or any | Network isolation |
@@ -32,7 +32,7 @@ upload when the security options drop a required capability; it does not add cap
 | Protocol | File | Calls |
 |---|---|---|
 | `Lifecycle` | `lifecycle.py` | `create`, `start`, `state`, `logs`, `stop`, `forget_creates`, `get`, `aclose`, `delete`, `list`, `renew` |
-| `Execution` | `execution.py` | `exec`, `start_process`, `interrupt`, `process_status`, `process_logs`, `ping` |
+| `Execution` | `execution.py` | `exec`, `spawn`, `status`, `output`, `stop_process` |
 | `Files` | `files.py` | `files` (the instance's `FileRoot`), and `make_dir`, `write_file`, `read_file` |
 | `Network` | `network.py` | `internal_address`, `link` |
 
@@ -197,13 +197,14 @@ Never include raw response bodies, credentials, environment values, or command o
 
 **Execution.**
 
-- `exec` runs exactly `proc.argv` (no shell) as `proc.uid:proc.gid` in `proc.cwd` with exactly `proc.env`. Do not merge in the platform agent's environment. If the platform cannot express identity or a clean environment natively, wrap the command; OpenSandbox runs it through the BusyBox written to `/.flotilla/bin/busybox` (the toolkit's `install_busybox`).
+- `exec` runs exactly `proc.argv` (no shell) as `proc.uid:proc.gid` in `proc.cwd` with exactly `proc.env`. Do not merge in the platform agent's environment. If the platform cannot express identity or a clean environment natively, wrap the command; OpenSandbox runs it through the BusyBox it writes to `/.flotilla/bin/busybox` before an instance's first command.
 - `proc.timeout_s` also bounds the wait before the command is sent: when it passes unsent, raise a retryable `CAPACITY` error and leave `attempt.sent` unset. Once the command is sent, it starts again as the command's deadline. When it passes then, stop the process and confirm it stopped before returning `ExecResult(timed_out=True)`. If you cannot confirm, raise `ExecOutcomeUnknown`. Never retry a command that may have been sent.
-- Record progress in `attempt` when given: set `attempt.sent = True` once the request may have reached the platform, and `attempt.command_id` once the platform assigns an ID. Cancellation uses these to decide whether it must interrupt and confirm.
+- Record progress in `attempt` when given: set `attempt.sent = True` once the request may have reached the platform, and `attempt.command_id` once the platform assigns an ID. Cancellation uses these to decide whether it must stop the command and confirm.
 - An explicit "busy, not accepted" rejection from the exec channel is `CommandBusy`. Use it only when the platform guarantees the command did not start.
-- `start_process` returns a process ID that `process_status`, `interrupt`, and `process_logs` accept; they are for processes other than the main one (an Actor's agent, a task script's). `process_status` returns `found=False` when the platform has no record, which the core treats as lost.
-- `process_logs(handle, pid, nbytes)` returns the last `nbytes` of a background process's combined output. Diagnostics only: a failed read must surface as a normal `FlotillaError` (the core treats it as no logs and never masks the original error with it), so it needs no own timeout or retry contract beyond the read itself.
-- `ping` asks the instance's daemon whether it is alive, without running a command. Return as soon as it answers and raise otherwise; never wait for the daemon to come up, since the core uses it to review a probe the command channel never answered. Readiness is not part of the contract: when the platform reports an instance running before it takes requests, hold back its first request inside the backend (OpenSandbox waits for execd's `GET /ready`; its `ping` is `GET /ping`, 3 s per attempt and up to three attempts).
+- `spawn` returns a process ID that `status`, `output` and `stop_process` accept; they are for processes other than the main one (an Actor's agent, a task script's). `status` returns `found=False` when the platform has no record, which the core treats as lost.
+- `output(handle, pid, nbytes)` returns the last `nbytes` of a background process's combined output. Diagnostics only: a failed read must surface as a normal `FlotillaError` (the core treats it as no output and never masks the original error with it).
+- `stop_process(handle, pid, timeout)` stops the process and everything it started and returns once it has exited; when that cannot be confirmed within `timeout`, raise `ExecOutcomeUnknown`, and the core gives the environment up. The toolkit's `confirm_stopped` does this for a platform that can only signal a command and read its status.
+- Readiness is the backend's: a running instance takes commands. When the platform reports an instance running before it takes requests, hold back its first request inside the backend (OpenSandbox waits for execd's `GET /ready`). A timed-out command must mean the command did not finish in its budget, never that the channel was briefly unreachable. The core runs no probe of its own.
 
 **Files.** `files(handle)` returns the instance's filesystem as a `FileRoot` ([`fileroot.py`](../src/flotilla/platform/fileroot.py)) rooted at `/`, and it is the only file interface the core, the runtime, the flow and the grading SDK use: `stat` (kind, permission bits, owner, size; None when the path does not exist), `read`, `write`, `mkdir`, `put_tree`, `get_tree`, `remove`, `list`. A backend guarantees:
 

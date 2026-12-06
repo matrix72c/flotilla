@@ -21,6 +21,7 @@ from flotilla.platform.base import (
     Clock,
     ErrorCategory,
     ExecAttempt,
+    ExecOutcomeUnknown,
     ExecResult,
     FlotillaError,
     InstanceHandle,
@@ -54,7 +55,7 @@ _LABEL_VALUE = re.compile(r"(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]*[A-Za-z0-9])?)?")
 # Programmable exec behavior: given instance iid and process spec, return the foreground execution result.
 ExecHandler = Callable[[str, ProcessSpec], ExecResult]
 
-# The 15 method names of `Platform`. Fault injection and call counting are keyed by them, so mypy catches a misspelled
+# The method names of `Platform`. Fault injection and call counting are keyed by them, so mypy catches a misspelled
 # method name instead of the fault silently never firing.
 PlatformMethod = Literal[
     "create",
@@ -63,13 +64,13 @@ PlatformMethod = Literal[
     "list",
     "renew",
     "exec",
-    "start_process",
+    "spawn",
     "start",
     "state",
     "stop",
-    "process_status",
-    "process_logs",
-    "ping",
+    "status",
+    "output",
+    "stop_process",
     "make_dir",
     "write_file",
     "read_file",
@@ -577,12 +578,10 @@ class FakePlatform:
         self._require(handle.iid)
         return self._exec_handler(handle.iid, proc)
 
-    async def start_process(
-        self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
-    ) -> str:
+    async def spawn(self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> str:
         if attempt is not None:
             attempt.sent = True
-        fault = await self._call("start_process", handle.iid)
+        fault = await self._call("spawn", handle.iid)
         if fault is not None:
             raise fault.error
         inst = self._require(handle.iid)
@@ -642,13 +641,18 @@ class FakePlatform:
         """The process ID of the instance's main process, once started."""
         return self._instances[iid].main_pid
 
-    async def interrupt(self, handle: InstanceHandle, pid: str) -> None:
-        state = await self.process_status(handle, pid)
-        if state.found and state.running:
+    async def stop_process(self, handle: InstanceHandle, pid: str, *, timeout: float) -> None:
+        fault = await self._call("stop_process", handle.iid)
+        if fault is not None:
+            raise fault.error
+        state = await self.status(handle, pid)
+        if not state.found:
+            raise ExecOutcomeUnknown(f"process {pid} not found", command_id=pid)
+        if state.running:
             self.finish_process(handle.iid, pid, -1)
 
-    async def process_status(self, handle: InstanceHandle, pid: str) -> ProcessStatus:
-        fault = await self._call("process_status", handle.iid)
+    async def status(self, handle: InstanceHandle, pid: str) -> ProcessStatus:
+        fault = await self._call("status", handle.iid)
         if fault is not None:
             raise fault.error
         inst = self._require(handle.iid)
@@ -657,8 +661,8 @@ class FakePlatform:
             return ProcessStatus(found=False, running=False, exit_code=None)
         return ProcessStatus(found=True, running=proc.running, exit_code=proc.exit_code, error=proc.error)
 
-    async def process_logs(self, handle: InstanceHandle, pid: str, *, nbytes: int) -> bytes:
-        fault = await self._call("process_logs", handle.iid)
+    async def output(self, handle: InstanceHandle, pid: str, *, nbytes: int) -> bytes:
+        fault = await self._call("output", handle.iid)
         if fault is not None:
             raise fault.error
         inst = self._require(handle.iid)
@@ -670,14 +674,6 @@ class FakePlatform:
                 retryable=False,
             )
         return proc.logs[-nbytes:] if nbytes > 0 else b""
-
-    async def ping(self, handle: InstanceHandle) -> None:
-        # The daemon answers as long as the instance exists, whatever the command channel does: a stalled `exec`
-        # (latency, handler) does not reach here.
-        fault = await self._call("ping", handle.iid)
-        if fault is not None:
-            raise fault.error
-        self._require(handle.iid)
 
     def files(self, handle: InstanceHandle) -> FileRoot:
         """The instance's filesystem, natively in memory (`FakeRoot`)."""

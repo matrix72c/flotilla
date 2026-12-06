@@ -96,7 +96,7 @@ Platform properties a request cannot discover. Everything else a platform either
 | `run_timeout_s` | `21600` | Upper bound for `OpenOptions.lifetime` |
 | `exec_default_timeout_s` | `300` | Command timeout when none is given |
 | `cancel_confirm_timeout_s` | `15` | One budget for confirming that a timed-out or cancelled command stopped |
-| `check_timeout_s` | `60` | Timeout for health and ownership checks. A health check that passes with its probes unsent, or with probes taken in but unanswered while every unit's exec daemon still answers a ping, reports unconfirmed health (`TRANSIENT`, retryable), not a lost environment |
+| `check_timeout_s` | `60` | Timeout for health and ownership checks. Health is each instance's state and its main process's, as the backend reports them; a platform that does not answer within this budget leaves health unconfirmed (`TRANSIENT`, retryable), not a lost environment |
 | `exec_output_limit_bytes` | `8388608` | Maximum captured stdout + stderr per command |
 
 ### `[limits]`

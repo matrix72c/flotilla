@@ -178,7 +178,7 @@ class _State(ABC):
 
         With `wait`, the first request to an instance through either pool is held back until execd answers
         (`_await_execd`), once per instance; the wait itself goes over the maintenance pool. Stop confirmation
-        (`interrupt`, `process_status`) and the liveness `ping` pass `wait=False`: they must answer even when execd
+        (`status`, `output`, `stop_process`) pass `wait=False`: they must answer even when execd
         does not.
         """
         unit = await self._unit_of(iid)

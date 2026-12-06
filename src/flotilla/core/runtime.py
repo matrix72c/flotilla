@@ -8,34 +8,20 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from flotilla.core import process
 from flotilla.core.waiting import Backoff, Expired, describe, run_all, within
 from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import (
     Clock,
     ErrorCategory,
-    ExecAttempt,
-    ExecResult,
     FlotillaError,
     InstanceHandle,
     InstanceState,
     InstanceStatus,
     MainState,
     Platform,
-    refused_before_effect,
 )
-from flotilla.platform.toolkit import BUSYBOX
 
 log = logging.getLogger(__name__)
-
-# How long a no-op probe may take before it counts as timed out. execd answers in well under a second even with the
-# sandbox's CPUs saturated, so a slow answer still proves the channel; past this, `check()` retries and then reviews
-# the verdict with a ping before marking the trial lost.
-NOOP_PROBE_TIMEOUT_S = 15.0
-# Budget for that review: a ping that does not answer in time counts as not answered. It leaves room for the
-# backend to retry a ping that keeps timing out before it reports one (OpenSandbox: 3 s per attempt, three attempts,
-# 1 s and 2 s between them).
-PING_TIMEOUT_S = 15.0
 
 
 @dataclass(frozen=True)
@@ -52,11 +38,9 @@ class MonitorSettings:
 
 @dataclass(frozen=True)
 class UnitProbe:
-    """One unit's readings in a single check pass. `noop` is present only when the instance is `RUNNING`
-    (exec is not attempted otherwise); `process` only when the unit has a main-process pid."""
+    """One unit's readings in a single check pass; `main` is read only when the instance is `RUNNING`."""
 
     state: InstanceState
-    noop: ExecResult | None = None
     main: MainState | None = None
 
 
@@ -137,75 +121,42 @@ class Monitor:
         return None
 
     async def check(self) -> FlotillaError | None:
-        """Time-bounded health check; never raises. None if healthy, else an error with stage/category/retryable."""
+        """Time-bounded health check; never raises. None if healthy, else an error with stage/category/retryable.
+
+        Health is what the backend reports: each instance's state and its main process's. A platform that cannot
+        answer in time leaves health unconfirmed (retryable), not lost; the backend's readiness guarantee covers
+        the command channel.
+        """
         if self._lost is not None:
             return self._lost
-        # Units whose no-op probe the platform took in during this check. Only their failures can mark the
-        # trial lost; a budget that passes while every probe still waits in this client's queues proves nothing.
-        evidence: set[str] = set()
         try:
-            result = await within(self._clock, self._settings.check_timeout_s, self._check_with_retry(evidence))
+            return await within(self._clock, self._settings.check_timeout_s, self._check_with_retry())
         except Expired:
-            if not evidence:
-                return FlotillaError(
-                    f"check() could not be scheduled within {self._settings.check_timeout_s}s (client contention)",
-                    stage="run",
-                    category=ErrorCategory.TRANSIENT,
-                    retryable=True,
-                )
             why = f"check() could not confirm health within {self._settings.check_timeout_s}s"
-            return await self._judge(evidence, why)
-        except (
-            FlotillaError
-        ) as exc:  # the query itself failed: health unconfirmed, judged below (_check returns service errors)
-            return await self._judge(evidence, f"check() failed: {exc}", cause=exc)
-        return result
+        except FlotillaError as exc:  # the query itself failed (`_check` returns service errors)
+            unconfirmed = FlotillaError(
+                f"check() failed: {exc}", stage="run", category=ErrorCategory.TRANSIENT, retryable=True
+            )
+            unconfirmed.__cause__ = exc
+            return unconfirmed
+        return FlotillaError(why, stage="run", category=ErrorCategory.TRANSIENT, retryable=True)
 
-    async def _judge(self, evidence: set[str], why: str, *, cause: FlotillaError | None = None) -> FlotillaError:
-        """Verdict for a check the command channel could not confirm: `lost` unless every live unit whose probe was
-        taken in still answers a maintenance ping, in which case the trial is alive but unconfirmed (retryable).
-
-        A no-op that never answers says the command channel is degraded, not that the daemon is gone; a daemon that
-        answers may be slow, so the next check decides. Without evidence no live unit was probed, so the error stands.
-        """
-        live = sorted(evidence - self._retired)
-        if not live:
-            return self.mark_lost(why, cause=cause)
-        units = ", ".join(live)
-        try:
-            await within(self._clock, PING_TIMEOUT_S, run_all(self._platform.ping(self._handles[u]) for u in live))
-        except (Expired, FlotillaError) as exc:
-            return self.mark_lost(f"{why}; the daemon on {units} did not answer a ping either", cause=cause or exc)
-        log.warning(
-            "health unconfirmed through the command channel but the daemon answered a ping on %s: %s", units, why
-        )
-        unconfirmed = FlotillaError(
-            f"{why}; the daemon on {units} answered a ping, so it is slow rather than gone",
-            stage="run",
-            category=ErrorCategory.TRANSIENT,
-            retryable=True,
-        )
-        if cause is not None:
-            unconfirmed.__cause__ = cause
-        return unconfirmed
-
-    async def _check_with_retry(self, evidence: set[str]) -> FlotillaError | None:
-        # These operations only read state or execute `true`; repeating them
-        # cannot repeat a user's tool action. The enclosing deadline bounds
-        # retries and still fails closed when health cannot be established.
+    async def _check_with_retry(self) -> FlotillaError | None:
+        # These operations only read state; repeating them cannot repeat a user's tool action. The enclosing
+        # deadline bounds retries.
         backoff = Backoff(1.0, cap=4.0)
         while True:
             try:
-                return await self._check(evidence)
+                return await self._check()
             except FlotillaError as exc:
                 if not exc.retryable or exc.category not in (ErrorCategory.TRANSIENT, ErrorCategory.RATE_LIMITED):
                     raise
                 log.warning("transient health probe failure, retrying within check budget: %s", exc)
                 await self._clock.sleep(backoff.next())
 
-    async def _check(self, evidence: set[str]) -> FlotillaError | None:
+    async def _check(self) -> FlotillaError | None:
         units = sorted(self._handles)
-        readings = dict(zip(units, await run_all(self._probe_one(u, evidence) for u in units), strict=True))
+        readings = dict(zip(units, await run_all(self._probe_one(u) for u in units), strict=True))
         if self._lost is not None:
             return self._lost
         # The check-side retirement drop point: a unit retired before or while its probe was in flight is
@@ -230,66 +181,25 @@ class Monitor:
                 return err
         return None
 
-    async def _probe_one(self, unit: str, evidence: set[str]) -> UnitProbe | FlotillaError:
-        """One unit's readings, each read once (the restart verdict reuses the process status): instance state,
-        a no-op exec, and the main process's state. A failed query is returned as the error rather than raised
-        so retirement can still drop the unit afterwards. The exec and process reads are skipped when the
-        instance is not `RUNNING`."""
+    async def _probe_one(self, unit: str) -> UnitProbe | FlotillaError:
+        """One unit's readings, each read once (the restart verdict reuses the main process's state). A failed
+        query is returned as the error rather than raised so retirement can still drop the unit afterwards; an
+        instance the platform no longer has marks the trial lost."""
         handle = self._handles[unit]
         try:
             state = await self._platform.get(handle.iid)
+            if state.status is not InstanceStatus.RUNNING:
+                return UnitProbe(state=state)
+            return UnitProbe(state=state, main=await self._platform.state(handle))
         except FlotillaError as exc:
-            if not refused_before_effect(exc):
-                evidence.add(unit)
+            if exc.category is ErrorCategory.NOT_FOUND and unit not in self._retired:
+                return self.mark_lost(f"unit {unit} instance no longer exists", cause=exc)
             return exc
-        if state.status is not InstanceStatus.RUNNING:
-            return UnitProbe(state=state)
-        attempt = ExecAttempt()
-        refused = False
-        try:
-            noop = await self._platform.exec(
-                handle, process.own_spec((BUSYBOX, "true"), timeout_s=NOOP_PROBE_TIMEOUT_S), attempt=attempt
-            )
-            main = await self._platform.state(handle)
-        except FlotillaError as exc:
-            refused = refused_before_effect(exc)
-            if refused:
-                # Nothing reached the unit: it expired unsent in a queue, or was refused. The probe only reads,
-                # so `check()` can repeat the round within its budget.
-                unsent = FlotillaError(
-                    f"unit {unit} no-op probe was not sent: {exc}",
-                    stage="run",
-                    category=ErrorCategory.TRANSIENT,
-                    retryable=True,
-                )
-                unsent.__cause__ = exc
-                return unsent
-            return exc
-        finally:
-            # Also on cancellation by the check deadline, which is the usual way a slow probe ends.
-            if attempt.sent and not refused:
-                evidence.add(unit)
-        return UnitProbe(state=state, noop=noop, main=main)
 
     def _liveness(self, unit: str, probe: UnitProbe) -> FlotillaError | None:
-        """The unit's health verdict: `lost` when the instance, the exec channel, or the main process is gone.
-
-        Raises when health is unconfirmed: the recorded query error, or a timed-out no-op probe (the backend
-        confirmed that read-only probe stopped — a single slow request is not proof that the exec channel is
-        dead, so `check()` retries it within its overall deadline, just like transport failures).
-        """
+        """The unit's health verdict: `lost` when the instance or its main process is gone."""
         if probe.state.status is not InstanceStatus.RUNNING:
             return self.mark_lost(f"unit {unit} is not running: {describe(probe.state)}")
-        assert probe.noop is not None
-        if probe.noop.timed_out:
-            raise FlotillaError(
-                f"unit {unit} no-op probe timed out",
-                stage="run",
-                category=ErrorCategory.TRANSIENT,
-                retryable=True,
-            )
-        if probe.noop.exit_code != 0:
-            return self.mark_lost(f"unit {unit} exec channel unavailable (no-op {probe.noop.exit_code})")
         if probe.main is not None and probe.main.status == "gone":
             why = f" ({probe.main.reason})" if probe.main.reason else ""
             return self.mark_lost(f"unit {unit} main process is gone{why}")

@@ -8,14 +8,11 @@ from pathlib import Path
 import pytest
 
 from flotilla.core import labels
-from flotilla.core.runtime import PING_TIMEOUT_S, Monitor, MonitorSettings
+from flotilla.core.runtime import Monitor, MonitorSettings
 from flotilla.models.plan import ExecContext, RestartPolicy, TrialPlan, Unit
 from flotilla.platform.base import (
     Capabilities,
     ErrorCategory,
-    ExecAttempt,
-    ExecOutcomeUnknown,
-    ExecResult,
     ExternalPolicy,
     FlotillaError,
     InstanceHandle,
@@ -23,7 +20,7 @@ from flotilla.platform.base import (
     InstanceState,
     InstanceStatus,
     MainProcess,
-    ProcessSpec,
+    MainState,
     Resources,
 )
 from flotilla.testing.platform import FakePlatform, ManualClock
@@ -271,84 +268,25 @@ async def test_check_detects_lost_process_record(platform: FakePlatform, clock: 
 
 
 @pytest.mark.asyncio
-async def test_check_detects_dead_exec_channel(platform: FakePlatform, clock: ManualClock) -> None:
-    monitor, handles, _ = await _ready(platform, clock, _plan())
-    platform.set_exec_handler(
-        lambda iid, proc: ExecResult(exit_code=0 if iid != handles["db"].iid else 1, stdout=b"", stderr=b"")
-    )
-    err = await clock.run(monitor.check())
-    assert isinstance(err, FlotillaError) and err.category is ErrorCategory.LOST and "db" in str(err)
-    await monitor.stop()
-
-
-@pytest.mark.asyncio
-async def test_check_stalled_probes_with_live_execd_are_unconfirmed_not_lost(
-    platform: FakePlatform, clock: ManualClock
-) -> None:
-    # Sent probes that do not answer in time leave health unconfirmed. A daemon that still answers a ping is slow,
-    # not gone: the trial is not lost and a later check decides.
-    monitor, handles, _ = await _ready(platform, clock, _plan())
-    platform.set_latency("exec", 60.0)
-    err = await clock.run(monitor.check())
-    assert isinstance(err, FlotillaError) and (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True)
-    assert "could not confirm health within" in str(err) and "answered a ping" in str(err)
-    assert monitor.lost is None
-    assert platform.calls["ping"] == len(handles)
-    await monitor.stop()
-
-
-@pytest.mark.asyncio
-async def test_check_stalled_probes_with_dead_execd_are_lost(platform: FakePlatform, clock: ManualClock) -> None:
-    # Neither the probes nor the ping answer: the daemon is gone, and only then is the trial lost.
-    monitor, _, _ = await _ready(platform, clock, _plan())
-    platform.set_latency("exec", 60.0)
-    platform.set_latency("ping", PING_TIMEOUT_S + 1)
-    began = clock.monotonic()
-    err = await clock.run(monitor.check())
-    assert isinstance(err, FlotillaError) and err.category is ErrorCategory.LOST
-    assert "could not confirm health within" in str(err) and "did not answer a ping either" in str(err)
-    assert monitor.lost is err
-    assert clock.monotonic() - began == pytest.approx(SETTINGS.check_timeout_s + PING_TIMEOUT_S)
-    await monitor.stop()
-
-
-@pytest.mark.asyncio
-async def test_check_whose_probes_were_never_sent_is_unconfirmed_not_lost(
+async def test_check_the_platform_cannot_answer_in_time_is_unconfirmed_not_lost(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Every probe still waits for a connection when the budget passes: nothing reached the units, so their
-    # health is unconfirmed (retry later) rather than lost.
+    """A slow platform leaves health unconfirmed (retry later); only what the backend reports makes it lost."""
     monitor, _, _ = await _ready(platform, clock, _plan())
-    original = platform.exec
+    original = platform.state
 
-    async def queued(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
+    async def slow(handle: InstanceHandle) -> MainState:
         await clock.sleep(SETTINGS.check_timeout_s + 1)
-        return await original(handle, proc, attempt=attempt)
+        return await original(handle)
 
-    monkeypatch.setattr(platform, "exec", queued)
+    monkeypatch.setattr(platform, "state", slow)
     began = clock.monotonic()
     err = await clock.run(monitor.check())
     assert isinstance(err, FlotillaError)
     assert (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True)
-    assert "could not be scheduled" in str(err)
+    assert "could not confirm health" in str(err)
     assert monitor.lost is None
     assert clock.monotonic() - began == pytest.approx(SETTINGS.check_timeout_s)
-    await monitor.stop()
-
-
-@pytest.mark.asyncio
-async def test_check_repeats_a_round_whose_probes_expired_unsent(platform: FakePlatform, clock: ManualClock) -> None:
-    monitor, _, _ = await _ready(platform, clock, _plan())
-    await clock.advance(0)
-    unsent = FlotillaError("command expired before sending", category=ErrorCategory.CAPACITY, retryable=True)
-    platform.inject_fault("exec", unsent)
-    platform.inject_fault("exec", unsent)
-    execs = platform.calls["exec"]
-    began = clock.monotonic()
-    assert await clock.run(monitor.check()) is None
-    assert monitor.lost is None
-    assert platform.calls["exec"] == execs + 4
-    assert clock.monotonic() - began == pytest.approx(1.0)
     await monitor.stop()
 
 
@@ -361,75 +299,6 @@ async def test_check_transient_query_recovers_within_budget(platform: FakePlatfo
     err = await clock.run(monitor.check())  # does not raise
     assert platform.calls["get"] > gets
     assert err is None and monitor.lost is None
-    await monitor.stop()
-
-
-@pytest.mark.asyncio
-async def test_check_confirmed_noop_timeout_recovers_within_budget(platform: FakePlatform, clock: ManualClock) -> None:
-    monitor, handles, _ = await _ready(platform, clock, _plan())
-    attempts = 0
-
-    def execute(iid: str, proc: ProcessSpec) -> ExecResult:
-        nonlocal attempts
-        if iid == handles["db"].iid:
-            attempts += 1
-            if attempts == 1:
-                return ExecResult(-1, b"", b"", timed_out=True)
-        return ExecResult(0, b"", b"")
-
-    platform.set_exec_handler(execute)
-    assert await clock.run(monitor.check()) is None
-    assert attempts == 2 and monitor.lost is None
-    await monitor.stop()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("execd_alive", [True, False])
-async def test_check_persistent_noop_timeouts_are_lost_only_with_a_dead_execd(
-    platform: FakePlatform, clock: ManualClock, execd_alive: bool
-) -> None:
-    # Every no-op times out: the command channel is degraded. The trial is lost only when the daemon does not
-    # answer a ping either.
-    monitor, _, _ = await _ready(platform, clock, _plan())
-    platform.set_exec_handler(lambda iid, proc: ExecResult(-1, b"", b"", timed_out=True))
-    if not execd_alive:
-        platform.set_latency("ping", PING_TIMEOUT_S + 1)
-    err = await clock.run(monitor.check())
-    assert isinstance(err, FlotillaError) and "could not confirm health within" in str(err)
-    if execd_alive:
-        assert (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True) and monitor.lost is None
-    else:
-        assert err.category is ErrorCategory.LOST and monitor.lost is err
-    await monitor.stop()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("execd_alive", [True, False])
-async def test_check_unknown_noop_outcome_is_not_retried(
-    platform: FakePlatform, clock: ManualClock, execd_alive: bool
-) -> None:
-    # A probe whose stop could not be confirmed is never repeated within the check. The daemon answering a ping
-    # leaves the trial unconfirmed; otherwise it is lost. Either way the cause is kept.
-    monitor, handles, _ = await _ready(platform, clock, _plan())
-    attempts = 0
-
-    def execute(iid: str, proc: ProcessSpec) -> ExecResult:
-        nonlocal attempts
-        if iid == handles["db"].iid:
-            attempts += 1
-            raise ExecOutcomeUnknown("probe stop unconfirmed")
-        return ExecResult(0, b"", b"")
-
-    platform.set_exec_handler(execute)
-    if not execd_alive:
-        platform.set_latency("ping", PING_TIMEOUT_S + 1)
-    err = await clock.run(monitor.check())
-    assert isinstance(err, FlotillaError)
-    assert attempts == 1 and isinstance(err.__cause__, ExecOutcomeUnknown)
-    if execd_alive:
-        assert (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True) and monitor.lost is None
-    else:
-        assert err.category is ErrorCategory.LOST and monitor.lost is err
     await monitor.stop()
 
 
@@ -501,15 +370,10 @@ async def test_renewal_timing_is_clamped_to_the_ttl(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("execd_alive", [True, False])
 async def test_check_persistent_transport_failure_remains_bounded(
-    platform: FakePlatform,
-    clock: ManualClock,
-    monkeypatch: pytest.MonkeyPatch,
-    execd_alive: bool,
+    platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The control plane answers every read with an error: health is unconfirmed, and the ping decides. Either
-    # verdict comes within the check budget plus the ping budget.
+    """The control plane answers every read with an error: health is unconfirmed within the check budget."""
     monitor, handles, _ = await _ready(platform, clock, _plan())
     await clock.advance(0)
     original = platform.get
@@ -524,38 +388,9 @@ async def test_check_persistent_transport_failure_remains_bounded(
         return await original(iid)
 
     monkeypatch.setattr(platform, "get", fail)
-    if not execd_alive:
-        platform.set_latency("ping", PING_TIMEOUT_S + 1)
     began = clock.monotonic()
     err = await clock.run(monitor.check())
-    assert isinstance(err, FlotillaError)
-    assert calls > 1
-    if execd_alive:
-        assert (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True) and monitor.lost is None
-    else:
-        assert err.category is ErrorCategory.LOST and monitor.lost is err
-    assert clock.monotonic() - began <= SETTINGS.check_timeout_s + PING_TIMEOUT_S + 1
-    await monitor.stop()
-
-
-@pytest.mark.asyncio
-async def test_check_does_not_ping_a_retired_unit(
-    platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A unit retired while its probe was in flight is not part of the verdict: its daemon is expected to be gone.
-    monitor, handles, _ = await _ready(platform, clock, _plan())
-    monitor.retire("db")
-    platform.set_latency("exec", 60.0)
-    original = platform.ping
-
-    async def ping(handle: InstanceHandle) -> None:
-        if handle.iid == handles["db"].iid:
-            raise FlotillaError("instance deleted", category=ErrorCategory.NOT_FOUND, retryable=False)
-        await original(handle)
-
-    monkeypatch.setattr(platform, "ping", ping)
-    err = await clock.run(monitor.check())
-    assert isinstance(err, FlotillaError) and (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True)
-    assert "the daemon on main answered a ping" in str(err)
-    assert monitor.lost is None
+    assert isinstance(err, FlotillaError) and calls > 1
+    assert (err.category, err.retryable) == (ErrorCategory.TRANSIENT, True) and monitor.lost is None
+    assert clock.monotonic() - began <= SETTINGS.check_timeout_s + 1
     await monitor.stop()
