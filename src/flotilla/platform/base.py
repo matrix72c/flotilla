@@ -172,6 +172,9 @@ class Capabilities:
     tpu: bool = False
     supported_os: frozenset[str] = frozenset({"linux"})
 
+    # Capabilities the instance must retain for uploads with a non-root owner.
+    file_owner_needs: frozenset[str] = frozenset()
+
     def require_filesystem(
         self,
         readonly_rootfs: bool,

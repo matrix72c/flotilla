@@ -45,6 +45,7 @@ class FilesystemSettings:
     protocol: FilesystemProtocol = "upstream"
 
     def capabilities(self, caps: Capabilities) -> Capabilities:
+        caps = replace(caps, file_owner_needs=frozenset({"SETUID", "SETGID"}))
         if self.protocol == "sandbox-system-v1":
             return replace(caps, filesystem_limits=INTERNAL_LIMITS)
         if caps.readonly_rootfs or caps.native_tmpfs or caps.shm_size or caps.container_security:

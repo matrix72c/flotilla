@@ -18,6 +18,13 @@ Before writing code, check that the platform can do the following. Flotilla does
 | A per-instance egress policy: none, an allowlist, or any | Network isolation |
 | A way for instances of one environment to reach each other by address | Multi-service tasks (optional: single-service tasks work without it) |
 
+A backend that needs the instance to retain Linux capabilities for non-root file ownership must
+list them in `Capabilities.file_owner_needs`. An empty set means ownership does not depend on the
+instance retaining capabilities. OpenSandbox declares `SETUID` and `SETGID`: execd writes as the
+requested uid:gid, not as a platform-side copier that assigns ownership afterwards. The target
+identity still needs permission to write in the destination directory. Admission rejects a non-root
+upload when the security options drop a required capability; it does not add capabilities back.
+
 ## Layout
 
 `Platform` is the union of four boundaries, one protocol each under `flotilla/platform/`:

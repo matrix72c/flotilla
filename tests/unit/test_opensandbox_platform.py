@@ -94,7 +94,7 @@ def _platform(
 def test_satisfies_platform_protocol(clock: ManualClock, caps: Capabilities) -> None:
     platform = _platform(lambda r: httpx.Response(200, json={}), clock, caps=caps)
     assert isinstance(platform, Platform)
-    assert platform.caps is caps
+    assert platform.caps == dataclasses.replace(caps, file_owner_needs=frozenset({"SETUID", "SETGID"}))
 
 
 async def _create_body(
