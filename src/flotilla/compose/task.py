@@ -12,7 +12,7 @@ from typing import Any
 from flotilla.compose import parse
 from flotilla.compose.model import MAIN, Finding, Project
 from flotilla.compose.paths import confined
-from flotilla.models.platform import cpu, memory
+from flotilla.models.platform import EnvironmentRequirements, TpuRequest, cpu, memory
 
 TASK_FILE = "task.toml"
 ENV_DIR = "environment"
@@ -105,6 +105,16 @@ def load_environment(
         project = replace(
             project, networks={name: replace(net, internal=True) for name, net in project.networks.items()}
         )
+    tpu = environment.get("tpu")
+    requirements = EnvironmentRequirements(
+        storage_mb=environment.get("storage_mb"),
+        gpus=environment.get("gpus") or None,
+        gpu_types=tuple(environment.get("gpu_types") or ()),
+        tpu=TpuRequest(**tpu) if tpu is not None else None,
+        os=environment.get("os", "linux"),
+    )
+    if MAIN not in project.services and requirements != EnvironmentRequirements():
+        raise TaskError("environment resource requirements need a main service")
     if MAIN in project.services:
         declared = dict(project.services[MAIN].resources)
         try:
@@ -119,7 +129,7 @@ def load_environment(
         except ValueError as exc:
             raise TaskError(f"task.toml environment resources: {exc}") from exc
         services = dict(project.services)
-        services[MAIN] = replace(services[MAIN], resources=declared)
+        services[MAIN] = replace(services[MAIN], resources=declared, requirements=requirements)
         project = replace(project, services=services)
     return HarborTask(
         name=name,

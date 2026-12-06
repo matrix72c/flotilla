@@ -164,6 +164,10 @@ resources=ResourceDefaults(
 
 Precedence, lowest first: `[resources.default]`, resources declared in the Compose file, `[resources.services.*]`, `[resources.tasks.*]`, and finally `OpenOptions.resources` at runtime.
 
+The CPU and memory settings above do not replace the task's `storage_mb`, `gpus`, `gpu_types`, `tpu`
+or `os`. OpenSandbox sends only CPU and memory in its per-instance resource request and runs Linux;
+it does not accept task-specific disk limits, accelerator requests or a non-Linux OS.
+
 ### `[storage_sandbox]`
 
 The image and TTL of the temporary storage sandboxes: ordinary instances, `0.5` CPU and `6Gi` each, that mount a directory of shared storage for the moments a process has to act on it directly. A trial creates one to arrange a volume no unit's root can; `flotilla probe` and `flotilla gc` take one whenever they read or change the work root. Each is deleted as soon as its caller is done with it.

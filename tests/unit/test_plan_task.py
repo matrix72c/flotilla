@@ -9,6 +9,7 @@ uploads into each sandbox, and the shared volumes a trial owns when references s
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +18,11 @@ import pytest
 from flotilla.compose.plan_task import NO_OVERLAY, AgentOverlay, PlanError, plan_task
 from flotilla.compose.task import load_task
 from flotilla.config import ResourceDefaults
+from flotilla.core.admission import admission_errors
 from flotilla.models.plan import Upload
-from flotilla.platform.base import Resources
+from flotilla.models.platform import EnvironmentRequirements, TpuRequest
+from flotilla.platform.base import Capabilities, Resources
+from flotilla.runtime.client import with_resources
 
 APP = "r.io/ns/app@sha256:" + "a" * 64
 PEER = "r.io/ns/peer@sha256:" + "b" * 64
@@ -70,6 +74,39 @@ def test_the_plan_carries_the_task_directory_the_run_named(tmp_path: Path) -> No
     """Uploads and volume sources are read from the task directory, so the plan carries it."""
     result = plan(task_dir(tmp_path))
     assert result.task_dir == tmp_path / "task"
+
+
+def test_environment_requirements_reach_admission_on_main_only(tmp_path: Path, caps: Capabilities) -> None:
+    path = task_dir(
+        tmp_path,
+        toml='storage_mb=128\ngpus=2\ngpu_types=["T4"]\nos="windows"\ntpu={type="v6e", topology="2x4"}\n',
+        compose=f"services:\n  main:\n    image: {APP}\n  helper:\n    image: {PEER}\n",
+    )
+    result = with_resources(plan(path), {"main": {"cpu": "3"}})
+    assert result.units["main"].requirements == EnvironmentRequirements(
+        128, 2, ("T4",), TpuRequest("v6e", "2x4"), "windows"
+    )
+    assert result.units["helper"].requirements == EnvironmentRequirements()
+    assert list(admission_errors(result, caps)) == [
+        "main: deployment cannot set storage_mb",
+        "main: deployment cannot request gpus",
+        "main: deployment cannot select gpu_types",
+        "main: deployment cannot request a tpu",
+        "main: deployment cannot select os 'windows'",
+    ]
+    supported = replace(
+        caps, storage_limit=True, gpus=True, gpu_types=True, tpu=True, supported_os=frozenset({"linux", "windows"})
+    )
+    assert not list(admission_errors(result, supported))
+    assert list(admission_errors(result, replace(supported, gpu_types=False))) == [
+        "main: deployment cannot select gpu_types"
+    ]
+
+
+@pytest.mark.parametrize("declarations", ["", 'os="linux"\ngpus=0\ngpu_types=[]'])
+def test_default_resources_need_no_optional_capability(tmp_path: Path, declarations: str, caps: Capabilities) -> None:
+    result = plan(task_dir(tmp_path, toml=declarations))
+    assert not list(admission_errors(result, caps))
 
 
 def test_a_read_only_bind_is_an_upload(tmp_path: Path) -> None:

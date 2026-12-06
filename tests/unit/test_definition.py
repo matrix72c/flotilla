@@ -307,7 +307,6 @@ def test_actor_input_paths_must_be_existing_task_files_or_skill_dirs(warehouse: 
 @pytest.mark.parametrize(
     ("before", "after", "key"),
     [
-        ('schema_version = "2.0"', 'schema_version = "3.0"', "schema_version"),
         ('name = "inspector"', 'name = "picker"', "name|picker"),
         ('service = "desk-b"', 'service = "desk-a"', "service|desk-a"),
         ('name = "inspector"', "", "name"),
@@ -333,15 +332,13 @@ def test_artifact_without_service_requires_real_main(warehouse: Path, artifact: 
         load_definition(warehouse, params=PARAMS, overrides={"artifacts": [artifact]})
 
 
-@pytest.mark.parametrize("extension", ["actors", "setup.py", "collect.py", "verify.py"])
-def test_extensions_require_version_two(harbor: Path, extension: str) -> None:
-    if extension == "actors":
-        with (harbor / "task.toml").open("a") as f:
-            f.write('[[actors]]\nname = "packer"\nservice = "main"\ninstruction = "instruction.md"\n')
-    else:
-        (harbor / "tests" / extension).touch()
-    with pytest.raises(TaskError, match=r"schema_version|2\.0"):
-        load_definition(harbor, params={})
+@pytest.mark.parametrize("declaration", ["", 'schema_version = "1.4"', 'schema_version = "3.0"', "schema_version = 3"])
+def test_schema_version_does_not_gate_extensions(warehouse: Path, declaration: str) -> None:
+    toml = warehouse / "task.toml"
+    toml.write_text(toml.read_text().replace('schema_version = "2.0"', declaration))
+    definition = load_definition(warehouse, params=PARAMS)
+    assert len(definition.actors) == 2 and definition.actors[0].skills
+    assert definition.setup and definition.collect and definition.verify
 
 
 @pytest.mark.parametrize(
@@ -371,11 +368,6 @@ def test_invalid_merged_definition(warehouse: Path, change: dict[str, Any], key:
 @pytest.mark.parametrize(
     ("change", "key"),
     [
-        ({"environment": {"storage_mb": 123}}, "storage_mb"),
-        ({"environment": {"gpus": 1}}, "gpus"),
-        ({"environment": {"gpu_types": ["T4"]}}, "gpu_types"),
-        ({"environment": {"tpu": {"type": "v6e", "topology": "2x4"}}}, "tpu"),
-        ({"environment": {"os": "windows"}}, "os"),
         ({"environment": {"network_mode": "allowlist"}}, "network_mode|allowlist"),
         ({"agent": {"network_mode": "allowlist"}}, "network_mode|allowlist"),
         ({"verifier": {"network_mode": "allowlist"}}, "network_mode|allowlist"),

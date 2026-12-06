@@ -335,6 +335,7 @@ class Trial:
             labels=self._labels(unit),
             timeout_seconds=self._ttl,
             resources=u.resources,
+            requirements=u.requirements,
             mounts=volumes.unit_volumes(self._plan, unit, launch_id=self._launch_id, trial_id=self._trial_id),
             external=network.external_policy(self._plan, unit, self._settings.external),
             privileged=u.privileged,

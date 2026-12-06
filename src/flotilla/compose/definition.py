@@ -37,7 +37,6 @@ AGENT_FIELDS = ("timeout_sec", "user")
 ENVIRONMENT_FIELDS = ("env", "workdir", "mcp_servers", "skills_dir")
 ACTOR_FIELDS = frozenset({"name", "service", "instruction", "skills", *AGENT_FIELDS, *ENVIRONMENT_FIELDS})
 SCRIPTS = ("setup", "collect", "verify")
-UNSUPPORTED_ENVIRONMENT = ("storage_mb", "gpus", "gpu_types", "tpu", "os")
 # Deprecated keys Harbor still accepts and renames before validation.
 LEGACY: dict[type[BaseModel], frozenset[str]] = {
     TaskConfig: frozenset({"version"}),
@@ -77,15 +76,11 @@ def load_definition(
     _merge_actors(actors, over.pop("actors", {}))
     task = _merge(raw, over)
 
+    task.pop("schema_version", None)  # Metadata, not an input to protocol selection or validation.
     _check_keys(task, TaskConfig, "")
     for name, table in actors.items():
         _check_actor_keys(table, f"actors.{name}")
     scripts = {name: _script(root, name) for name in SCRIPTS}
-    extensions = [] if harbor_form else ["[[actors]]"]
-    if harbor_form and "skills" in actors[MAIN]:
-        extensions.append("actors.main.skills")
-    extensions += [f"tests/{name}.py" for name, script in scripts.items() if script]
-    _check_version(task, extensions)
     _check_scope(task)
     if harbor_form:
         for section, keys in (("agent", AGENT_FIELDS), ("environment", ENVIRONMENT_FIELDS)):
@@ -225,15 +220,6 @@ def _check_actor_keys(table: Mapping[str, Any], where: str) -> None:
     _check_keys(_pick(table, ENVIRONMENT_FIELDS), EnvironmentConfig, where)
 
 
-def _check_version(task: Mapping[str, Any], extensions: list[str]) -> None:
-    version = task.get("schema_version", task.get("version"))
-    if version is None or (isinstance(version, str) and re.fullmatch(r"1(\.\d+)?", version)):
-        if extensions:
-            raise TaskError(f'schema_version: {", ".join(extensions)} need schema_version = "2.0"')
-    elif version != "2.0":
-        raise TaskError(f'schema_version: expected absent, "1.x" or "2.0", got {version!r}')
-
-
 def _check_scope(task: Mapping[str, Any]) -> None:
     for section, keys in (("agent", AGENT_FIELDS), ("environment", ENVIRONMENT_FIELDS)):
         for key in keys:
@@ -308,9 +294,6 @@ def _check_unsupported(root: Path, config: TaskConfig) -> None:
     ):
         if environment is None:
             continue
-        for key in UNSUPPORTED_ENVIRONMENT:
-            if getattr(environment, key) != EnvironmentConfig.model_fields[key].default:
-                refuse(f"{where}.{key}")
         if environment.network_mode == NetworkMode.ALLOWLIST:
             refuse(f"{where}.network_mode = 'allowlist'")
     for where, phase in (("agent", config.agent), ("verifier", config.verifier)):

@@ -35,7 +35,7 @@ Multi-step Harbor tasks are refused by the protocol itself — the lifecycle is 
 verification — not by a consumer option.
 
 A task may declare several Actors and replace the setup, collect and verify steps with its own
-scripts; [Task flow](Task_Flow.md#inputs-what-planning-reads) says what that takes.
+scripts without declaring a `schema_version`; [Task flow](Task_Flow.md#inputs-what-planning-reads) says what that takes.
 
 ## A dataset is just a directory
 
@@ -50,8 +50,8 @@ or archive with your own tools.
 
 Do not place credentials, source checkout paths or image archives in a dataset.
 
-Flotilla reads a task's Actors and runs its tests; it does not interpret GPU resources or training
-configuration.
+Task storage limits, accelerators and the target OS apply to `main` and must be supported by the
+sandbox backend. They do not configure training hardware.
 
 ## How task files reach a sandbox
 

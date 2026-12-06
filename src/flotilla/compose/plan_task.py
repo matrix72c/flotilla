@@ -249,6 +249,7 @@ def _unit(
     return Unit(
         image=image,
         resources=resources,
+        requirements=svc.requirements,
         context=ExecContext(env=dict(env), uid=meta.uid, gid=meta.gid, cwd=svc.working_dir or meta.workdir or "/"),
         command=synthesize_command(svc, meta),
         healthcheck=None

@@ -171,6 +171,12 @@ class Capabilities:
     shm_size: bool = False  # explicit `/dev/shm` size per instance
     container_security: bool = False  # per-instance capability, privilege, seccomp, group, ulimit and pids limits
     filesystem_limits: FilesystemLimits = NO_FILESYSTEM_LIMITS
+    # Per-instance create fields: a backend opts in only when it maps the request onto its wire format.
+    storage_limit: bool = False
+    gpus: bool = False
+    gpu_types: bool = False
+    tpu: bool = False
+    supported_os: frozenset[str] = frozenset({"linux"})
 
     def require_filesystem(
         self,

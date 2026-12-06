@@ -162,11 +162,13 @@ How a task declares its Actors:
   `workdir`, `mcp_servers` and `skills_dir`.
 - `[[actors]]` declares each Actor with `name`, `service`, `instruction` (a file in the task) and any
   Actor field. A service hosts at most one Actor, and `[agent]` and `[environment]` then carry no
-  Actor field. Such a task declares `schema_version = "2.0"`, as does one using Skills or any of the
-  three scripts.
+  Actor field. `schema_version` is optional metadata; it does not select or enable extensions.
 
-Planning refuses: unknown keys; `storage_mb`, `gpus`, `gpu_types`, `tpu` and `os` in
-`[environment]` set to anything but their defaults; `network_mode = "allowlist"`; multi-step tasks
+`[environment]` (including the separate verifier's environment) may request `storage_mb`, `gpus`,
+`gpu_types`, `tpu` or `os` for its `main` service. Admission checks the backend's create capabilities;
+requests it cannot express are platform gaps, not malformed tasks. Unset fields and `os = "linux"` need no capability.
+
+Planning refuses: unknown keys; `network_mode = "allowlist"`; multi-step tasks
 (`steps`, a `steps/` directory, `trajectory.json`); a task with neither `tests/verify.py` nor
 `tests/test.sh` nor a separate verifier environment that carries its tests; a separate verifier
 image to build from `tests/Dockerfile`; and `tests/collect.py` together with `artifacts` or
