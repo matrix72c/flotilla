@@ -30,7 +30,7 @@ A configuration contains exactly one backend table: `[opensandbox]` for the buil
 | `privileged_extensions` | `{}` | Extra `extensions` sent only for privileged services, including services declaring `/dev/fuse`, `/dev/kvm` or `/dev/net/tun`. The device keys `fuse`, `kvm` and `tun` are written per instance and cannot be set in any extensions table |
 | `create_fields` | `{}` | Extra top-level create-request fields. Fields managed by Flotilla (`image`, `entrypoint`, `metadata`, `timeout`, `resourceLimits`, `resourceRequests`, `volumes`, `networkPolicy`, `extensions`, `env`, `readOnlyRootFilesystem`, `tmpfsMounts`) are rejected |
 | `group_extension` | unset | Extension key used to place all sandboxes of one environment in one scheduling group. Set only if the deployment implements it |
-| `max_connections` | `100` | HTTP connections per pool. There are three pools: control plane, internal commands (health probes, address and hosts setup), and user commands. Requests beyond this wait in Flotilla; a command's timeout starts when it is sent, not while it waits |
+| `max_connections` | `100` | HTTP connections per pool. There are three pools: control plane, internal commands (health probes, connecting services), and user commands. Requests beyond this wait in Flotilla; a command's timeout starts when it is sent, not while it waits |
 | `volume_ownership` | `[]` | Instance classes whose create declares `uid`/`gid`/`mode "0755"` on writable volume entries, so the platform creates the mount point owned by the service instead of root: `"ordinary"` for the ordinary runtime, `"privileged"` for the privileged runtime (a privileged service, or one with devices). Requires a platform that accepts the fields for that class; otherwise the create is refused. A class left out sends no fields for its instances, and the trial gives their volumes an owner itself |
 
 `[opensandbox.network]`:
@@ -125,9 +125,7 @@ Per-stage startup deadlines. The whole startup, from admission to ready, is also
 | `create` | `600` | Creating all sandboxes |
 | `create_request` | `60` | One create request. When no response arrives in time (for example, the gateway drops it under load), the sandbox is looked up by its labels and adopted. Must be below `create` |
 | `pending` | `300` | One sandbox staying pending. It is deleted and created again once; if the replacement also stays pending, the open fails. An explicit numeric value must be below `create`; the default is off when `create` is not above it. Set to `None` to disable pending replacement |
-| `address` | `30` | Resolving sandbox addresses |
-| `wire` | `60` | Applying peer network links |
-| `hosts` | `30` | Writing `/etc/hosts` entries |
+| `connect` | `120` | Connecting the services: peer links and name resolution |
 | `upload` | `300` | Uploading a unit's declared task files into its sandbox |
 | `start_max` | `1800` | Upper bound for starting services and waiting for health gates |
 | `close` | `60` | Default timeout for `fleet.drain()` and `fleet.close()` |

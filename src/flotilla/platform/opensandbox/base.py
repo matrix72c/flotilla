@@ -86,7 +86,7 @@ def _filesystem_matches(effective: FilesystemState | None, requested: Filesystem
 class _Unit:
     """Backend record of an instance created by this process."""
 
-    external: ExternalPolicy  # external policy at create (for recompiling on link)
+    external: ExternalPolicy  # current egress (create, then `set_egress`), recompiled with the peers
     token: str  # execd access token
     filesystem: FilesystemState
     security: SecurityOptions = NO_SECURITY
@@ -120,6 +120,7 @@ class _State(ABC):
     _units: dict[str, _Unit]
     _pending: dict[frozenset[tuple[str, str]], _Unit]
     _addresses: dict[str, str]
+    _peers: dict[str, tuple[str, ...]]  # iid -> peer targets `connect` allowed in its policy
     _ready: set[str]
     _main_pids: dict[str, str]  # iid -> execd command id of the started main process
     _tooled: set[str]  # instances BusyBox has been written into
@@ -171,6 +172,7 @@ class _State(ABC):
         self._tool_locks.pop(iid, None)
         self._units.pop(iid, None)
         self._addresses.pop(iid, None)
+        self._peers.pop(iid, None)
         self._ready.discard(iid)
 
     async def _execd_of(self, iid: str, *, workload: bool = False, wait: bool = True) -> Execd:

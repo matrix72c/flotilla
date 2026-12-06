@@ -79,6 +79,9 @@ from flotilla.models.platform import (
     InstanceStatus as InstanceStatus,
 )
 from flotilla.models.platform import (
+    LinkNetwork as LinkNetwork,
+)
+from flotilla.models.platform import (
     MainProcess as MainProcess,
 )
 from flotilla.models.platform import (

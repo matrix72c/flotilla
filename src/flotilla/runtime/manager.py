@@ -18,7 +18,7 @@ from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper
 from flotilla.core.runtime import Monitor
 from flotilla.core.trial import Ready, Trial
-from flotilla.core.waiting import Backoff, RateLimiter, retrieve
+from flotilla.core.waiting import Backoff, RateLimiter, retrieve, run_all
 from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import (
     Clock,
@@ -28,7 +28,6 @@ from flotilla.platform.base import (
     FlotillaError,
     InstanceHandle,
     Platform,
-    Topology,
     at_stage,
 )
 from flotilla.platform.clock import SystemClock
@@ -440,10 +439,12 @@ class Manager:
     async def set_internet(self, eid: str, enabled: bool) -> None:
         run = self.get(eid)
         ready = cast(Ready, run.ready)
-        members = {name: ready.handles[name] for name in network.link_members(run.plan)}
-        # At open a lone member needs no link; changing its egress still needs a policy with no peers.
-        topology = network.topology(run.plan) or Topology(networks={})
-        await self.platform.link(members, topology, isolated=not enabled)
+        # Enabled is the deployment's `[network] external`, whatever the environment opened with.
+        phase = self.cfg.network.policy() if enabled else network.NONE
+        await run_all(
+            self.platform.set_egress(ready.handles[name], network.egress(run.plan, name, phase))
+            for name in sorted(run.plan.units)
+        )
 
     async def check(self, eid: str) -> None:
         run = self.get(eid)

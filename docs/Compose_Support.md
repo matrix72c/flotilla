@@ -28,10 +28,10 @@ task/
 | `[environment].workdir` | `working_dir` of `main` |
 | `[environment].cpus` | CPU of `main` |
 | `[environment].memory` / `memory_mb` | Memory of `main` (set only one) |
-| `[environment].network_mode` | `"public"` or `"no-network"`; the latter removes external access from all services while preserving their Compose networks |
+| `[environment].network_mode` | `"public"` or `"no-network"`; the latter opens every service with no external access while preserving their Compose networks |
 | `[environment].allow_internet` | `false` selects `no-network`, `true` selects `public`. Explicit `network_mode` takes precedence; otherwise ignored when `allowed_hosts` is present |
 
-`OpenOptions(disable_internet=True)` and Harbor's `no-network` policy also remove external access. A task-level restriction cannot be relaxed by a caller or deployment default; [Networking](#networking) describes the policy it sends.
+`OpenOptions(disable_internet=True)` and Harbor's `no-network` policy also remove external access at open. A caller or deployment default cannot relax it; only a phase policy can: `[agent].network_mode` or `[verifier].network_mode` set to `public` gives the services on non-internal networks the deployment's `[network].external` for that phase (`Environment.set_internet`). [Networking](#networking) describes the policy it sends.
 
 ## Reading a project
 
@@ -95,7 +95,7 @@ A field marked `mixed` spans categories: some of its values belong in one, some 
 | `read_only` | Service root filesystem protection; `true` requires the `sandbox-system-v1` filesystem protocol. Independent of volume read-only flags |
 | `privileged` | Runs the service on the privileged runtime (`opensandbox.privileged_extensions`, e.g. sysbox): root holds all capabilities inside its own user namespace, which is not Docker privileged mode on the host (warning). A platform without a privileged runtime refuses the create. Read-only rootfs, tmpfs and `shm_size` are not available; writable trial volumes are opened as for devices |
 | `hostname`, `container_name` | Added as names other services can resolve. `hostname` is a warning: `gethostname()` inside the sandbox still returns the platform's name |
-| `extra_hosts` | Literal IPv4/IPv6 addresses only, in mapping or `name:address` list form. They join the `/etc/hosts` block flotilla already writes to publish service names, are not filtered by network membership, and do not go through the platform's address lookup. Reachability is still the egress policy's decision. `host-gateway` is rejected at the value level (`no-model`): a sandbox has no host to reach |
+| `extra_hosts` | Literal IPv4/IPv6 addresses only, in mapping or `name:address` list form. They resolve as declared, alongside the service names (on OpenSandbox, in the same `/etc/hosts` block); they are not filtered by network membership and do not go through the platform's address lookup. Reachability is still the egress policy's decision. `host-gateway` is rejected at the value level (`no-model`): a sandbox has no host to reach |
 | `links` | `service` or `service:alias`. The alias is published on a network both services are on; when they share none both join `default`. Unlike Docker, the alias is visible to every member of that network, not only the service that declared the link |
 | `volumes_from` | `service` or `service:ro`. The donor's declared mounts are added to this service, with `:ro` folded into each one's read-only flag. It does not follow the donor's own `volumes_from`, and a target this service already mounts is a conflict, rejected rather than silently replaced. `container:` is rejected: it names a Docker container outside the project |
 | `cpus`, `mem_limit`, `deploy.resources.limits.{cpus,memory}` | Supported; if both forms are given they must agree. Memory units are binary (`g` = GiB) |
@@ -148,7 +148,7 @@ The upload path a secret takes follows the bind rules above: the target director
 
 ## Networking
 
-Services that share a Compose network can reach each other by service name, aliases, `hostname`, and `container_name`. Services on at least one non-`internal` network get the outbound policy from the deployment's `[network].external`; services only on internal networks, or with `network_mode: none`, get no outbound access. `OpenOptions.disable_internet=True` removes outbound access for every service. Multi-service tasks must stay within `[platform].link_max_members`.
+Services that share a Compose network can reach each other by service name, aliases, `hostname`, and `container_name`. Services on at least one non-`internal` network get the outbound policy from the deployment's `[network].external` while their phase is public; services only on internal networks, or with `network_mode: none`, never get outbound access. `OpenOptions.disable_internet=True` removes outbound access for every service. Multi-service tasks must stay within `[platform].link_max_members`.
 
 An offline policy is compiled to `defaultAction = "deny"` with no rule for the platform's resolver, so whether DNS stays reachable under it is the platform's own behavior, which Flotilla does not measure. This applies to task-level `no-network`, internal networks, Compose `none`, and the runtime option.
 

@@ -33,7 +33,7 @@ _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # variable names referenceable
 #: Other names (Docker allows `discovery.type`) travel in `envs` under this prefix plus an index; the wrapper
 #: restores the original name for `env -i`, which clears the alias.
 _ENV_ALIAS = "FLOTILLA_ENV_"
-_SYSTEM_FILES = frozenset({"/etc/hosts", "/etc/resolv.conf"})
+SYSTEM_FILES = frozenset({"/etc/hosts", "/etc/resolv.conf"})
 _SYSTEM_FILE_LIMIT = 1024 * 1024
 _SYSTEM_FILE_TIMEOUT_S = 30.0
 #: Response header of `GET /command/{id}/logs`: the next read position. A byte offset in this
@@ -465,7 +465,7 @@ class Execd:
         service identity. Base64 also stays exact where fold_exec does not: non-UTF-8 bytes
         would arrive as U+FFFD through the command stream.
         """
-        if path in _SYSTEM_FILES:
+        if path in SYSTEM_FILES:
             return await self._read_system_file(path)
         return await self._http.download("/files/download", params={"path": path})
 

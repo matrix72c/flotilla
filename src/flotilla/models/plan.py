@@ -126,6 +126,9 @@ class TrialPlan:
     depends_on: Mapping[str, Mapping[str, Dependency]] = field(default_factory=dict)
     volumes: tuple[TrialVolume, ...] = ()
     external_units: frozenset[str] = frozenset()  # units granted external access by caller policy
+    #: The environment declares `network_mode = "no-network"`: every unit opens with no egress, and only
+    #: `set_internet` gives the units in `external_units` the caller's policy.
+    offline: bool = False
     # Caller-owned storage: never prepared, seeded, chowned, or deleted by the trial.
     external_mounts: Mapping[str, tuple[SharedVolume, ...]] = field(default_factory=dict)
 

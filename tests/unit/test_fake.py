@@ -2,7 +2,7 @@
 
 Covers the platform semantics later core tests rely on: list visibility delay, create after-effect
 faults, idempotent deletion, fault injection, background process progression, files, exec handlers,
-links, and an end-to-end run of one full trial lifecycle.
+connections, and an end-to-end run of one full trial lifecycle.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from flotilla.platform.base import (
     FlotillaError,
     InstanceSpec,
     InstanceStatus,
+    LinkNetwork,
     MainProcess,
     MainState,
     ProcessSpec,
@@ -184,7 +185,7 @@ async def test_calls_count_every_invocation_including_faulted(platform: FakePlat
     assert platform.calls["list"] == 0
 
 
-# ───────────────────────────── Processes, files, exec, link ─────────────────────────────
+# ───────────────────────────── Processes, files, exec, network ─────────────────────────────
 
 
 @pytest.mark.asyncio
@@ -247,24 +248,24 @@ async def test_exec_handler_is_programmable(platform: FakePlatform) -> None:
 
 
 @pytest.mark.asyncio
-async def test_internal_address_stable(platform: FakePlatform) -> None:
-    handle = await platform.create(_spec())
-    addr = await platform.internal_address(handle)
-    assert await platform.internal_address(handle) == addr  # stable for the lifetime
-
-
-@pytest.mark.asyncio
-async def test_link_applies_topology_idempotently(platform: FakePlatform) -> None:
+async def test_connect_applies_topology_to_its_members(platform: FakePlatform) -> None:
     a = await platform.create(_spec())
     b = await platform.create(_spec())
     outsider = await platform.create(_spec())
     members = {"web": a, "db": b}
-    topo = Topology(networks={"default": frozenset({"web", "db"})})
-    await platform.link(members, topo)
-    await platform.link(members, topo)  # idempotent: repeating with the same args does not raise
+    topo = Topology(networks={"default": LinkNetwork(members=frozenset({"web", "db"}))})
+    await platform.connect(members, topo)
     assert platform.topology_of(a.iid) == topo
     assert platform.topology_of(b.iid) == topo
     assert platform.topology_of(outsider.iid) is None
+
+
+@pytest.mark.asyncio
+async def test_set_egress_replaces_the_create_policy(platform: FakePlatform) -> None:
+    handle = await platform.create(_spec())
+    created = platform.egress_of(handle.iid)
+    await platform.set_egress(handle, ExternalPolicy(mode="any"))
+    assert platform.egress_of(handle.iid).mode == "any" and created == platform.spec_of(handle.iid).external
 
 
 # ───────────────────────────── End-to-end trial lifecycle ─────────────────────────────
@@ -281,18 +282,10 @@ async def test_full_trial_walkthrough(platform: FakePlatform, clock: ManualClock
     for h in (web, db):
         assert (await platform.get(h.iid)).status is InstanceStatus.RUNNING
 
-    # address: fetch internal addresses.
-    web_addr = await platform.internal_address(web)
-    db_addr = await platform.internal_address(db)
-    assert web_addr != db_addr
-
-    # wire: a single link.
-    await platform.link({"web": web, "db": db}, Topology(networks={"default": frozenset({"web", "db"})}))
-
-    # hosts: write, read back and compare.
-    hosts = f"{db_addr} db\n{web_addr} web\n".encode()
-    await platform.write_file(web, "/etc/hosts", hosts, mode=0o644, uid=0, gid=0)
-    assert await platform.read_file(web, "/etc/hosts") == hosts
+    # connect: one call for the group.
+    await platform.connect(
+        {"web": web, "db": db}, Topology(networks={"default": LinkNetwork(members=frozenset({"web", "db"}))})
+    )
 
     # start: launch the workload in the background; health checks go through exec.
     pid = await platform.spawn(db, _proc(("mysqld",), timeout_s=None))

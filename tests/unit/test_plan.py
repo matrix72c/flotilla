@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from flotilla.core import hosts, network, volumes
+from flotilla.core import network, volumes
 from flotilla.models.paths import relative_path
 from flotilla.models.plan import (
     Dependency,
@@ -20,6 +20,7 @@ from flotilla.models.plan import (
     Upload,
 )
 from flotilla.platform.base import ExternalPolicy, Resources, SharedVolume, TmpfsMount
+from flotilla.platform.opensandbox import hosts
 
 CTX = ExecContext(env={"PATH": "/usr/bin:/bin"}, uid=0, gid=0, cwd="/")
 RES = Resources(cpu="1", memory="1Gi")
@@ -327,8 +328,10 @@ def test_healthcheck_rejects_bad_values() -> None:
 
 def test_topology_single_network() -> None:
     topo = network.topology(_web_app_db())
-    assert topo is not None
-    assert topo.networks == {"default": frozenset({"main", "web", "app", "db"})}
+    assert {name: net.members for name, net in topo.networks.items()} == {
+        "default": frozenset({"main", "web", "app", "db"})
+    }
+    assert topo.linked()
 
 
 def test_single_unit_trial_has_no_link() -> None:
@@ -339,33 +342,33 @@ def test_single_unit_trial_has_no_link() -> None:
         networks={"default": Network(internal=False, members=frozenset({"main"}))},
         external_units=frozenset({"main"}),
     )
-    assert network.topology(plan) is None
+    assert not network.topology(plan).linked()
 
 
 def test_network_mode_none_unit_is_outside_topology() -> None:
     plan = replace(_web_app_db(), units={**_web_app_db().units, "loner": _unit()})
     plan.validate()
-    assert "loner" not in network.link_members(plan)
-    assert network.external_policy(plan, "loner", CALLER).mode == "none"
+    assert "loner" not in network.topology(plan).members()
+    assert network.egress(plan, "loner", CALLER).mode == "none"
 
 
 def test_internal_only_unit_gets_none_and_proxy_gets_caller_policy() -> None:
     plan = _cve()
-    assert network.external_policy(plan, "main", CALLER).mode == "none"
-    assert network.external_policy(plan, "target", CALLER).mode == "none"
-    assert network.external_policy(plan, "proxy", CALLER) == CALLER
+    assert network.egress(plan, "main", CALLER).mode == "none"
+    assert network.egress(plan, "target", CALLER).mode == "none"
+    assert network.egress(plan, "proxy", CALLER) == CALLER
 
 
 def test_external_unit_only_in_internal_networks_is_rejected() -> None:
     plan = replace(_cve(), external_units=frozenset({"main"}))
     with pytest.raises(ValueError):
-        network.external_policy(plan, "main", CALLER)
+        network.egress(plan, "main", CALLER)
 
 
 def test_empty_network_is_dropped_from_topology() -> None:
     plan = replace(_cve(), networks={**_cve().networks, "unused": Network(internal=False, members=frozenset())})
     topo = network.topology(plan)
-    assert topo is not None and "unused" not in topo.networks
+    assert "unused" not in topo.networks
 
 
 # ───────────────────────────── hosts ─────────────────────────────
@@ -384,18 +387,18 @@ def test_hosts_only_names_on_shared_networks() -> None:
     plan = _cve()
     # target shares only internal with main and proxy: it sees their names on internal but not proxy's
     # public-only names.
-    assert hosts.entries(plan, "target", ADDR) == [
+    assert hosts.entries(network.topology(plan), "target", ADDR) == [
         ("10.0.0.1", ("main",)),
         ("10.0.0.2", ("target",)),
         ("10.0.0.3", ("model-api-proxy",)),
     ]
     # proxy is on both networks: it has both names.
-    assert ("10.0.0.3", ("model-api-proxy", "proxy")) in hosts.entries(plan, "proxy", ADDR)
+    assert ("10.0.0.3", ("model-api-proxy", "proxy")) in hosts.entries(network.topology(plan), "proxy", ADDR)
 
 
 def test_hosts_aliases_and_extra_hosts() -> None:
     plan = _web_app_db()
-    lines = hosts.entries(plan, "app", ADDR)
+    lines = hosts.entries(network.topology(plan), "app", ADDR)
     assert ("10.0.0.6", ("database", "db")) in lines
 
     # Compose extra_hosts join the same block, sorted with the rest, without network filtering.
@@ -403,7 +406,7 @@ def test_hosts_aliases_and_extra_hosts() -> None:
         plan,
         units={**plan.units, "app": replace(plan.units["app"], extra_hosts={"license": "10.9.9.9", "db": "10.0.0.6"})},
     )
-    lines = hosts.entries(declared, "app", ADDR)
+    lines = hosts.entries(network.topology(declared), "app", ADDR)
     assert ("10.9.9.9", ("license",)) in lines
     assert ("10.0.0.6", ("database", "db")) in lines  # a name already published is not duplicated
     assert lines == sorted(lines)
@@ -411,7 +414,7 @@ def test_hosts_aliases_and_extra_hosts() -> None:
 
 def test_hosts_isolated_unit_sees_nothing() -> None:
     plan = replace(_web_app_db(), units={**_web_app_db().units, "loner": _unit()})
-    assert hosts.entries(plan, "loner", ADDR | {"loner": "10.0.0.9"}) == []
+    assert hosts.entries(network.topology(plan), "loner", ADDR | {"loner": "10.0.0.9"}) == []
 
 
 def test_hosts_replicas_get_one_line_each() -> None:
@@ -429,7 +432,7 @@ def test_hosts_replicas_get_one_line_each() -> None:
         },
     )
     addr = {"main": "10.0.0.1", "worker-1": "10.0.0.2", "worker-2": "10.0.0.3"}
-    assert hosts.entries(plan, "main", addr) == [
+    assert hosts.entries(network.topology(plan), "main", addr) == [
         ("10.0.0.1", ("main",)),
         ("10.0.0.2", ("worker",)),
         ("10.0.0.3", ("worker",)),
@@ -559,10 +562,10 @@ def test_cve_shape_layers_network_and_hosts() -> None:
     plan.validate()
 
     # secrets_init is on no network: not linked, egress none, empty hosts.
-    assert network.link_members(plan) == {"main", "target", "model-api-proxy"}
-    assert network.external_policy(plan, "secrets_init", CALLER).mode == "none"
+    assert network.topology(plan).members() == {"main", "target", "model-api-proxy"}
+    assert network.egress(plan, "secrets_init", CALLER).mode == "none"
     # Only proxy gets the caller's egress policy; main and target are only on internal.
-    assert {u: network.external_policy(plan, u, CALLER).mode for u in plan.units} == {
+    assert {u: network.egress(plan, u, CALLER).mode for u in plan.units} == {
         "main": "none",
         "secrets_init": "none",
         "target": "none",
@@ -570,15 +573,15 @@ def test_cve_shape_layers_network_and_hosts() -> None:
     }
 
     addr = {"main": "10.0.0.1", "target": "10.0.0.2", "model-api-proxy": "10.0.0.3", "secrets_init": "10.0.0.4"}
-    assert hosts.entries(plan, "main", addr) == [
+    assert hosts.entries(network.topology(plan), "main", addr) == [
         ("10.0.0.1", ("agent", "main")),
         ("10.0.0.2", ("target",)),
         ("10.0.0.3", ("model-api-proxy",)),
     ]
     # target and proxy share no network: they cannot resolve each other (matches Compose).
-    assert all("model-api-proxy" not in names for _, names in hosts.entries(plan, "target", addr))
-    assert all("target" not in names for _, names in hosts.entries(plan, "model-api-proxy", addr))
-    assert hosts.entries(plan, "secrets_init", addr) == []
+    assert all("model-api-proxy" not in names for _, names in hosts.entries(network.topology(plan), "target", addr))
+    assert all("target" not in names for _, names in hosts.entries(network.topology(plan), "model-api-proxy", addr))
+    assert hosts.entries(network.topology(plan), "secrets_init", addr) == []
 
     # secrets_init and target mount the same trial volume and see the same data.
     keys = {

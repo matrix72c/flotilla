@@ -1,4 +1,5 @@
-"""OpenSandboxPlatform assembly: create request body, wholesale cidr replacement in link, and methods delegating
+"""OpenSandboxPlatform assembly: create request body, wholesale policy replacement in connect and set_egress, hosts,
+and methods delegating
 to the right routes.
 
 See docs/backends/opensandbox.md. A path-routed `httpx.MockTransport` handler covers the
@@ -25,6 +26,7 @@ from flotilla.platform.base import (
     InstanceHandle,
     InstanceSpec,
     InstanceStatus,
+    LinkNetwork,
     MainProcess,
     MainState,
     Platform,
@@ -463,14 +465,15 @@ async def test_lost_create_response_retains_filesystem_requirements_during_recon
 
 @pytest.mark.asyncio
 async def test_internal_ingress_blocks_isolated_service_and_preserves_peer_exceptions(
-    clock: ManualClock,
-    caps: Capabilities,
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     policies: dict[str, Any] = {}
     ids = iter(["sb-a", "sb-b", "sb-isolated"])
     writes: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return _running(request)
         body = json.loads(request.content)
         if request.method == "POST" and request.url.path == "/v1/sandboxes":
             iid = next(ids)
@@ -483,20 +486,18 @@ async def test_internal_ingress_blocks_isolated_service_and_preserves_peer_excep
         return httpx.Response(200, json={"status": "ok", "mode": "deny_all", "policy": body})
 
     platform = _platform(handler, clock, caps=caps, settings=NetworkSettings(link="sandbox", ingress="sandbox"))
+    _skip_hosts(platform, monkeypatch)
     handles = {name: await clock.run(platform.create(_spec(name))) for name in ("a", "b", "isolated")}
     deny = {"defaultAction": "allow", "rules": [{"action": "deny", "from": "sandbox:any", "protocol": "ANY"}]}
     assert all(p == {"defaultAction": "deny", "egress": [], "ingress": deny} for p in policies.values())
-    members = {name: handles[name] for name in ("a", "b")}
-    await clock.run(platform.link(members, Topology(networks={"default": frozenset(members)})))
-    assert sorted(writes) == ["sb-a", "sb-b"]  # one PUT per member, all sent together
+    await clock.run(platform.connect(handles, _networks(default=("a", "b"))))
+    assert sorted(writes) == ["sb-a", "sb-b"]  # one PUT per linked member, all sent together
     for iid, peer in [("sb-a", "sb-b"), ("sb-b", "sb-a")]:
         assert policies[iid]["egress"] == [{"action": "allow", "target": f"sandbox:{peer}"}]
         assert policies[iid]["ingress"]["rules"] == [
             {"action": "deny", "from": "sandbox:any", "protocol": "ANY", "except": [f"sandbox:{peer}"]}
         ]
     assert policies["sb-isolated"] == {"defaultAction": "deny", "egress": [], "ingress": deny}
-    await clock.run(platform.link(members, Topology(networks={})))
-    assert all(p == {"defaultAction": "deny", "egress": [], "ingress": deny} for p in policies.values())
 
 
 @pytest.mark.parametrize("field", sorted(MANAGED_CREATE_FIELDS))
@@ -580,17 +581,46 @@ async def test_renew_delete_route_to_control_plane(clock: ManualClock, caps: Cap
     assert ("DELETE", "/v1/sandboxes/sb-1") in paths
 
 
-# ───────────────────────────── link (wholesale replacement per config) ─────────────────────────────
+# ───────────────────────────── connect and set_egress (wholesale policy replacement) ─────────────────────────────
+
+
+def _networks(**networks: tuple[str, ...]) -> Topology:
+    """Networks whose names are their members' service names."""
+    return Topology(
+        networks={
+            name: LinkNetwork(members=frozenset(members), names={m: frozenset({m}) for m in members})
+            for name, members in networks.items()
+        }
+    )
+
+
+def _running(request: httpx.Request) -> httpx.Response:
+    """A sandbox's detail read: Running, with a `podIP` derived from its ID."""
+    iid = request.url.path.split("/")[3]
+    return httpx.Response(200, json={"id": iid, "status": {"state": "Running"}, "podIP": f"10.0.1.{ord(iid[-1])}"})
+
+
+def _skip_hosts(platform: OpenSandboxPlatform, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Leave `/etc/hosts` alone (covered with a fake execd below); returns the members it would be written for."""
+    written: list[str] = []
+
+    async def write(name: str, handle: InstanceHandle, lines: list[tuple[str, tuple[str, ...]]]) -> None:
+        written.append(name)
+
+    monkeypatch.setattr(platform, "_write_hosts", write)
+    return written
 
 
 @pytest.mark.asyncio
 async def test_sandbox_link_uses_exact_topology_and_same_upstream_endpoint(
-    clock: ManualClock, caps: Capabilities
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     policies: dict[str, dict[str, Any]] = {}
     ids = iter(["sb-a", "sb-b", "sb-c"])
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return _running(request)
         if request.method == "POST" and request.url.path == "/v1/sandboxes":
             body = json.loads(request.content)
             assert all(not r["target"].startswith("sandbox:") for r in body["networkPolicy"]["egress"])
@@ -607,10 +637,10 @@ async def test_sandbox_link_uses_exact_topology_and_same_upstream_endpoint(
     created: dict[str, str] = {}
     tokens: dict[str, str | None] = {}
     platform = _platform(handler, clock, caps=caps, settings=NetworkSettings(link="sandbox"))
+    _skip_hosts(platform, monkeypatch)
     external = ExternalPolicy(mode="allowlist", hosts=("model.example.com",))
     members = {name: await clock.run(platform.create(_spec(name, external))) for name in ("a", "b", "c")}
-    topology = Topology(networks={"front": frozenset({"a", "b"}), "back": frozenset({"b", "c"})})
-    await clock.run(platform.link(members, topology))
+    await clock.run(platform.connect(members, _networks(front=("a", "b"), back=("b", "c"))))
     assert {iid: p["egress"] for iid, p in policies.items()} == {
         "sb-a": [{"action": "allow", "target": "sandbox:sb-b"}, {"action": "allow", "target": "model.example.com"}],
         "sb-b": [
@@ -620,7 +650,8 @@ async def test_sandbox_link_uses_exact_topology_and_same_upstream_endpoint(
         ],
         "sb-c": [{"action": "allow", "target": "sandbox:sb-b"}, {"action": "allow", "target": "model.example.com"}],
     }
-    await clock.run(platform.link(members, topology, isolated=True))
+    for handle in members.values():
+        await clock.run(platform.set_egress(handle, NONE))
     for iid, peers in {"sb-a": ["sb-b"], "sb-b": ["sb-a", "sb-c"], "sb-c": ["sb-b"]}.items():
         assert policies[iid] == {
             "defaultAction": "deny",
@@ -628,17 +659,14 @@ async def test_sandbox_link_uses_exact_topology_and_same_upstream_endpoint(
         }
     # Each policy update carries that sandbox's own execd token (upstream Docker routes it through execd).
     assert tokens == created and len(set(created.values())) == 3
-    await clock.run(platform.link(members, Topology(networks={})))
-    assert all(
-        p == {"defaultAction": "deny", "egress": [{"action": "allow", "target": "model.example.com"}]}
-        for p in policies.values()
-    )
 
 
 @pytest.mark.asyncio
-async def test_link_replaces_policy_with_peers(clock: ManualClock, caps: Capabilities) -> None:
-    # Two members on the same network; link should PUT once each, take peer IPs from internal_address, and keep
-    # each one's external policy. The Sandbox objects carry no `podIP` here, so the address is read in the sandbox.
+async def test_connect_replaces_policy_with_peers_and_egress_switches_both_ways(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two members on the same network; connect PUTs once each, with peer IPs and each one's egress. The Sandbox
+    # objects carry no `podIP` here, so the address is read in the sandbox.
     addresses = {"sb-a": "10.0.1.10", "sb-b": "10.0.1.11"}
     ids = iter(["sb-a", "sb-b"])
     policies: dict[str, dict[str, Any]] = {}
@@ -665,18 +693,17 @@ async def test_link_replaces_policy_with_peers(clock: ManualClock, caps: Capabil
         return httpx.Response(200, json={})
 
     platform = _platform(handler, clock, caps=caps)
-    # Build the iid -> external policy mapping via the public create (a narrow form none, b open form any).
+    _skip_hosts(platform, monkeypatch)
+    # a starts with no egress, b with any.
     ha = await clock.run(platform.create(_spec("a", ExternalPolicy(mode="none"))))
     hb = await clock.run(platform.create(_spec("b", ExternalPolicy(mode="any"))))
-    members = {"a": ha, "b": hb}
-    topo = Topology(networks={"backend": frozenset({"a", "b"})})
-    await clock.run(platform.link(members, topo))
+    await clock.run(platform.connect({"a": ha, "b": hb}, _networks(backend=("a", "b"))))
 
     assert set(policies) == {"sb-a", "sb-b"}
     # a is narrow-form deny, allowing only the peer /32 (wholesale replacement).
     assert policies["sb-a"]["defaultAction"] == "deny"
     assert policies["sb-a"]["egress"] == [{"action": "allow", "target": "10.0.1.11/32"}]
-    # b is open form: link keeps external=any (defaultAction allow) and carves peer a out of the deny set.
+    # b is open form: it keeps external=any (defaultAction allow) and carves peer a out of the deny set.
     assert policies["sb-b"]["defaultAction"] == "allow"
     denied = {r["target"] for r in policies["sb-b"]["egress"]}
     assert all(r["action"] == "deny" for r in policies["sb-b"]["egress"])
@@ -684,24 +711,52 @@ async def test_link_replaces_policy_with_peers(clock: ManualClock, caps: Capabil
 
     baseline = policies.copy()
     policies.clear()
-    await clock.run(platform.link(members, topo, isolated=True))
-    assert policies == {
-        "sb-a": baseline["sb-a"],
-        "sb-b": {"defaultAction": "deny", "egress": [{"action": "allow", "target": "10.0.1.10/32"}]},
-    }
+    await clock.run(platform.set_egress(hb, NONE))
+    assert policies == {"sb-b": {"defaultAction": "deny", "egress": [{"action": "allow", "target": "10.0.1.10/32"}]}}
     policies.clear()
-    await clock.run(platform.link(members, topo, isolated=False))
-    assert policies == baseline
+    await clock.run(platform.set_egress(hb, ExternalPolicy(mode="any")))
+    assert policies == {"sb-b": baseline["sb-b"]}
+    # Wider than it was created: a opens to any, its peer still carved out.
+    policies.clear()
+    await clock.run(platform.set_egress(ha, ExternalPolicy(mode="any")))
+    assert policies["sb-a"]["defaultAction"] == "allow"
+    assert not any(
+        ipaddress.ip_address("10.0.1.11") in ipaddress.ip_network(r["target"]) for r in policies["sb-a"]["egress"]
+    )
 
 
 @pytest.mark.asyncio
-async def test_link_puts_every_member_policy_at_once(clock: ManualClock, caps: Capabilities) -> None:
-    # Each policy PUT costs one round trip; the fleet is wired in one of them, not one per member.
+async def test_set_egress_refuses_what_the_deployment_cannot_express_and_keeps_the_old(
+    clock: ManualClock, caps: Capabilities
+) -> None:
+    puts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT":
+            puts.append(request.url.path)
+        return httpx.Response(200, json={"id": "sb-a"})
+
+    platform = _platform(handler, clock, caps=caps, settings=NetworkSettings(link="sandbox"))
+    handle = await clock.run(platform.create(_spec("a")))
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(platform.set_egress(handle, ExternalPolicy(mode="any")))
+    assert exc.value.category is ErrorCategory.INVALID and puts == []
+    await clock.run(platform.set_egress(handle, NONE))
+    assert len(puts) == 1
+
+
+@pytest.mark.asyncio
+async def test_connect_puts_every_member_policy_at_once(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each policy PUT costs one round trip; the group is linked in one of them, not one per member.
     ids = iter(["sb-a", "sb-b", "sb-c"])
     issued: list[float] = []
     answered: list[float] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return _running(request)
         if request.method == "POST" and request.url.path == "/v1/sandboxes":
             return httpx.Response(200, json={"id": next(ids)})
         assert request.method == "PUT" and request.url.path.endswith("/networkpolicy")
@@ -711,19 +766,24 @@ async def test_link_puts_every_member_policy_at_once(clock: ManualClock, caps: C
         return httpx.Response(200)
 
     platform = _platform(handler, clock, caps=caps, settings=NetworkSettings(link="sandbox"))
+    _skip_hosts(platform, monkeypatch)
     members = {name: await clock.run(platform.create(_spec(name))) for name in "abc"}
     began = clock.monotonic()
-    await clock.run(platform.link(members, Topology(networks={"default": frozenset(members)})))
+    await clock.run(platform.connect(members, _networks(default=("a", "b", "c"))))
     assert clock.monotonic() - began == pytest.approx(5.0)
     assert issued == [began] * 3 and answered == [began + 5.0] * 3  # every request went out before any returned
 
 
 @pytest.mark.asyncio
-async def test_link_failure_takes_the_other_policy_puts_down_with_it(clock: ManualClock, caps: Capabilities) -> None:
+async def test_connect_failure_takes_the_other_policy_puts_down_with_it(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ids = iter(["sb-a", "sb-b"])
     abandoned: list[str] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return _running(request)
         if request.method == "POST" and request.url.path == "/v1/sandboxes":
             return httpx.Response(200, json={"id": next(ids)})
         assert request.method == "PUT" and request.url.path.endswith("/networkpolicy")
@@ -737,14 +797,15 @@ async def test_link_failure_takes_the_other_policy_puts_down_with_it(clock: Manu
         return httpx.Response(200)
 
     platform = _platform(handler, clock, caps=caps, settings=NetworkSettings(link="sandbox"))
+    written = _skip_hosts(platform, monkeypatch)
     members = {name: await clock.run(platform.create(_spec(name))) for name in "ab"}
     began = clock.monotonic()
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(platform.link(members, Topology(networks={"default": frozenset(members)})))
+        await clock.run(platform.connect(members, _networks(default=("a", "b"))))
     assert exc.value.stage is None and exc.value.category is ErrorCategory.NOT_FOUND
-    # The rejected member fails the link at once; its peer's request is cancelled and has ended before link returns.
+    # The rejected member fails connect at once; its peer's request is cancelled and has ended before it returns.
     assert clock.monotonic() - began == pytest.approx(0.0)
-    assert abandoned == ["sb-a"]
+    assert abandoned == ["sb-a"] and written == []
 
 
 @pytest.mark.asyncio
@@ -766,17 +827,16 @@ async def test_foreign_instance_is_not_retryable(clock: ManualClock, caps: Capab
     assert exc.value.category is ErrorCategory.INVALID and exc.value.stage is None
     assert exc.value.retryable is False
     with pytest.raises(FlotillaError) as exc:
-        await clock.run(platform.internal_address(InstanceHandle(iid="sb-a")))
+        await clock.run(platform.set_egress(InstanceHandle(iid="sb-a"), NONE))
     assert exc.value.stage is None
     assert exc.value.category is ErrorCategory.INVALID and exc.value.retryable is False
-    assert all(not s.endswith("/command") for s in sent)  # not a single exec request went out without a token
+    assert all(not s.endswith(("/command", "/networkpolicy")) for s in sent)  # nothing went out without a token
 
 
 @pytest.mark.asyncio
-async def test_link_recovers_external_of_reconciled_instance(clock: ManualClock, caps: Capabilities) -> None:
+async def test_reconciled_instance_keeps_the_token_made_before_create(clock: ManualClock, caps: Capabilities) -> None:
     # Create response lost (transient) and core obtains the iid via reconciliation: the labels from get match
-    # the external policy and token recorded before create.
-    policies: dict[str, dict[str, Any]] = {}
+    # the token recorded before create.
     tokens: list[str] = []
     created_token: list[str] = []
     created_metadata: dict[str, str] = {}
@@ -792,28 +852,19 @@ async def test_link_recovers_external_of_reconciled_instance(clock: ManualClock,
                 200, json={"id": "sb-lost", "status": {"state": "Running"}, "metadata": created_metadata}
             )
         if path.endswith("/networkpolicy"):
-            policies[path.split("/")[3]] = json.loads(request.content)
-            return httpx.Response(200)
-        if path.endswith("/command"):
             tokens.append(request.headers[EXECD_TOKEN_HEADER])
-            argv = json.loads(request.content)["argv"]
-            text = "default via 10.0.1.1 dev eth0" if "route" in argv else "2: eth0 inet 10.0.1.9/24 scope global eth0"
-            event = json.dumps({"type": "stdout", "text": text})
-            return httpx.Response(200, content=f'{event}\n\n{{"type":"execution_complete"}}\n\n'.encode())
+            return httpx.Response(200)
         return httpx.Response(404)
 
     platform = _platform(handler, clock, caps=caps)
     with pytest.raises(FlotillaError):
         await clock.run(platform.create(_spec("a", ExternalPolicy(mode="any"))))
-    handle = InstanceHandle(iid="sb-lost")
-    await clock.run(platform.link({"a": handle}, Topology(networks={})))
-    await clock.run(platform.internal_address(handle))
-    assert policies["sb-lost"]["defaultAction"] == "allow"  # uses the any from create, not the default
-    assert tokens and len(set(tokens)) == 1 and tokens[0] == created_token[0]  # exec uses the token made before create
+    await clock.run(platform.set_egress(InstanceHandle(iid="sb-lost"), NONE))
+    assert tokens == created_token
 
 
 @pytest.mark.asyncio
-async def test_internal_address_is_the_pod_ip_without_a_command(clock: ManualClock, caps: Capabilities) -> None:
+async def test_address_is_the_pod_ip_without_a_command(clock: ManualClock, caps: Capabilities) -> None:
     # The address arrives with the detail read (`podIP`): nothing is run in the sandbox, later reads take the
     # cache, and delete drops it with the other records.
     proxied: list[str] = []
@@ -832,20 +883,18 @@ async def test_internal_address_is_the_pod_ip_without_a_command(clock: ManualClo
 
     platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
     handle = await clock.run(platform.create(_spec("db")))
-    assert await clock.run(platform.internal_address(handle)) == "10.0.1.9"
-    assert await clock.run(platform.internal_address(handle)) == "10.0.1.9"
+    assert await clock.run(platform._address(handle)) == "10.0.1.9"
+    assert await clock.run(platform._address(handle)) == "10.0.1.9"
     assert proxied == []
     deleted = True
     await clock.run(platform.delete("sb-1"))
     with pytest.raises(FlotillaError) as exc:  # delete clears the records: the address is asked of the platform again
-        await clock.run(platform.internal_address(handle))
+        await clock.run(platform._address(handle))
     assert exc.value.category is ErrorCategory.NOT_FOUND and proxied == []
 
 
 @pytest.mark.asyncio
-async def test_internal_address_is_read_inside_the_sandbox_without_a_pod_ip(
-    clock: ManualClock, caps: Capabilities
-) -> None:
+async def test_address_is_read_inside_the_sandbox_without_a_pod_ip(clock: ManualClock, caps: Capabilities) -> None:
     commands = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -863,9 +912,106 @@ async def test_internal_address_is_read_inside_the_sandbox_without_a_pod_ip(
 
     platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
     handle = await clock.run(platform.create(_spec("db")))
-    assert await clock.run(platform.internal_address(handle)) == "10.0.1.9"
-    assert await clock.run(platform.internal_address(handle)) == "10.0.1.9"
+    assert await clock.run(platform._address(handle)) == "10.0.1.9"
+    assert await clock.run(platform._address(handle)) == "10.0.1.9"
     assert commands == 2  # one route + one addr; the second read hits the cache
+
+
+# ───────────────────────────── connect: /etc/hosts ─────────────────────────────
+
+SYSTEM_HOSTS = b"127.0.0.1\tlocalhost\n10.99.0.1\tsandbox-host\n"
+
+
+class _HostsExecd:
+    """Each instance's `/etc/hosts`, read and written in memory; `rewrite` is what the platform adds on write."""
+
+    def __init__(self, rewrite: bytes = b"") -> None:
+        self.files: dict[str, bytes] = {}
+        self.rewrite = rewrite
+
+    def of(self, iid: str) -> Any:
+        execd = self
+
+        class _One:
+            async def read_file(self, path: str) -> bytes:
+                return execd.files.get(iid, SYSTEM_HOSTS)
+
+            async def write_file(self, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
+                assert (path, mode, uid, gid) == ("/etc/hosts", 0o644, 0, 0)
+                execd.files[iid] = data + execd.rewrite
+
+        return _One()
+
+
+def _hosts_platform(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch, ids: str, *, rewrite: bytes = b""
+) -> tuple[OpenSandboxPlatform, _HostsExecd, list[str]]:
+    gets: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            gets.append(request.url.path)
+            return _running(request)
+        return httpx.Response(200)
+
+    platform = _platform(_with_create(handler, *ids.split()), clock, caps=caps)
+    execd = _HostsExecd(rewrite)
+
+    async def execd_of(iid: str, **_: object) -> Any:
+        return execd.of(iid)
+
+    async def tool(iid: str) -> None:
+        pass
+
+    monkeypatch.setattr(platform, "_execd_of", execd_of)
+    monkeypatch.setattr(platform, "_tool", tool)
+    return platform, execd, gets
+
+
+@pytest.mark.asyncio
+async def test_connect_writes_peer_names_and_keeps_the_system_entries(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform, execd, _ = _hosts_platform(clock, caps, monkeypatch, "sb-a sb-b sb-c")
+    members = {name: await clock.run(platform.create(_spec(name))) for name in "abc"}
+    topology = dataclasses.replace(
+        _networks(front=("a", "b"), back=("b", "c")), extra_hosts={"a": {"license": "10.9.9.9"}}
+    )
+    await clock.run(platform.connect(members, topology))
+    a, b, c = (execd.files[f"sb-{n}"].decode() for n in "abc")
+    assert all(text.startswith(SYSTEM_HOSTS.decode()) for text in (a, b, c))
+    # Names only from shared networks; `extra_hosts` only for the member that declared them.
+    assert "\ta\n" in a and "\tb\n" in a and "\tc\n" not in a and "10.9.9.9\tlicense\n" in a
+    assert all(f"\t{n}\n" in b for n in "abc") and "license" not in b
+    assert "\ta\n" not in c and "\tb\n" in c
+
+
+@pytest.mark.asyncio
+async def test_lone_instance_looks_nothing_up_and_writes_only_extra_hosts(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform, execd, gets = _hosts_platform(clock, caps, monkeypatch, "sb-a sb-b")
+    plain = {"a": await clock.run(platform.create(_spec("a")))}
+    await clock.run(platform.connect(plain, _networks(default=("a",))))
+    assert execd.files == {}
+    declared = {"b": await clock.run(platform.create(_spec("b")))}
+    topology = dataclasses.replace(_networks(default=("b",)), extra_hosts={"b": {"license": "10.9.9.9"}})
+    await clock.run(platform.connect(declared, topology))
+    content = execd.files["sb-b"].decode()
+    assert "10.9.9.9\tlicense\n" in content
+    assert "\tb\n" not in content  # its own name is left to platform DNS
+    assert gets == []  # no address was asked for
+
+
+@pytest.mark.asyncio
+async def test_hosts_readback_mismatch_fails(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform, _, _ = _hosts_platform(clock, caps, monkeypatch, "sb-a sb-b", rewrite=b"# platform rewrote me\n")
+    members = {name: await clock.run(platform.create(_spec(name))) for name in "ab"}
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(platform.connect(members, _networks(default=("a", "b"))))
+    assert exc.value.category is ErrorCategory.INVALID and exc.value.service in {"a", "b"}
 
 
 @pytest.mark.asyncio

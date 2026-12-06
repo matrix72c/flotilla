@@ -299,6 +299,7 @@ class Lifecycle(_State):
             self._pending.clear()
             self._units.clear()
             self._addresses.clear()
+            self._peers.clear()
             self._ready.clear()
 
     def _create_body(self, spec: InstanceSpec, token: str) -> dict[str, Any]:

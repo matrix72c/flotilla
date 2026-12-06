@@ -110,10 +110,19 @@ class Result:
 
 
 class Checks:
-    def __init__(self, platform: Platform, ready: Ready) -> None:
+    def __init__(self, platform: Platform, ready: Ready, addresses: dict[str, str]) -> None:
         self._platform = platform
         self._handles = ready.handles
-        self.addresses = ready.addresses
+        self.addresses = addresses  # what the platform reports per instance; `connect` keeps them to itself
+
+    @classmethod
+    async def of(cls, platform: Platform, ready: Ready) -> Checks:
+        addresses = {}
+        for unit, handle in ready.handles.items():
+            address = (await platform.get(handle.iid)).internal_address
+            if address is not None:
+                addresses[unit] = address
+        return cls(platform, ready, addresses)
 
     async def sh(self, unit: str, script: str, timeout_s: float = 30.0) -> tuple[int, str]:
         proc = ProcessSpec(
@@ -249,7 +258,7 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, object], list[Result]
         out["timings"] = {k: round(v, 1) for k, v in ready.timings.items()}
         out["units"] = {u: h.iid for u, h in ready.handles.items()}
         out["recreated"] = sorted(ready.recreated)
-        checks = Checks(platform, ready)
+        checks = await Checks.of(platform, ready)
         results = [await check(checks) for check in CHECKS]
         out["checks"] = [r.__dict__ for r in results]
     finally:

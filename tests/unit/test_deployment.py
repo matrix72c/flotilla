@@ -106,7 +106,7 @@ def test_budgets_and_limits(published: tuple[Path, Path]) -> None:
     deployment = Deployment.from_toml(published[0])
     config = deployment.config
     t = config.timeouts
-    phase_sum = t.create + t.address + t.wire + t.hosts + t.upload + t.prepare + t.start_max
+    phase_sum = t.create + t.connect + t.upload + t.prepare + t.start_max
     assert deployment.setup_budget() == min(phase_sum, config.runtime.startup_timeout_s)
     assert deployment.run_timeout() == config.runtime.run_timeout_s
     assert deployment.trial_concurrency == config.limits.trial_concurrency
@@ -120,7 +120,7 @@ def test_setup_budget_is_capped_by_the_startup_timeout(published: tuple[Path, Pa
     deployment = Deployment.from_toml(published[0])
     config = deployment.config
     t = config.timeouts
-    phase_sum = t.create + t.address + t.wire + t.hosts + t.upload + t.prepare + t.start_max
+    phase_sum = t.create + t.connect + t.upload + t.prepare + t.start_max
     runtime = config.runtime.model_copy(update={"startup_timeout_s": startup_timeout_s})
     bounded = Deployment(config.model_copy(update={"runtime": runtime}))
 

@@ -15,7 +15,6 @@ from flotilla.platform.base import Capabilities
 
 def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
     """Every way this deployment's capabilities fall short of the plan, per unit first, then the plan as a whole."""
-    members = network.link_members(plan)
     for name, unit in sorted(plan.units.items()):
         requested = unit.requirements
         if requested.storage_mb is not None and not caps.storage_limit:
@@ -58,7 +57,8 @@ def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
             yield f"{name}: deployment does not support devices {missing}"
         if unit.privileged and not caps.privileged_runtime:
             yield f"{name}: deployment has no privileged runtime"
-    if network.topology(plan) is not None and (not caps.link or len(members) > caps.link_max_members):
+    topology = network.topology(plan)
+    if topology.linked() and (not caps.link or len(topology.members()) > caps.link_max_members):
         yield "deployment cannot connect this task's services"
     if any(plan.external_mounts.values()) and not caps.shared_volume:
         yield "deployment does not support external shared volumes"
