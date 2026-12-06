@@ -1,4 +1,4 @@
-"""Directory transfer as one tar archive: what `pack_dir` refuses to pack and `unpack_dir` refuses to extract."""
+"""Directory transfer as one tar archive: what `pack_dir` refuses, and what `unpack_dir` keeps, skips or refuses."""
 
 from __future__ import annotations
 
@@ -81,21 +81,64 @@ def test_unpack_refuses_every_member_naming_a_path_outside_the_destination(tmp_p
     assert not (target / "keep.txt").exists()
 
 
-@pytest.mark.parametrize(
-    "kind",
-    [tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE, tarfile.CHRTYPE],
-    ids=["symlink", "hardlink", "fifo", "device"],
-)
-@pytest.mark.parametrize("link", ["keep.txt", "/etc/passwd", "../../outside"], ids=["within", "absolute", "climb"])
-def test_unpack_refuses_link_and_special_members_before_creating_anything_for_them(
-    tmp_path: Path, kind: bytes, link: str
-) -> None:
-    """Only directories and regular files are extracted: no link is created for a member to write through later."""
+@pytest.mark.parametrize("kind", [tarfile.FIFOTYPE, tarfile.CHRTYPE], ids=["fifo", "device"])
+def test_unpack_skips_a_special_member_and_extracts_the_rest(tmp_path: Path, kind: bytes) -> None:
+    """A special file the agent left is skipped and reported; it does not make the rest unreadable."""
     target = tmp_path / "dst"
-    with pytest.raises(ValueError, match="reject links and special files"):
-        unpack_dir(archive(member("keep.txt", b"kept"), special("link", kind, link)), target)
+    skipped = unpack_dir(archive(special("pipe", kind), member("keep.txt", b"kept")), target)
+    assert skipped == ["pipe"]
     assert (target / "keep.txt").read_bytes() == b"kept"
+    assert not (target / "pipe").exists() and not (target / "pipe").is_symlink()
+
+
+@pytest.mark.parametrize("link", ["keep.txt", "sub/../keep.txt", "sub"], ids=["file", "dotted", "directory"])
+def test_unpack_keeps_a_symlink_that_stays_inside_the_tree(tmp_path: Path, link: str) -> None:
+    """Harbor's rule: a link into the tree is kept as a link, not followed or copied."""
+    target = tmp_path / "dst"
+    skipped = unpack_dir(
+        archive(member("keep.txt", b"kept"), special("sub", tarfile.DIRTYPE), special("link", tarfile.SYMTYPE, link)),
+        target,
+    )
+    assert skipped == []
+    assert (target / "link").is_symlink() and os.readlink(target / "link") == link
+
+
+@pytest.mark.parametrize(
+    "link", ["/etc/passwd", "../../outside", "sub/../../outside"], ids=["absolute", "climb", "dotted"]
+)
+def test_unpack_skips_a_symlink_that_leaves_the_tree(tmp_path: Path, link: str) -> None:
+    """A link out of the tree is skipped alone: no link on this host points anywhere the archive does not own."""
+    target = tmp_path / "dst"
+    skipped = unpack_dir(archive(special("link", tarfile.SYMTYPE, link), member("keep.txt", b"kept")), target)
+    assert skipped == ["link"]
     assert not (target / "link").exists() and not (target / "link").is_symlink()
+    assert (target / "keep.txt").read_bytes() == b"kept"
+
+
+def test_unpack_rechecks_links_once_the_tree_is_complete(tmp_path: Path) -> None:
+    """A link checked against the tree as it stood can leave it once a later member is a link to the root."""
+    target = tmp_path / "dst"
+    skipped = unpack_dir(
+        archive(special("early", tarfile.SYMTYPE, "hop/../outside"), special("hop", tarfile.SYMTYPE, ".")),
+        target,
+    )
+    assert skipped == ["early"]
+    assert not (target / "early").is_symlink() and (target / "hop").is_symlink()
+
+
+def test_unpack_copies_a_hard_link_to_a_file_in_the_tree_and_skips_one_that_leaves_it(tmp_path: Path) -> None:
+    target = tmp_path / "dst"
+    skipped = unpack_dir(
+        archive(
+            member("keep.txt", b"kept"),
+            special("copy", tarfile.LNKTYPE, "keep.txt"),
+            special("escape", tarfile.LNKTYPE, "../../etc/passwd"),
+        ),
+        target,
+    )
+    assert skipped == ["escape"]
+    assert (target / "copy").read_bytes() == b"kept" and not (target / "copy").is_symlink()
+    assert not (target / "escape").exists()
 
 
 def test_unpack_refuses_to_write_through_a_link_at_the_destination_that_leaves_the_tree(tmp_path: Path) -> None:

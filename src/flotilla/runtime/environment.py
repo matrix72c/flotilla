@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import stat
 import time
 import uuid
@@ -29,6 +30,8 @@ from flotilla.runtime.types import CleanupReport, EnvironmentInfo, require_timeo
 
 if TYPE_CHECKING:
     from flotilla.runtime.client import Flotilla
+
+log = logging.getLogger(__name__)
 
 
 class Environment:
@@ -319,7 +322,15 @@ class Service:
             flags = [f"--exclude={pattern}" for pattern in exclude]
             _success(await self.exec(["/.flotilla/bin/busybox", "tar", *flags, "-cf", temporary, "-C", source, "."]))
             data = await self.read_file(temporary)
-            await owned_io(unpack_dir, data, Path(target))
+            skipped = await owned_io(unpack_dir, data, Path(target))
+            if skipped:
+                log.warning(
+                    "%s: skipped %d links or special files under %s: %s",
+                    self.name,
+                    len(skipped),
+                    source,
+                    ", ".join(skipped[:20]),
+                )
         finally:
             await self._remove_temporary(temporary)
 
