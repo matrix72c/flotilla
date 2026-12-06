@@ -27,7 +27,7 @@ from typing import Any, Protocol
 
 from flotilla.compose.image_meta import _identity, parse_config
 from flotilla.compose.layout import Layout, classify
-from flotilla.compose.model import MAIN, ImageMeta, Project, Service
+from flotilla.compose.model import MAIN, ImageMeta, Project, Service, VolumeDriver
 from flotilla.compose.task import HarborTask
 from flotilla.models.filesystem import unsized_tmpfs_bytes
 from flotilla.models.plan import (
@@ -134,7 +134,7 @@ def plan_task(
             for name, svc in project.services.items()
             if svc.depends_on
         },
-        volumes=_volumes(layout, prefix),
+        volumes=_volumes(layout, prefix, project.volume_drivers),
         external_units=frozenset(
             name
             for name, svc in project.services.items()
@@ -272,6 +272,10 @@ def _unit(
         tty=svc.tty,
         stdin_open=svc.stdin_open,
         memswap_limit=svc.memswap_limit,
+        dns=svc.dns,
+        dns_search=svc.dns_search,
+        dns_opt=svc.dns_opt,
+        sysctls=dict(svc.sysctls),
         stop_signal=svc.stop_signal,
         stop_grace_s=svc.stop_grace_s,
         mounts=tuple(
@@ -284,7 +288,7 @@ def _unit(
             )
             for u in layout.uploads.get(svc.name, ())
         ),
-        privileged=svc.privileged or bool(svc.devices),  # devices are only offered on the privileged runtime
+        privileged=svc.privileged,
         readonly_rootfs=svc.readonly_rootfs,
         tmpfs_mounts=tmpfs,
         shm_size_bytes=svc.shm_size_bytes,
@@ -309,6 +313,8 @@ def _networks(project: Project) -> dict[str, Network]:
             internal=definition.internal,
             members=frozenset(members),
             names={host: frozenset(targets) for host, targets in sorted(names.items())},
+            addresses={n: a for n in members if (a := project.services[n].networks[net].addresses)},
+            ipam=definition.ipam,
         )
     return out
 
@@ -326,10 +332,15 @@ def _env_prefix(task: HarborTask) -> str:
     return "" if str(relative) == "." else f"{relative.as_posix()}/"
 
 
-def _volumes(layout: Layout, env_prefix: str) -> tuple[TrialVolume, ...]:
+def _volumes(layout: Layout, env_prefix: str, drivers: Mapping[str, VolumeDriver]) -> tuple[TrialVolume, ...]:
     """Directories this trial owns: a named volume starts empty, a shared bind group is populated
     from the task directory."""
-    named = tuple(TrialVolume(key=v.name) for v in layout.volumes)
+    named = tuple(
+        TrialVolume(key=v.name)
+        if (d := drivers.get(v.name)) is None
+        else TrialVolume(key=v.name, driver=d.driver, driver_opts=dict(d.options))
+        for v in layout.volumes
+    )
     binds = tuple(
         TrialVolume(key=f"binds/{g.index}", copy_from=posixpath.normpath(f"{env_prefix}{g.root.removeprefix('./')}"))
         for g in layout.binds

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from flotilla.models.filesystem import TmpfsMount
 from flotilla.models.platform import NO_SECURITY, EnvironmentRequirements, SecurityOptions, TaskDevice
@@ -45,6 +45,7 @@ class Dependency:
 @dataclass(frozen=True)
 class NetworkAttachment:
     aliases: tuple[str, ...] = ()
+    addresses: tuple[str, ...] = ()  # `ipv4_address`, `ipv6_address`
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,10 @@ class Service:
     tty: bool = False
     stdin_open: bool = False
     memswap_limit: int | None = None
+    dns: tuple[str, ...] = ()
+    dns_search: tuple[str, ...] = ()
+    dns_opt: tuple[str, ...] = ()
+    sysctls: Mapping[str, str] = field(default_factory=dict)
     extra_hosts: Mapping[str, str] = field(default_factory=dict)  # name -> literal address
     udp_ports: tuple[int, ...] = ()
     resources: Mapping[str, str] = field(default_factory=dict)
@@ -95,6 +100,15 @@ class Service:
 @dataclass(frozen=True)
 class NetworkDef:
     internal: bool = False
+    ipam: Mapping[str, Any] | None = None  # None is the default: addresses the backend assigns
+
+
+@dataclass(frozen=True)
+class VolumeDriver:
+    """A named volume's `driver` and `driver_opts`, when it asks for more than the default local driver."""
+
+    driver: str
+    options: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -105,6 +119,7 @@ class Project:
     networks: Mapping[str, NetworkDef]
     volumes: frozenset[str]  # top-level named volumes
     findings: tuple[Finding, ...] = ()
+    volume_drivers: Mapping[str, VolumeDriver] = field(default_factory=dict)
 
     @property
     def rejected(self) -> bool:

@@ -62,8 +62,6 @@ def test_shm_size_admission_shares_the_tmpfs_memory_budget(caps: Capabilities) -
         supported.require_filesystem(False, (TmpfsMount("/tmp", 1024**3),), memory="2Gi", shm_size_bytes=1024**3 + 1)
     with pytest.raises(ValueError, match="exceed"):
         supported.require_filesystem(False, (), memory="1Gi", shm_size_bytes=2 * 1024**3)
-    with pytest.raises(ValueError, match="privileged"):
-        supported.require_filesystem(False, (), privileged=True, shm_size_bytes=1024**2)
 
 
 def test_only_the_internal_dialect_can_express_shm_size() -> None:

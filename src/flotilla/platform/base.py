@@ -9,6 +9,7 @@ need from this one module.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -35,6 +36,9 @@ from flotilla.models.filesystem import (
 )
 from flotilla.models.platform import (
     DEVICES as DEVICES,
+)
+from flotilla.models.platform import (
+    SECURITY_OPTIONS as SECURITY_OPTIONS,
 )
 from flotilla.models.platform import (
     TASK_DEVICE_PATHS as TASK_DEVICE_PATHS,
@@ -100,6 +104,9 @@ from flotilla.models.platform import (
     Sandbox as Sandbox,
 )
 from flotilla.models.platform import (
+    SecurityOption as SecurityOption,
+)
+from flotilla.models.platform import (
     SecurityOptions as SecurityOptions,
 )
 from flotilla.models.platform import (
@@ -151,6 +158,10 @@ from flotilla.platform.network import (
 # Capability declaration
 
 
+def no_combination_limits(sandbox: Sandbox) -> Iterable[str]:
+    return ()
+
+
 @dataclass(frozen=True)
 class Capabilities:
     """What a deployment may be asked for, built by `PlatformConfig.platform_capabilities`.
@@ -172,14 +183,16 @@ class Capabilities:
     external_forms: frozenset[str]  # subset of {"none", "any", "allowlist"}
     # Shared storage
     shared_volume: bool
-    # Optional runtimes
-    privileged_runtime: bool
-    devices: frozenset[str]  # subset of `Device`
+    # Security
+    privileged: bool
+    devices: frozenset[str]  # subset of `Device`, each declared on its own
     readonly_rootfs: bool = False
     native_tmpfs: bool = False
     shm_size: bool = False  # explicit `/dev/shm` size per instance
-    container_security: bool = False  # per-instance capability, privilege, seccomp, group, ulimit and pids limits
+    security: frozenset[SecurityOption] = frozenset()  # each security option the backend applies per instance
     filesystem_limits: FilesystemLimits = NO_FILESYSTEM_LIMITS
+    #: What this backend cannot combine, though it supports each request alone: one message per conflict.
+    combination_errors: Callable[[Sandbox], Iterable[str]] = no_combination_limits
     # Per-instance create fields: a backend opts in only when it maps the request onto its wire format.
     storage_limit: bool = False
     gpus: bool = False
@@ -192,9 +205,16 @@ class Capabilities:
     hostname: bool = False
     tty: bool = False
     stdin_open: bool = False
+    # Other Compose requests
     memswap_limit: bool = False
+    sysctls: bool = False  # namespaced keys
+    dns: bool = False  # `dns`, `dns_search`, `dns_opt`
+    static_ip: bool = False
+    ipam: bool = False  # a network's own subnets, ranges or gateways
+    volume_driver: bool = False  # a named volume's driver and driver options
 
-    #: Restarts a main process by its Compose `restart` policy.
+    #: Restarts a main process by its Compose `restart` policy. Without it, a main process that exits the way
+    #: Docker would restart voids the run.
     restart: bool = False
     #: `stop` sends the main process's `stop_signal`; without it the backend stops it its own way within the grace.
     stop_signal: bool = False
@@ -208,7 +228,6 @@ class Capabilities:
         readonly_rootfs: bool,
         tmpfs_mounts: tuple[TmpfsMount, ...],
         *,
-        privileged: bool = False,
         memory: str | None = None,
         volume_paths: tuple[str, ...] = (),
         shm_size_bytes: int | None = None,
@@ -223,12 +242,6 @@ class Capabilities:
             raise ValueError("deployment does not support native_tmpfs; directory emulation is not supported")
         if shm_size_bytes is not None and not self.shm_size:
             raise ValueError("deployment does not support shm_size")
-        if readonly_rootfs and privileged:
-            raise ValueError("readonly_rootfs cannot be combined with privileged")
-        if tmpfs_mounts and privileged:
-            raise ValueError("native_tmpfs has not been verified for privileged runtimes")
-        if shm_size_bytes is not None and privileged:
-            raise ValueError("shm_size has not been verified for privileged runtimes")
         validate_mounts(
             tmpfs_mounts,
             volume_paths,

@@ -191,7 +191,7 @@ Never include raw response bodies, credentials, environment values, or command o
 - `InstanceHandle` holds only the instance ID. Anything else you need (an exec address, a node name) must be derivable from the ID, because the core rebuilds handles from `list` results.
 - `get` and `list` return `InstanceState` with a normalized `InstanceStatus`: `PENDING` (cannot run commands yet), `RUNNING` (can), `TERMINAL` (never returns to running), `UNKNOWN` (anything you cannot map; treated as unhealthy). Put the native state string in `reason`. `internal_address` is the address the platform reports with the state, `None` when it reports none; the core does not read it.
 - An instance is a service's container, with Docker's lifecycle: `create` makes it exist with its filesystem usable and its main process not yet running; `start` starts `spec.main` (argv, identity, cwd, env, `stop_signal`, `stop_grace_s`); `state` reports the main process as `created`, `running`, `exited` with its code, or `gone` when its record is lost (the backend says so, the core does not infer it); `logs` is the tail of its combined output; `stop` sends `stop_signal`, kills after `stop_grace_s` and returns once the process is confirmed stopped. `spec.main` is None for a service without a command: `start` is then a no-op and `state` is `running` while the instance runs. `spec.entrypoint` is set only for an instance the core runs no service in (a storage sandbox). The main process's env must not reach a platform query API that echoes creation parameters. How the main process runs (the container's own process, or a background command in a sandbox) is the backend's; the OpenSandbox backend creates the sandbox with its own placeholder entrypoint and starts the main process through execd.
-- `Capabilities.restart` says the backend restarts a main process by its Compose `restart` policy; without it non-default restart policies fail admission. `Capabilities.stop_signal` says `stop` sends the signal the spec names; without it the backend stops the process its own way within the grace period.
+- `Capabilities.restart` says the backend restarts a main process by its Compose `restart` policy; without it the core voids a run whose main process exits the way Docker would restart. `Capabilities.stop_signal` says `stop` sends the signal the spec names; without it the backend stops the process its own way within the grace period.
 - `delete` of a missing instance succeeds. A rejected delete must raise; the core only releases capacity after deletion is confirmed.
 - `list` pages internally and returns every match. The deployment declares the platform's worst-case delay before a new instance appears in listings as `[platform].list_visibility_s`; GC safety depends on it.
 
@@ -234,10 +234,19 @@ defaults to Linux. Declare a capability only if `create` can honor it using
 `InstanceSpec.requirements`. OpenSandbox uses these defaults. For the isolation and
 filesystem capabilities the deployment supplies, narrow them according to the selected protocol.
 
-`hostname`, `tty`, `stdin_open`, and `memswap_limit` describe independent create options. `restart`
+Each other capability says whether `create` honors one Compose request the spec carries, and all are
+opt-in: `privileged`; `devices`, each device on its own; `security`, the set of security options
+(`cap_add`, `cap_drop`, `no_new_privileges`, `seccomp`, `group_add`, `ulimits`, `pids_limit`);
+`readonly_rootfs`, `native_tmpfs`, `shm_size`; `hostname`, `tty`, `stdin_open`, `memswap_limit`,
+`sysctls` (namespaced keys), `dns` (`dns`, `dns_search`, `dns_opt`); `static_ip` and `ipam` for the
+topology's networks; `volume_driver` for a trial volume's `driver` and `driver_opts`. `restart`
 requires honoring `InstanceSpec.main.restart`, including any retry count. `non_root_image_user` means
-the backend works with a non-root image USER, even when the Compose process identity differs. All
-are opt-in. Admission checks the plan before any instance is created.
+the backend works with a non-root image USER, even when the Compose process identity differs.
+
+Requests a backend supports alone but not together are its `combination_errors`: a function from the
+unit's `Sandbox` fields to one message per conflict (OpenSandbox: what its privileged runtime cannot
+combine). Admission checks all of it, in one place shared with `flotilla inspect`, before any instance
+is created.
 
 ## Testing
 

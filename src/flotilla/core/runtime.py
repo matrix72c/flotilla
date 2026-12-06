@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from flotilla.core.waiting import Backoff, Expired, describe, run_all, within
+from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import (
     Clock,
     ErrorCategory,
@@ -50,11 +51,13 @@ class Monitor:
         self,
         platform: Platform,
         clock: Clock,
+        plan: TrialPlan,
         handles: Mapping[str, InstanceHandle],
         settings: MonitorSettings,
     ) -> None:
         self._platform = platform
         self._clock = clock
+        self._plan = plan
         self._handles = dict(handles)
         self._settings = settings
         max_ttl = platform.caps.max_ttl_seconds
@@ -170,13 +173,16 @@ class Monitor:
                 probes[unit] = reading
         if failure is not None:
             raise failure
-        for unit, probe in probes.items():
+        for unit, probe in probes.items():  # liveness first: `lost` outranks a voided restart
             if (err := self._liveness(unit, probe)) is not None:
+                return err
+        for unit, probe in probes.items():
+            if (err := self._restart(unit, probe)) is not None:
                 return err
         return None
 
     async def _probe_one(self, unit: str) -> UnitProbe | FlotillaError:
-        """One unit's readings, each read once. A failed
+        """One unit's readings, each read once (the restart verdict reuses the main process's state). A failed
         query is returned as the error rather than raised so retirement can still drop the unit afterwards; an
         instance the platform no longer has marks the trial lost."""
         handle = self._handles[unit]
@@ -197,6 +203,24 @@ class Monitor:
         if probe.main is not None and probe.main.status == "gone":
             why = f" ({probe.main.reason})" if probe.main.reason else ""
             return self.mark_lost(f"unit {unit} main process is gone{why}")
+        return None
+
+    def _restart(self, unit: str, probe: UnitProbe) -> FlotillaError | None:
+        """If a service with a non-`no` restart policy exited and Docker would restart it, the sample is void."""
+        policy = self._plan.units[unit].restart
+        main = probe.main
+        if policy == "no" or main is None or main.status != "exited" or self._platform.caps.restart:
+            return None
+        code = main.exit_code
+        if policy in ("always", "unless-stopped") or (policy.startswith("on-failure") and code != 0):
+            return FlotillaError(
+                f"{unit}: service with restart={policy} exited (exit code {code}) and Docker would restart it; "
+                "flotilla does not restart during a run, so the sample is void",
+                stage="run",
+                category=ErrorCategory.SERVICE,
+                retryable=False,
+                service=unit,
+            )
         return None
 
     async def _renew_loop(self) -> None:

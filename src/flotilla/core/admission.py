@@ -26,8 +26,6 @@ def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
             yield f"{name}: deployment cannot keep stdin open (stdin_open)"
         if unit.memswap_limit is not None and not caps.memswap_limit:
             yield f"{name}: deployment cannot set memswap_limit"
-        if unit.restart != "no" and not caps.restart:
-            yield f"{name}: deployment cannot apply restart policy {unit.restart!r}"
         requested = unit.requirements
         if requested.storage_mb is not None and not caps.storage_limit:
             yield f"{name}: deployment cannot set storage_mb"
@@ -43,7 +41,6 @@ def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
             caps.require_filesystem(
                 unit.readonly_rootfs,
                 unit.tmpfs_mounts,
-                privileged=unit.privileged,
                 memory=unit.resources.memory,
                 volume_paths=tuple(m.mount_path for m in unit.mounts)
                 + tuple(m.mount_path for m in plan.external_mounts.get(name, ())),
@@ -52,8 +49,8 @@ def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
             )
         except ValueError as exc:
             yield f"{name}: {exc}"
-        if unit.security.declared and not caps.container_security:
-            yield f"{name}: deployment cannot apply container security options"
+        if options := sorted(unit.security.options - caps.security):
+            yield f"{name}: deployment cannot apply security options {options}"
         elif unit.uploads and (unit.context.uid, unit.context.gid) != (0, 0):
             dropped = sorted(cap for cap in caps.file_owner_needs if not unit.security.keeps(cap))
             if dropped:
@@ -67,12 +64,24 @@ def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
             yield f"{name}: UDP ports declared, but this deployment lacks link_udp"
         if missing := sorted(unit.devices - caps.devices):
             yield f"{name}: deployment does not support devices {missing}"
-        if unit.privileged and not caps.privileged_runtime:
-            yield f"{name}: deployment has no privileged runtime"
+        if unit.privileged and not caps.privileged:
+            yield f"{name}: deployment cannot run a privileged service"
+        if unit.sysctls and not caps.sysctls:
+            yield f"{name}: deployment cannot set sysctls {sorted(unit.sysctls)}"
+        if (unit.dns or unit.dns_search or unit.dns_opt) and not caps.dns:
+            yield f"{name}: deployment cannot configure the service's resolver (dns, dns_search, dns_opt)"
+        for message in caps.combination_errors(unit):
+            yield f"{name}: {message}"
     topology = network.topology(plan)
     if topology.linked() and (not caps.link or len(topology.members()) > caps.link_max_members):
         yield "deployment cannot connect this task's services"
     if any(plan.external_mounts.values()) and not caps.shared_volume:
         yield "deployment does not support external shared volumes"
+    if any(net.addresses for net in plan.networks.values()) and not caps.static_ip:
+        yield "deployment cannot give a service a fixed address (ipv4_address, ipv6_address)"
+    if any(net.ipam is not None for net in plan.networks.values()) and not caps.ipam:
+        yield "deployment cannot apply a network's own ipam configuration"
+    if any(v.driver is not None for v in plan.volumes) and not caps.volume_driver:
+        yield "deployment cannot apply a named volume's driver or driver_opts"
     if plan.volumes and not caps.shared_volume:
         yield "deployment does not support shared trial volumes"

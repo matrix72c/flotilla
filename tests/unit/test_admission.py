@@ -8,9 +8,9 @@ from typing import Any
 import pytest
 
 from flotilla.compose.normalize import KEEPALIVE, normalize
-from flotilla.compose.plan_task import PlanError
 from flotilla.core.admission import admission_errors
 from flotilla.platform.base import Capabilities
+from flotilla.platform.opensandbox.privileged import combination_errors
 from flotilla.testing.planning import plan_project
 
 
@@ -55,10 +55,14 @@ def test_udp_needs_link_udp(caps: Capabilities) -> None:
 def test_privileged_needs_runtime(caps: Capabilities) -> None:
     svc = {"k": {"image": "k", "privileged": True}}
     assert _errors(_project(svc), caps)
-    assert not _errors(_project(svc), replace(caps, privileged_runtime=True))
+    assert not _errors(_project(svc), replace(caps, privileged=True))
+    # A combination limit is the backend's: planning accepts it, the declared limit refuses it at admission.
     readonly = _project({"k": {"image": "k", "privileged": True, "read_only": True}})
-    with pytest.raises(PlanError, match="readonly_rootfs"):
-        plan_project(readonly)  # readonly rootfs on the privileged runtime is refused at planning
+    supported = replace(caps, privileged=True, readonly_rootfs=True, native_tmpfs=True)
+    assert not _errors(readonly, supported)
+    assert any(
+        "readonly_rootfs" in e for e in _errors(readonly, replace(supported, combination_errors=combination_errors))
+    )
 
 
 def test_volumes_need_shared_storage(caps: Capabilities) -> None:
@@ -80,13 +84,36 @@ def test_volumes_need_shared_storage(caps: Capabilities) -> None:
         ("stdin_open", True, True),
         ("memswap_limit", "128m", 128 * 1024**2),
         ("memswap_limit", -1, -1),
-        ("restart", "on-failure:3", "on-failure:3"),
+        ("dns", ["10.0.0.2"], ("10.0.0.2",)),
+        ("dns_search", "corp.example", ("corp.example",)),
+        ("sysctls", {"net.core.somaxconn": 1024}, {"net.core.somaxconn": "1024"}),
     ],
 )
 def test_independent_process_and_swap_requests(field: str, value: object, planned: object, caps: Capabilities) -> None:
     project = _project({"app": {"image": "a", "command": ["serve"], field: value}})
     plan = plan_project(project)
     assert getattr(plan.units["app"], field) == planned
-    assert any(field in error for error in admission_errors(plan, caps))
-    enabled: dict[str, Any] = {field: True}
+    capability = "dns" if field.startswith("dns") else field
+    assert any(capability in error for error in admission_errors(plan, caps))
+    enabled: dict[str, Any] = {capability: True}
     assert not list(admission_errors(plan, replace(caps, **enabled)))
+
+
+def test_addresses_ipam_and_volume_drivers_are_platform_dependent(caps: Capabilities) -> None:
+    mount = {"type": "volume", "source": "data", "target": "/db"}
+    project = _project(
+        {
+            "a": {"image": "a", "networks": {"n": {"ipv4_address": "10.5.0.5"}}, "volumes": [mount]},
+            "b": {"image": "b", "networks": ["n"], "volumes": [mount]},
+        },
+        networks={"n": {"ipam": {"config": [{"subnet": "10.5.0.0/16"}]}}},
+        volumes={"data": {"driver": "local", "driver_opts": {"type": "tmpfs", "device": "tmpfs"}}},
+    )
+    assert not project.rejected, project.findings
+    plan = plan_project(project)
+    assert plan.networks["n"].addresses == {"a": ("10.5.0.5",)}
+    assert plan.networks["n"].ipam == {"config": [{"subnet": "10.5.0.0/16"}]}
+    assert {v.key: v.driver_opts for v in plan.volumes if v.driver} == {"data": {"type": "tmpfs", "device": "tmpfs"}}
+    errors = list(admission_errors(plan, caps))
+    assert [e for e in errors if "fixed address" in e or "ipam" in e or "driver" in e] == errors and len(errors) == 3
+    assert not list(admission_errors(plan, replace(caps, static_ip=True, ipam=True, volume_driver=True)))

@@ -127,13 +127,15 @@ def test_volumes_long_syntax() -> None:
         ({"image": "a", "frobnicate": 1}, "services.app.frobnicate"),
         ({"image": "a", "networks": {"ghost": {}}}, "services.app.networks.ghost"),
         (
-            {"image": "a", "networks": {"default": {"ipv4_address": "10.0.0.5"}}},
+            {"image": "a", "networks": {"default": {"ipv4_address": "fd00::5"}}},
             "services.app.networks.default.ipv4_address",
         ),
         ({"image": "a", "environment": {"FROM_HOST": None}}, "services.app.environment.FROM_HOST"),
         ({"image": "a", "depends_on": {"ghost": {"condition": "service_started"}}}, "services.app.depends_on.ghost"),
         ({"image": "a", "healthcheck": {"interval": "bad"}}, "services.app.healthcheck"),
         ({"build": {"context": "."}}, "services.app.build"),
+        ({"image": "a", "sysctls": {"kernel.panic": 1}}, "services.app.sysctls.kernel.panic"),
+        ({"image": "a", "dns": ["resolver.local"]}, "services.app.dns"),
         ({}, "services.app"),  # no image
     ],
 )
@@ -158,7 +160,6 @@ def test_read_only_is_preserved_for_every_service() -> None:
         ({"driver_opts": {"com.docker.network.driver.mtu": "1400"}}, "driver_opts", "note"),
         ({"driver_opts": {"com.docker.network.bridge.enable_icc": "false"}}, "driver_opts", "reject"),
         ({"driver": "overlay"}, "driver", "reject"),
-        ({"ipam": {"config": [{"subnet": "10.5.0.0/16"}]}}, "ipam", "reject"),
         ({"external": True}, "external", "reject"),
     ],
 )
@@ -208,6 +209,7 @@ def test_equivalent_fields_are_recorded() -> None:
     )
     assert {
         "services.app.init",
+        "services.app.restart",
         "services.app.ports",
         "services.app.depends_on.main.restart",
         "services.app.networks.default.gw_priority",

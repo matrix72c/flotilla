@@ -223,9 +223,7 @@ Device = Literal["fuse", "kvm", "tun"]
 #: Every one of them. A runtime that cannot host a device refuses the create request carrying its
 #: extension, so a deployment is assumed to offer all three rather than measured for them.
 DEVICES: frozenset[Device] = frozenset({"fuse", "kvm", "tun"})
-#: Devices a task may request, by the device node it declares. They need the privileged runtime --
-#: including FUSE, for which the platform asks no special runtime, because flotilla writes the
-#: device extension per instance and only the privileged create path carries it.
+#: Devices a task may request, by the device node it declares.
 TaskDevice = Literal["fuse", "kvm", "tun"]
 TASK_DEVICE_PATHS: Mapping[str, TaskDevice] = {
     "/dev/fuse": "fuse",
@@ -285,6 +283,11 @@ ULIMIT_RANGES: Mapping[str, tuple[int, int]] = {"nofile": (1, 1_048_576), "nproc
 PIDS_LIMIT_RANGE = (1, 65_536)
 MAX_GROUP_ADD = 32
 MAX_GID = 2_147_483_647
+#: The security options a task may declare, each a separate deployment capability.
+SecurityOption = Literal["cap_add", "cap_drop", "no_new_privileges", "seccomp", "group_add", "ulimits", "pids_limit"]
+SECURITY_OPTIONS: frozenset[SecurityOption] = frozenset(
+    {"cap_add", "cap_drop", "no_new_privileges", "seccomp", "group_add", "ulimits", "pids_limit"}
+)
 
 
 @dataclass(frozen=True)
@@ -318,13 +321,18 @@ class SecurityOptions:
             raise ValueError("pids_limit is outside the supported range")
 
     @property
-    def narrows(self) -> bool:
-        """Changes capabilities, privilege or syscall filtering: not combinable with the privileged runtime."""
-        return bool(self.cap_drop or self.cap_add or self.no_new_privileges or self.seccomp_unconfined)
-
-    @property
-    def declared(self) -> bool:
-        return self.narrows or bool(self.group_add or self.ulimits or self.pids_limit is not None)
+    def options(self) -> frozenset[SecurityOption]:
+        """The options this declares, by the capability each needs."""
+        declared: dict[SecurityOption, object] = {
+            "cap_add": self.cap_add,
+            "cap_drop": self.cap_drop,
+            "no_new_privileges": self.no_new_privileges,
+            "seccomp": self.seccomp_unconfined,
+            "group_add": self.group_add,
+            "ulimits": self.ulimits,
+            "pids_limit": self.pids_limit is not None,
+        }
+        return frozenset(name for name, value in declared.items() if value)
 
     def keeps(self, capability: str) -> bool:
         """Whether the sandbox's root still holds `capability` once the declared changes apply."""
@@ -345,23 +353,22 @@ class Sandbox:
     tty: bool = False
     stdin_open: bool = False
     memswap_limit: int | None = None  # memory plus swap in bytes; -1 is unlimited
+    dns: tuple[str, ...] = ()
+    dns_search: tuple[str, ...] = ()
+    dns_opt: tuple[str, ...] = ()
+    sysctls: Mapping[str, str] = field(default_factory=dict)  # namespaced keys only
     requirements: EnvironmentRequirements = field(default_factory=EnvironmentRequirements)
     mounts: tuple[SharedVolume, ...] = ()
-    #: Runs on the privileged runtime: the unit's own privilege, or devices, which are only offered there.
     privileged: bool = False
     readonly_rootfs: bool = False
     tmpfs_mounts: tuple[TmpfsMount, ...] = ()
     shm_size_bytes: int | None = None  # None keeps the platform's default `/dev/shm`
-    devices: frozenset[TaskDevice] = frozenset()  # requires `privileged`
+    devices: frozenset[TaskDevice] = frozenset()
     security: SecurityOptions = NO_SECURITY
 
     def __post_init__(self) -> None:
         if not self.devices <= set(TASK_DEVICE_PATHS.values()):
             raise ValueError(f"unknown devices: {sorted(self.devices - set(TASK_DEVICE_PATHS.values()))}")
-        if self.devices and not self.privileged:
-            raise ValueError("devices require the privileged runtime")
-        if self.security.narrows and self.privileged:
-            raise ValueError("capability, privilege and seccomp options cannot be combined with the privileged runtime")
 
 
 @dataclass(frozen=True)

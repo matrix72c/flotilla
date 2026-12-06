@@ -501,7 +501,7 @@ class FakePlatform:
         )
         # The platform creates the directory a volume mounts when it is missing; the owner is the volume's declared
         # one when this instance's create declares ownership, else root.
-        klass = "privileged" if spec.privileged else "ordinary"
+        klass = "privileged" if spec.privileged or spec.devices else "ordinary"  # OpenSandbox's privileged runtime
         declared = klass in self.declared_ownership
         if self.shared_tree is not None:
             self.shared_tree.mount_dirs(spec.mounts, declared)

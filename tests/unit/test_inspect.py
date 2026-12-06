@@ -105,7 +105,7 @@ def test_targets_are_required_and_each_must_hold_a_task(tmp_path: Path) -> None:
         ("profiles: [test]", "profiles", False),
         ("command: !reset []", "!reset", False),
         ("hostname: worker", "gethostname()", True),
-        ("restart: always", "restart policy", True),
+        ("tty: true", "tty", True),
     ],
 )
 def test_inspect_reports_blockers_before_create(tmp_path: Path, field: str, message: str, reads_image: bool) -> None:

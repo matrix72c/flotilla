@@ -112,7 +112,7 @@ A run that is graded has status `scored` and carries the verifier's `rewards`, `
 | `infra` | a task script, or the built-in collect or verify, ran past its budget | `task` | `True` |
 | `infra` | a group could not be opened in time: the platform admitted no slot for it, or did not start it | `platform` | `True` |
 | `infra` | an `Infra` raised with `retryable=True`: the grading SDK saw a command or file channel fail | `platform` | `True` |
-| `infra` | a `FlotillaError` or `CleanupError` from the runtime | `task` when its category is `SERVICE`, a service of the task that did not come up or failed a required condition; else `platform` | `True` |
+| `infra` | a `FlotillaError` or `CleanupError` from the runtime | `task` when its category is `SERVICE`, a service of the task that did not come up or exited against its restart policy; else `platform` | `True` |
 | `infra` | an `Infra` raised without `retryable=True`, which is a script's default | `task` | `False` |
 | `infra` | any other exception; the flow logs it | the code that was executing: a task script, a harness, or the flow's own | `False` |
 | `invalid` | the task is at fault in a way only a sandbox could show: `ScriptError` (a script that fails to import or does not define one `async def <name>(ctx)`), `UnknownService`, an Actor `user` its service cannot resolve, a `verify.py` returning anything but `ctx.result(...)` | `task` | absent |

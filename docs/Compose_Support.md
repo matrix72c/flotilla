@@ -53,23 +53,18 @@ Harbor's explicit `docker_image` supersedes the resulting main image, and its ex
 | `x-*` | Equivalent (recorded only). Anchors are resolved first, so a surviving `x-` key is leftover metadata; Compose strips the service-, network- and volume-level extension fields itself |
 | `include`, others | Rejected |
 
-Top-level networks support `internal: true`. `driver` must be `bridge`, `ipam` must be empty or `{driver: default}` (the platform assigns addresses), and only the bridge name, MTU, and `gateway_mode_ipv4/ipv6` driver options are accepted. `external` networks and volumes are rejected because trials never share resources. Unused networks are dropped; a `default` network is created implicitly.
+Top-level networks support `internal: true`. `driver` must be `bridge`. An `ipam` other than empty or `{driver: default}` is platform-dependent (capability `ipam`; OpenSandbox assigns addresses itself and refuses it), and only the bridge name, MTU, and `gateway_mode_ipv4/ipv6` driver options are accepted. `external` networks and volumes are rejected because trials never share resources. Unused networks are dropped; a `default` network is created implicitly.
 
 ## Why a field is rejected
 
-Every rejection carries one of seven categories, which say what would have to change for the field to become supported. `normalize.py` holds the same category for every key and a test keeps the two in step.
+A field Flotilla does not support carries one of four categories, which say why. `normalize.py` holds the same category for every key and a test keeps the two in step. A field whose meaning a backend could honor is never here: it is platform-dependent, kept in the plan, and checked before any sandbox is created.
 
 | Category | Meaning | What would change it |
 |---|---|---|
-| `unimplemented` | Flotilla's own work; nothing outside it is missing | Implementing it here |
+| `unimplemented` | Flotilla's own work, not done yet | Implementing it here |
 | `out-of-scope` | A different job from orchestration; flotilla turns published images into sandboxes | Doing that job elsewhere, before preparation |
-| `platform-gap` | The task semantics are real, but the sandbox API has no request surface for them | The platform growing that surface |
-| `no-model` | A sandbox is one container in one isolation domain, so the field has no subject | Nothing; the field would stay rejected on any platform |
-| `unsafe` | Honoring it would remove the isolation the sandbox exists to provide | Nothing |
-| `not-reproducible` | It shares state across trials, which training requires to stay independent | Nothing |
-| `docker-internal` | A Docker mechanism with no meaning here; emulating it would invent a semantics | Nothing |
-
-A field marked `mixed` spans categories: some of its values belong in one, some in another. The whole field is rejected and carries the strictest of them, which is coarse but never wrong.
+| `isolation` | Honoring it would break the isolation each sandbox has from the others and from the host | Nothing |
+| `cross-run` | It shares state across runs, which every run keeps to itself | Nothing |
 
 ## Service keys
 
@@ -88,32 +83,31 @@ A field marked `mixed` spans categories: some of its values belong in one, some 
 | `secrets`, `configs` | See [Secrets and configs](#secrets-and-configs) |
 | `tmpfs`, `type: tmpfs` | Native memory mounts; requires verified `native_tmpfs`. Short syntax supports size/mode/uid/gid; long syntax supports size/mode. No directory emulation |
 | `shm_size` | `/dev/shm` capacity; requires the `sandbox-system-v1` filesystem dialect (rejected on upstream OpenSandbox). Counts against the same memory budget as tmpfs. Without it the platform default applies. See [OpenSandbox backend](backends/opensandbox.md#read-only-root-filesystems-tmpfs-and-shared-memory) |
-| `networks` | List or map with `aliases`. `gw_priority`/`priority` are equivalent: egress follows the sandbox policy. Static `ipv4_address`/`ipv6_address` are rejected |
+| `networks` | List or map with `aliases`. `gw_priority`/`priority` are equivalent: egress follows the sandbox policy. Static `ipv4_address`/`ipv6_address` are platform-dependent (capability `static_ip`; OpenSandbox refuses them) |
 | `network_mode` | Only `none`. `host`, `bridge`, `service:*`, and `container:*` are rejected |
 | `ports`, `expose` | Equivalent: nothing is published, and services on a shared network reach every port. Port ranges and protocols other than TCP/UDP are rejected; UDP requires the deployment's `link_udp` capability |
-| `restart` | Platform-dependent. Any policy other than `no` requires `restart`; OpenSandbox refuses it before creation |
+| `restart` | Supported on a backend that declares `restart`. Elsewhere (OpenSandbox) `always`, `unless-stopped`, `on-failure` and `on-failure:N` are accepted, services are not restarted, and the run is marked void if a service exits in a way Docker would have restarted |
 | `read_only` | Service root filesystem protection; `true` requires the `sandbox-system-v1` filesystem protocol. Independent of volume read-only flags |
-| `privileged` | Runs the service on the privileged runtime (`opensandbox.privileged_extensions`, e.g. sysbox): root holds all capabilities inside its own user namespace, which is not Docker privileged mode on the host (warning). A platform without a privileged runtime refuses the create. Read-only rootfs, tmpfs and `shm_size` are not available; writable trial volumes are opened as for devices |
+| `privileged` | Platform-dependent (capability `privileged`). OpenSandbox runs the service on its privileged runtime (`opensandbox.privileged_extensions`, e.g. sysbox): root holds all capabilities inside its own user namespace, which is not Docker privileged mode on the host. See [OpenSandbox backend](backends/opensandbox.md) for what that runtime cannot combine |
 | `hostname`, `container_name` | Both are names peers resolve. `hostname` also sets the service hostname and requires the `hostname` capability |
-| `extra_hosts` | Literal IPv4/IPv6 addresses only, in mapping or `name:address` list form. They resolve as declared, alongside the service names (on OpenSandbox, in the same `/etc/hosts` block); they are not filtered by network membership and do not go through the platform's address lookup. Reachability is still the egress policy's decision. `host-gateway` is rejected at the value level (`no-model`): a sandbox has no host to reach |
+| `extra_hosts` | Literal IPv4/IPv6 addresses only, in mapping or `name:address` list form. They resolve as declared, alongside the service names (on OpenSandbox, in the same `/etc/hosts` block); they are not filtered by network membership and do not go through the platform's address lookup. Reachability is still the egress policy's decision. `host-gateway` is rejected at the value level: a sandbox has no host to reach |
 | `links` | `service` or `service:alias`. The alias is published on a network both services are on; when they share none both join `default`. Unlike Docker, the alias is visible to every member of that network, not only the service that declared the link |
 | `volumes_from` | `service` or `service:ro`. The donor's declared mounts are added to this service, with `:ro` folded into each one's read-only flag. It does not follow the donor's own `volumes_from`, and a target this service already mounts is a conflict, rejected rather than silently replaced. `container:` is rejected: it names a Docker container outside the project |
 | `cpus`, `mem_limit`, `deploy.resources.limits.{cpus,memory}` | Supported; if both forms are given they must agree. Memory units are binary (`g` = GiB) |
 | `stop_signal`, `stop_grace_period` | Supported: stopping a service (separate-mode collect) sends the signal and waits out the grace period. A backend without `stop_signal` stops it its own way within the grace period (OpenSandbox: execd's interrupt) |
 | `init`, `labels`, `logging`, `pull_policy` | Equivalent (recorded only) |
-| `cap_drop`, `cap_add` | Capability names, with or without `CAP_`; `ALL` only in `cap_drop`. Sent per instance as `sandbox-system.io/cap-drop` and `cap-add` and echoed back for verification. Needs the `sandbox-system-v1` protocol: without it admission refuses the task, because ignoring a drop would let an exploit that should fail succeed and grade as solved. On the privileged runtime the only accepted `cap_add` is `NET_ADMIN` with `/dev/net/tun`; there the runtime, not the request, grants it. A drop that removes `SETUID` or `SETGID` leaves identity-routed requests for non-root users unavailable, so admission refuses a task that uploads files as a non-root user |
-| `security_opt` | `no-new-privileges` (`:` or `=`, optional `true`/`false`) and `seccomp=unconfined` (warning: syscall filtering off inside the sandbox). Anything else (`apparmor=`, `label=`, seccomp profile files) is rejected. Same protocol requirement and privileged-runtime exclusion as `cap_drop` |
+| `cap_drop`, `cap_add` | Capability names, with or without `CAP_`; `ALL` only in `cap_drop`. Each is platform-dependent (security capabilities `cap_drop`, `cap_add`): a deployment that cannot apply one refuses the task, because ignoring a drop would let an exploit that should fail succeed and grade as solved. A drop that removes `SETUID` or `SETGID` leaves identity-routed requests for non-root users unavailable, so admission refuses a task that uploads files as a non-root user |
+| `security_opt` | `no-new-privileges` (`:` or `=`, optional `true`/`false`) and `seccomp=unconfined` (warning: syscall filtering off inside the sandbox). Anything else (`apparmor=`, `label=`, seccomp profile files) is rejected. Platform-dependent (security capabilities `no_new_privileges`, `seccomp`) |
 | `group_add` | Numeric gids, at most 32, from 1 to 2147483647. Group names resolve inside the image and are rejected |
 | `ulimits` | `nofile` (1..1048576) and `nproc` (1..65536), one value or `soft` equal to `hard`; the platform applies a single value to both. Other limits are rejected |
 | `pids_limit` | 1..65536; `0` and `-1` (unlimited) are the same as not declaring one |
-| `sysctls` | Rejected (unsafe, mixed): namespaced sysctls (`net.*`, `kernel.shm*`, `fs.mqueue.*`) affect only this sandbox, but the rest reach the host and its neighbours; the whole field is rejected |
-| `dns`, `dns_search`, `dns_opt` | Rejected (docker-internal): the sandbox's resolver is the platform's, the API exposes no resolver configuration, and a task-supplied resolver would fight the egress policy |
+| `sysctls` | Namespaced keys (`net.*`, `fs.mqueue.*`, `kernel.shm*`, `kernel.msg*`, `kernel.sem`) are platform-dependent (capability `sysctls`; OpenSandbox refuses them). Any other key sets the host's kernel and is rejected at its path |
+| `dns`, `dns_search`, `dns_opt` | Platform-dependent (capability `dns`; OpenSandbox refuses them: the resolver is the platform's). `dns` takes IP addresses |
 | `platform`, `domainname` | Equivalent: the digest fixes the image platform (the config reader does not check OS/architecture); the domain name is recorded only |
 | `memswap_limit` | Platform-dependent memory-plus-swap limit in bytes, `-1` for unlimited or `0` for unset |
-| `pid`, `ipc`, `userns_mode`, `runtime`, `cgroup` | Rejected (no-model): one sandbox runs exactly one container, so `pid`/`ipc` sharing has no peer and the sandbox is already the isolation domain. The runtime and cgroup placement are deployment properties |
+| `pid`, `ipc`, `userns_mode`, `runtime`, `cgroup` | Rejected (isolation): sharing a namespace or cgroup joins the service to another or to the host, and the container runtime is the deployment's isolation boundary |
 | `tty`, `stdin_open` | Platform-dependent, independently: allocate a terminal or keep stdin open. `false` requests neither feature |
-| `devices` | Only `/dev/fuse`, `/dev/kvm` and `/dev/net/tun`, at the same path with `rwm` (the default). The service runs on the privileged runtime with the matching platform extension, written per instance so one service can hold a device without every sandbox carrying it; a runtime that cannot host the device refuses the create request carrying its extension. Read-only rootfs, tmpfs and `shm_size` are not available on that runtime. Trial volumes such a service mounts writable are opened to every identity (`chmod -R a+rwX` on everything below the top level except execd's own `opensandbox-execd` directory), because its root, in the runtime's user namespace, does not own storage created outside it. Other devices are rejected (unsafe) |
-| `cap_add` | Only `[NET_ADMIN]` together with `/dev/net/tun` (equivalent: root in the privileged runtime holds it in the sandbox network namespace). Other capabilities are rejected (unsafe) |
+| `devices` | `/dev/fuse`, `/dev/kvm` and `/dev/net/tun`, at the same path with `rwm` (the default), each platform-dependent on its own (capability `devices`). Other host devices are rejected: they would hand the service a device of the host. On OpenSandbox a device puts the service on the privileged runtime |
 | `extends`, `profiles`, `scale` | Rejected (unimplemented): each would expand into something the model already has — merged documents, or several sandboxes. The parser never expands `extends`, so it is reported by name rather than acted on |
 | Any other key, including `deploy` keys other than resource limits and `x-*` | Rejected |
 
@@ -133,6 +127,7 @@ A bind group referenced by one service, or read-only by every service, is upload
 - An upload target may nest inside a writable volume or tmpfs mount on the same service, the way Docker mounts a bind over a volume: the mount is up when the upload stage runs, and the file lands in the live mount. Nesting under a read-only mount, and a mount below an upload target, are rejected.
 - Symlinks and nonregular entries inside bind trees are rejected; a missing bind source is rejected rather than fabricated, since the platform would otherwise mount an empty directory over the target and a task whose files were never committed would grade as unsolvable. Hardlinks spanning independent bind roots are rejected. This is not a complete POSIX snapshot contract (extended attributes and ACL fidelity are not promised).
 - `/tmp` must stay writable (framework file transfers and the exec daemon write there), so a read-only mount on it is rejected.
+- A top-level named volume may give `driver` and `driver_opts`. Anything other than the default `local` driver without options is platform-dependent (capability `volume_driver`; OpenSandbox refuses it). Other top-level volume fields are rejected.
 - A named volume always starts empty. Docker copies the image content under the mount target into a fresh volume; flotilla does not, because emulating that means reading every service image and shipping its content with the release. `volume.nocopy: true` is therefore recorded as equivalent — it asks for what already happens. A task that needs content in a volume should bind-mount it from the task directory, where it is visible and versioned.
 
 A read-only-root sandbox gets Flotilla's own tmpfs at `/.flotilla` for BusyBox and transfer scratch, counted against its memory; `/.flotilla` is reserved on every service. See the [OpenSandbox backend](backends/opensandbox.md#read-only-root-filesystems-tmpfs-and-shared-memory) for deployment selection, supported syntax, limits and defaults.
