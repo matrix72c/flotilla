@@ -16,6 +16,18 @@ from flotilla.platform.base import Capabilities
 def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
     """Every way this deployment's capabilities fall short of the plan, per unit first, then the plan as a whole."""
     for name, unit in sorted(plan.units.items()):
+        if unit.non_root_image_user is not None and not caps.non_root_image_user:
+            yield f"{name}: deployment requires a root image, but image USER is {unit.non_root_image_user!r}"
+        if unit.hostname and not caps.hostname:
+            yield f"{name}: deployment cannot set hostname {unit.hostname!r} for gethostname()"
+        if unit.tty and not caps.tty:
+            yield f"{name}: deployment cannot allocate a tty"
+        if unit.stdin_open and not caps.stdin_open:
+            yield f"{name}: deployment cannot keep stdin open (stdin_open)"
+        if unit.memswap_limit is not None and not caps.memswap_limit:
+            yield f"{name}: deployment cannot set memswap_limit"
+        if unit.restart != "no" and not caps.restart:
+            yield f"{name}: deployment cannot apply restart policy {unit.restart!r}"
         requested = unit.requirements
         if requested.storage_mb is not None and not caps.storage_limit:
             yield f"{name}: deployment cannot set storage_mb"

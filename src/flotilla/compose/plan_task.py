@@ -54,6 +54,10 @@ class PlanError(ValueError):
     """The task cannot become a trial plan: a rejected field, an unusable image, a missing parameter."""
 
 
+class UnimplementedCompose(PlanError):
+    """A valid Compose feature the planner cannot implement; not a fault in the task."""
+
+
 class ImageConfigSource(Protocol):
     """Pins an image reference to a digest and reads that image's `config` section."""
 
@@ -90,9 +94,11 @@ def plan_task(
     """Resolve `task` from `task_dir` into a validated `TrialPlan`. Pure apart from `configs`,
     which reads a registry."""
     project = task.project
-    rejected = [f for f in (*task.findings, *project.findings) if f.kind == "reject"]
-    if rejected:
-        raise PlanError(f"{task.name} is rejected: " + "; ".join(f"{f.path}: {f.reason}" for f in rejected[:3]))
+    findings = (*task.findings, *project.findings)
+    # A task error takes precedence if the project also needs missing framework support.
+    for kind, error in (("reject", PlanError), ("unimplemented", UnimplementedCompose)):
+        if reasons := [f"{f.path}: {f.reason}" for f in findings if f.kind == kind]:
+            raise error(f"{task.name} is rejected: " + "; ".join(reasons[:3]))
     missing = sorted(set(project.services) - set(resources))
     if missing:
         raise PlanError(f"{task.name}: no resources resolved for {missing}")
@@ -198,7 +204,7 @@ def _meta(service: str, svc: Service, configs: ImageConfigSource) -> tuple[str, 
     """The service's image pinned to a digest, plus that image's own `Entrypoint` / `Cmd` /
     `WorkingDir` and the identity to run as.
 
-    An explicit Compose `user` makes the image `USER` irrelevant. A named identity is refused
+    Compose `user` sets the process identity; admission still needs the image USER. A named identity is refused
     rather than resolved: resolving it meant creating a container from the image and reading its
     `/etc/passwd`, which made planning a task require a Docker daemon and a full image pull for
     two numbers. A task that needs a specific identity writes it numerically.
@@ -207,11 +213,6 @@ def _meta(service: str, svc: Service, configs: ImageConfigSource) -> tuple[str, 
         raise PlanError(f"service {service} declares no image")
     image, config = configs.resolve(svc.image)
     image_user = str(config.get("User") or "")
-    if image_user not in ROOT_USERS:
-        raise PlanError(
-            f"service {service} has image USER {image_user!r}: the exec daemon is the sandbox entrypoint and "
-            "needs a root image; publish it with USER 0:0 and declare the application identity with Compose user"
-        )
     identity = svc.user if svc.user is not None else image_user or "0:0"
     if identity in ROOT_USERS:
         identity = "0:0"
@@ -222,8 +223,10 @@ def _meta(service: str, svc: Service, configs: ImageConfigSource) -> tuple[str, 
             f"service {service} runs as {identity!r}: a named user or group would have to be looked up inside "
             "the image; declare a numeric uid[:gid] with Compose user"
         ) from None
-    # The image USER is root (checked above), so it is parsed as 0:0 and the identity replaces it.
-    return image, replace(parse_config({**config, "User": "0:0"}), uid=uid, gid=gid)
+    return image, replace(
+        parse_config({**config, "User": f"{uid}:{gid}"}),
+        non_root_image_user=image_user if image_user not in ROOT_USERS else None,
+    )
 
 
 def _overlay(env: Mapping[str, str], overlay: Mapping[str, str]) -> dict[str, str]:
@@ -264,6 +267,11 @@ def _unit(
             start_interval_s=check.start_interval_s,
         ),
         restart=svc.restart,
+        non_root_image_user=meta.non_root_image_user,
+        hostname=svc.hostname,
+        tty=svc.tty,
+        stdin_open=svc.stdin_open,
+        memswap_limit=svc.memswap_limit,
         stop_signal=svc.stop_signal,
         stop_grace_s=svc.stop_grace_s,
         mounts=tuple(

@@ -9,9 +9,8 @@ from typing import Literal
 from flotilla.models.filesystem import TmpfsMount
 from flotilla.models.platform import NO_SECURITY, EnvironmentRequirements, SecurityOptions, TaskDevice
 
-Kind = Literal["note", "reject"]
+Kind = Literal["note", "reject", "unimplemented"]
 Condition = Literal["service_started", "service_healthy", "service_completed_successfully"]
-RestartPolicy = Literal["no", "always", "unless-stopped", "on-failure"]
 
 MAIN = "main"  # Harbor's agent service name (kept alive)
 
@@ -76,7 +75,7 @@ class Service:
     tmpfs: tuple[TmpfsMount, ...] = ()
     shm_size_bytes: int | None = None
     readonly_rootfs: bool = False
-    restart: RestartPolicy = "no"
+    restart: str = "no"
     stop_signal: str = "SIGTERM"
     stop_grace_s: float = 10.0
     privileged: bool = False
@@ -84,6 +83,9 @@ class Service:
     security: SecurityOptions = NO_SECURITY
     container_name: str | None = None
     hostname: str | None = None
+    tty: bool = False
+    stdin_open: bool = False
+    memswap_limit: int | None = None
     extra_hosts: Mapping[str, str] = field(default_factory=dict)  # name -> literal address
     udp_ports: tuple[int, ...] = ()
     resources: Mapping[str, str] = field(default_factory=dict)
@@ -106,7 +108,7 @@ class Project:
 
     @property
     def rejected(self) -> bool:
-        return any(f.kind == "reject" for f in self.findings)
+        return any(f.kind != "note" for f in self.findings)
 
 
 @dataclass(frozen=True)
@@ -120,3 +122,4 @@ class ImageMeta:
     workdir: str = "/"
     env: Mapping[str, str] = field(default_factory=dict)
     healthcheck: Healthcheck | None = None
+    non_root_image_user: str | None = None

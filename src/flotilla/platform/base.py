@@ -187,8 +187,14 @@ class Capabilities:
     tpu: bool = False
     supported_os: frozenset[str] = frozenset({"linux"})
 
-    #: Restarts a main process by its Compose `restart` policy. Without it, a main process that exits the way
-    #: Docker would restart voids the run.
+    # Process and identity. A Compose user override does not change the image entrypoint identity.
+    non_root_image_user: bool = False
+    hostname: bool = False
+    tty: bool = False
+    stdin_open: bool = False
+    memswap_limit: bool = False
+
+    #: Restarts a main process by its Compose `restart` policy.
     restart: bool = False
     #: `stop` sends the main process's `stop_signal`; without it the backend stops it its own way within the grace.
     stop_signal: bool = False

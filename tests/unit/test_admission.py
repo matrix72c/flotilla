@@ -70,3 +70,23 @@ def test_volumes_need_shared_storage(caps: Capabilities) -> None:
     )
     assert not _errors(project, caps)
     assert _errors(project, replace(caps, shared_volume=False))
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "planned"),
+    [
+        ("hostname", "worker", "worker"),
+        ("tty", True, True),
+        ("stdin_open", True, True),
+        ("memswap_limit", "128m", 128 * 1024**2),
+        ("memswap_limit", -1, -1),
+        ("restart", "on-failure:3", "on-failure:3"),
+    ],
+)
+def test_independent_process_and_swap_requests(field: str, value: object, planned: object, caps: Capabilities) -> None:
+    project = _project({"app": {"image": "a", "command": ["serve"], field: value}})
+    plan = plan_project(project)
+    assert getattr(plan.units["app"], field) == planned
+    assert any(field in error for error in admission_errors(plan, caps))
+    enabled: dict[str, Any] = {field: True}
+    assert not list(admission_errors(plan, replace(caps, **enabled)))

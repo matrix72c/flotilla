@@ -97,3 +97,21 @@ def test_targets_are_required_and_each_must_hold_a_task(tmp_path: Path) -> None:
         sources_of([str(empty)])
     with pytest.raises(ValueError, match="no task directory below"):
         sources_of(["not-a-directory"])
+
+
+@pytest.mark.parametrize(
+    ("field", "message", "reads_image"),
+    [
+        ("profiles: [test]", "profiles", False),
+        ("command: !reset []", "!reset", False),
+        ("hostname: worker", "gethostname()", True),
+        ("restart: always", "restart policy", True),
+    ],
+)
+def test_inspect_reports_blockers_before_create(tmp_path: Path, field: str, message: str, reads_image: bool) -> None:
+    path = _task(tmp_path, "test", compose=f"services:\n  main:\n    image: {APP}\n    {field}\n")
+    configs = FakeConfigs()
+    report = inspect_source(config(), path, configs)
+    assert not report.planned and not report.error
+    assert any(message in reason for reason in report.rejected)
+    assert bool(configs.reads) == reads_image

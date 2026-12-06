@@ -9,7 +9,7 @@ import pytest
 
 from flotilla.core import labels
 from flotilla.core.runtime import Monitor, MonitorSettings
-from flotilla.models.plan import ExecContext, RestartPolicy, TrialPlan, Unit
+from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import (
     Capabilities,
     ErrorCategory,
@@ -29,8 +29,8 @@ CTX = ExecContext(env={}, uid=0, gid=0, cwd="/")
 SETTINGS = MonitorSettings(ttl_s=3600, renew_before_s=1800)
 
 
-def _unit(restart: RestartPolicy = "no") -> Unit:
-    return Unit(image="x", resources=Resources(cpu="1", memory="1Gi"), context=CTX, command=("serve",), restart=restart)
+def _unit() -> Unit:
+    return Unit(image="x", resources=Resources(cpu="1", memory="1Gi"), context=CTX, command=("serve",))
 
 
 def _transient() -> FlotillaError:
@@ -60,7 +60,7 @@ async def _ready(
         pid = platform.main_pid(h.iid)
         assert pid is not None
         pids[name] = pid
-    monitor = Monitor(platform, clock, plan, handles, settings)
+    monitor = Monitor(platform, clock, handles, settings)
     monitor.start()
     return monitor, handles, pids
 
@@ -303,37 +303,6 @@ async def test_check_transient_query_recovers_within_budget(platform: FakePlatfo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("policy", "exit_code", "voided"),
-    [
-        ("always", 0, True),
-        ("unless-stopped", 0, True),
-        ("on-failure", 1, True),
-        ("on-failure", 0, False),
-        ("no", 1, False),
-    ],
-)
-async def test_check_restart_policy_exit(
-    platform: FakePlatform,
-    clock: ManualClock,
-    policy: RestartPolicy,
-    exit_code: int,
-    voided: bool,
-) -> None:
-    # A service exits and Docker would restart it: the sample is void (service, not retryable), not lost.
-    monitor, handles, pids = await _ready(platform, clock, _plan(web=_unit(policy), main=_unit()))
-    platform.finish_process(handles["web"].iid, pids["web"], exit_code)
-    err = await clock.run(monitor.check())
-    if voided:
-        assert isinstance(err, FlotillaError)
-        assert (err.category, err.retryable, err.service) == (ErrorCategory.SERVICE, False, "web")
-        assert monitor.lost is None  # not an infrastructure failure
-    else:
-        assert err is None
-    await monitor.stop()
-
-
-@pytest.mark.asyncio
 async def test_business_process_exit_without_restart_is_not_lost(platform: FakePlatform, clock: ManualClock) -> None:
     # A main process exit is in-task behavior (possibly caused by the agent), not an infrastructure failure.
     monitor, handles, pids = await _ready(platform, clock, _plan())
@@ -365,7 +334,7 @@ async def test_renewal_timing_is_clamped_to_the_ttl(
     caps: Capabilities, clock: ManualClock, settings: MonitorSettings
 ) -> None:
     """Out-of-order renewal values are clamped, not rejected: the config passes reaper values through raw."""
-    monitor = Monitor(FakePlatform(caps, clock=clock), clock, _plan(), {}, settings)
+    monitor = Monitor(FakePlatform(caps, clock=clock), clock, {}, settings)
     assert 0 < monitor._renew_margin < monitor._renew_before < monitor._ttl
 
 

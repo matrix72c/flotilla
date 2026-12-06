@@ -659,3 +659,18 @@ async def test_runtime_error_origin_follows_its_category(case: Case, category: E
     v = await case.play()
     infra(v, "environment", origin)
     assert v["reason"] == "FlotillaError: warehouse: did not come up"
+
+
+@pytest.mark.parametrize(
+    ("field", "origin"),
+    [
+        ("profiles: [day]", "flow"),
+        ("command: !override [other]", "flow"),
+        ("command: !reset []", "flow"),
+        ("profiles: [day]\n    pid: host", "task"),
+        ("command: !unknown []", "task"),
+    ],
+)
+async def test_compose_limit_is_not_a_task_fault(case: Case, field: str, origin: str) -> None:
+    case.edit("environment/docker-compose.yaml", "  desk-a:\n", f"  desk-a:\n    {field}\n")
+    assert (await case.rejected()).origin == origin

@@ -27,9 +27,8 @@ class ErrorCategory(StrEnum):
 
     The first 6 are categories backends map platform errors to; `LOST` and `SERVICE` are decided by the core at
     runtime: `LOST` is an infrastructure failure after readiness (retryable), `SERVICE` is the task's own fault --
-    service start failure, health check failure, a one-shot service exiting non-zero, or a service with a restart
-    policy exiting (not retryable, sample discarded). `SERVICE` (category) and `FlotillaError.service` (service
-    name) are different things.
+    service start failure, health check failure or a one-shot service exiting non-zero (not retryable).
+    `SERVICE` (category) and `FlotillaError.service` (service name) are different things.
     """
 
     RATE_LIMITED = "rate_limited"
@@ -342,6 +341,10 @@ class Sandbox:
 
     image: str  # repo@sha256:... once planned
     resources: Resources
+    hostname: str | None = None
+    tty: bool = False
+    stdin_open: bool = False
+    memswap_limit: int | None = None  # memory plus swap in bytes; -1 is unlimited
     requirements: EnvironmentRequirements = field(default_factory=EnvironmentRequirements)
     mounts: tuple[SharedVolume, ...] = ()
     #: Runs on the privileged runtime: the unit's own privilege, or devices, which are only offered there.
@@ -376,6 +379,7 @@ class MainProcess:
     env: Mapping[str, str]
     stop_signal: str = "SIGTERM"
     stop_grace_s: float = 10.0
+    restart: str = "no"
 
 
 MainStatus = Literal["created", "running", "exited", "gone"]

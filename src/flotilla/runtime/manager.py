@@ -210,7 +210,6 @@ class Manager:
                 run.monitor = Monitor(
                     self.platform,
                     self.clock,
-                    plan,
                     run.ready.handles,
                     self.cfg.monitor_settings(),
                 )
