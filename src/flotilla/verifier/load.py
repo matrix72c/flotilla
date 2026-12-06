@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import inspect
+import types
 from collections.abc import Awaitable, Callable
-from importlib.machinery import ModuleSpec, SourceFileLoader
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
-from uuid import uuid4
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from flotilla.verifier.ctx import Context
@@ -19,11 +17,11 @@ class ScriptError(ValueError):
 
 
 def load_script(path: Path, name: Literal["setup", "collect", "verify"]) -> Callable[[Context], Awaitable[Any]]:
-    module_name = f"_flotilla_{name}_{uuid4().hex}"
-    loader = SourceFileLoader(module_name, str(path))
-    spec = cast(ModuleSpec, spec_from_file_location(module_name, path, loader=loader))
-    module = module_from_spec(spec)
-    loader.exec_module(module)
+    # From its source, not through a loader: a loader caches bytecode beside the script, and every
+    # file of a task is part of its hash. `dont_inherit` keeps this module's own futures out of it.
+    module = types.ModuleType(f"_flotilla_{name}")
+    module.__file__ = str(path)
+    exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), module.__dict__)
     entry = getattr(module, name, None)
     if not inspect.iscoroutinefunction(entry):
         raise ScriptError(f"{path}: expected async def {name}(ctx)")
