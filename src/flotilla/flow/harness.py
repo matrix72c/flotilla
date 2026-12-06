@@ -21,6 +21,9 @@ class HarnessCapabilities:
     skills: bool = False
     mcp_transports: frozenset[str] = frozenset()  # "stdio", "sse", "streamable-http"
     mcp_headers: bool = False
+    #: Declarative only: planning does not refuse an Actor with a trajectory for a harness without it;
+    #: such a harness fails when it starts.
+    trajectory: bool = False
 
 
 @dataclass(frozen=True)

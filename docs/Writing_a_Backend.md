@@ -210,7 +210,11 @@ Never include raw response bodies, credentials, environment values, or command o
 
 ## Capabilities and the probe
 
-`Backend.capabilities` is where your backend narrows what a deployment may be asked for. It receives everything on, because a platform that cannot do something refuses the request, and takes away what your configuration rules out. It must never add a capability back.
+`Backend.capabilities` describes what the deployment can be asked for. For task resource requests,
+`storage_limit`, `gpus` (count), `gpu_types` (type selection) and `tpu` are opt-in; `supported_os`
+defaults to Linux. Declare a capability only if `create` can honor it using
+`InstanceSpec.requirements`. OpenSandbox uses these defaults. For the isolation and
+filesystem capabilities the deployment supplies, narrow them according to the selected protocol.
 
 `flotilla probe` measures isolation through your `Platform` and reports it through its output and exit status; it writes nothing. A check your backend cannot express must raise `NotImplementedError`, which the probe records as not-shown. Never fabricate a success. See the [deployment guide](Deployment.md#isolation-measurement).
 

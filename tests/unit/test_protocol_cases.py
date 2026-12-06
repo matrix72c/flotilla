@@ -151,6 +151,13 @@ def infra(verdict: dict[str, Any], phase: str, origin: str) -> None:
     assert "rewards" not in verdict
 
 
+async def test_storage_limit_is_a_platform_gap_before_create(case: Case) -> None:
+    case.harbor("exit 0")
+    verdict = await case.play(overrides={"environment": {"storage_mb": 128}})
+    infra(verdict, "environment", "platform")
+    assert "storage_mb" in verdict["reason"] and not case.platform.calls["create"]
+
+
 async def test_shared_and_separate_agree(case: Case) -> None:
     read = case.platform.read_file
 

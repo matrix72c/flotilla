@@ -18,6 +18,17 @@ def admission_errors(plan: TrialPlan, caps: Capabilities, *, disable_internet: b
     """Every way this deployment's capabilities fall short of the plan, per unit first, then the plan as a whole."""
     members = network.link_members(plan)
     for name, unit in sorted(plan.units.items()):
+        requested = unit.requirements
+        if requested.storage_mb is not None and not caps.storage_limit:
+            yield f"{name}: deployment cannot set storage_mb"
+        if requested.gpus and not caps.gpus:
+            yield f"{name}: deployment cannot request gpus"
+        if requested.gpu_types and not caps.gpu_types:
+            yield f"{name}: deployment cannot select gpu_types"
+        if requested.tpu is not None and not caps.tpu:
+            yield f"{name}: deployment cannot request a tpu"
+        if requested.os != "linux" and requested.os not in caps.supported_os:
+            yield f"{name}: deployment cannot select os {requested.os!r}"
         try:
             caps.require_filesystem(
                 unit.readonly_rootfs,

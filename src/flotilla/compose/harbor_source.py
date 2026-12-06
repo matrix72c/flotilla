@@ -22,6 +22,7 @@ def task_environments(
     """Resolve main and separate verifier contexts using Harbor's own inheritance rules."""
     try:
         raw = tomllib.loads(confined(path, "task.toml").read_text())
+        raw.pop("schema_version", None)
         config = TaskConfig.model_validate(raw)
         definitions = [
             load_environment(

@@ -37,6 +37,17 @@ def test_a_refused_field_is_reported_without_reaching_the_registry(tmp_path: Pat
     assert configs.reads == []  # nothing left the machine for a task already known to fail
 
 
+def test_separate_verifier_requirements_use_its_own_main(tmp_path: Path) -> None:
+    path = _task(
+        tmp_path,
+        "single",
+        toml=f'[environment]\ndocker_image="{APP}"\nos="linux"\n[verifier.environment]\ndocker_image="{APP}"\nstorage_mb=256',
+    )
+    report = inspect_source(config(), path, FakeConfigs())
+    assert not report.planned and not report.error
+    assert len(report.rejected) == 1 and "main: deployment cannot set storage_mb" in report.rejected[0]
+
+
 def test_an_unreadable_task_is_a_report_not_an_exception(tmp_path: Path) -> None:
     """One malformed task must not hide the rest of a set, so nothing raises."""
     root = tmp_path / "tasks"

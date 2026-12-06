@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from flotilla.models.filesystem import TmpfsMount
-from flotilla.models.platform import NO_SECURITY, SecurityOptions, TaskDevice
+from flotilla.models.platform import NO_SECURITY, EnvironmentRequirements, SecurityOptions, TaskDevice
 
 Kind = Literal["note", "reject"]
 Condition = Literal["service_started", "service_healthy", "service_completed_successfully"]
@@ -85,6 +85,7 @@ class Service:
     extra_hosts: Mapping[str, str] = field(default_factory=dict)  # name -> literal address
     udp_ports: tuple[int, ...] = ()
     resources: Mapping[str, str] = field(default_factory=dict)
+    requirements: EnvironmentRequirements = field(default_factory=EnvironmentRequirements)
 
 
 @dataclass(frozen=True)

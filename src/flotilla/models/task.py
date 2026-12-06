@@ -32,6 +32,9 @@ class ActorSpec:
     mcp_servers: tuple[MCPServerConfig, ...] = ()
     skills_dir: str | None = None
     skills: tuple[Path, ...] = ()  # directories in the task, uploaded into skills_dir before start
+    #: The Actor's initial conversation context (trajectory replay), a file in the task. A Harbor task's
+    #: root `trajectory.json` is its `main` Actor's; an `[[actors]]` entry names its own with `trajectory`.
+    trajectory: Path | None = None
 
 
 @dataclass(frozen=True)

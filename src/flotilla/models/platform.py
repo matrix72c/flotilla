@@ -131,6 +131,23 @@ class ExecOutcomeUnknown(FlotillaError):
 
 
 @dataclass(frozen=True)
+class TpuRequest:
+    type: str
+    topology: str
+
+
+@dataclass(frozen=True)
+class EnvironmentRequirements:
+    """Task requirements on the main sandbox, independent of deployment CPU and memory defaults."""
+
+    storage_mb: int | None = None
+    gpus: int | None = None
+    gpu_types: tuple[str, ...] = ()
+    tpu: TpuRequest | None = None
+    os: str = "linux"
+
+
+@dataclass(frozen=True)
 class Resources:
     """CPU / memory limits, passed to the platform verbatim without conversion."""
 
@@ -322,6 +339,7 @@ class Sandbox:
 
     image: str  # repo@sha256:... once planned
     resources: Resources
+    requirements: EnvironmentRequirements = field(default_factory=EnvironmentRequirements)
     mounts: tuple[SharedVolume, ...] = ()
     #: Runs on the privileged runtime: the unit's own privilege, or devices, which are only offered there.
     privileged: bool = False
