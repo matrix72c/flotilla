@@ -82,7 +82,7 @@ it is, which is the `origin` of the refusal:
 | | 3. Upload Skills | each Actor's Skills are unpacked as root under its `skills_dir`, before the agent starts | the platform file's limits |
 | | 4. Setup | `tests/setup.py(ctx)`, when the task has one | `timeouts.setup`, else `[verifier].timeout_sec` |
 | Acting | 5. Start the Actors | each Actor is bound -- `user` resolved to `uid:gid` in its service, `${VAR}` in its env and MCP servers filled --; the network is switched to the acting policy when it differs; every harness starts | the platform file's limits |
-| | 6. Wait for the Actors | the harnesses run concurrently; the first exception cancels the others | each Actor's `timeout_sec`, enforced by its harness |
+| | 6. Wait for the Actors | the harnesses run concurrently; the first exception cancels the others. At an Actor's `timeout_sec` the flow cancels its harness, stops every process the harness started in the service with confirmation, and records the Actor's end as `timeout`; the run goes on to be graded | each Actor's `timeout_sec`, enforced by the flow |
 | Grading | 7. Collect | the network is switched to the grading policy; `tests/collect.py(ctx)`, or Harbor's collect hooks and artifacts | `timeouts.collect`, else `[verifier].timeout_sec` |
 | | 8. Verify | in `separate` mode the run group is released and the verifier group opened first, its network switched; then `tests/verify.py(ctx)`, which reads the evidence with `ctx.artifact(name)` and must return `ctx.result(...)`, or Harbor's verifier, which in `separate` mode first puts the saved `artifacts/` back where they were collected from | `timeouts.verify`, else `[verifier].timeout_sec`; the verifier group's `build_timeout_sec` |
 | | 9. Verdict and release | `verdict.json` is written, then each group is released | the platform file's limits |
@@ -110,7 +110,6 @@ A run that is graded has status `scored` and carries the verifier's `rewards`, `
 | Status | When | `origin` | `retryable` |
 |---|---|---|---|
 | `infra` | a task script, or the built-in collect or verify, ran past its budget | `task` | `True` |
-| `infra` | a harness let a `TimeoutError` escape: an Actor ran past its `timeout_sec`, which the harness enforces | `harness` | `True` |
 | `infra` | a group could not be opened in time: the platform admitted no slot for it, or did not start it | `platform` | `True` |
 | `infra` | an `Infra` raised with `retryable=True`: the grading SDK saw a command or file channel fail | `platform` | `True` |
 | `infra` | a `FlotillaError` or `CleanupError` from the runtime | `task` when its category is `SERVICE`, a service of the task that did not come up or exited against its restart policy; else `platform` | `True` |
@@ -119,6 +118,11 @@ A run that is graded has status `scored` and carries the verifier's `rewards`, `
 | `invalid` | the task is at fault in a way only a sandbox could show: `ScriptError` (a script that fails to import or does not define one `async def <name>(ctx)`), `UnknownService`, an Actor `user` its service cannot resolve, a `verify.py` returning anything but `ctx.result(...)` | `task` | absent |
 
 The Actor reports a run collected before it ended travel with every verdict.
+
+An Actor that reaches its `timeout_sec` is not a failure: as in Harbor, the run is collected and
+graded, and the Actor's report says `timeout`. A harness returns `completed`, `max_turns` or
+`failed`; a `TimeoutError` a harness raises itself is that harness's failure like any other
+exception (`infra`, `origin = harness`, not retryable).
 
 Three rules hold in every end:
 
