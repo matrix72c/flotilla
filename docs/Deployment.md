@@ -92,7 +92,7 @@ A task exceeding `platform.link_max_members` is rejected before any create. A ta
 
 Use real native tasks covering multi-service networking, separate verifier roles, non-root applications, seeded private state, real tmpfs/readonly rootfs, hidden tests, artifact handoff and failure cleanup. They must pass foreground/background execution, timeout and repeated cancellation, binary transfer, service networking, and cleanup, verified with an independent observer that confirms the instances disappear; launch directories stay on shared storage until `flotilla gc` collects them. Agent evaluation and GPU training are separate checks, not consequences of a storage image build.
 
-`release()` and `close()` wait for confirmation; inspect `CleanupError.report`, since TTL is only a fallback. Independently confirm acceptance runs leave no owned instances, and that `flotilla gc` then collects their launch directories.
+A run's release and `client.close()` wait for confirmation; inspect `CleanupError.report`, since TTL is only a fallback. Independently confirm acceptance runs leave no owned instances, and that `flotilla gc` then collects their launch directories.
 
 ```sh
 flotilla gc --config myproject/platform.toml

@@ -1,4 +1,4 @@
-"""The nine steps of design 2.3 over one task."""
+"""One run of a task (design chapter 6): plan it, then open, Setup, Actors, collect, verify, `verdict.json`."""
 
 from __future__ import annotations
 
@@ -11,13 +11,19 @@ from time import monotonic
 from typing import Any, Literal
 
 from flotilla.compose.definition import load_definition, substitute
-from flotilla.compose.plan_task import DEFAULT_RESOURCES, EnvironmentResources, UnimplementedCompose
+from flotilla.compose.plan_task import (
+    DEFAULT_RESOURCES,
+    EnvironmentResources,
+    ImageConfigSource,
+    UnimplementedCompose,
+    plan_task,
+)
 from flotilla.compose.task import TaskError, load_environment
 from flotilla.compose.verifier import resolve_verifier_environment
 from flotilla.config import PlatformConfig
+from flotilla.core.admission import admission_errors
 from flotilla.core.waiting import Expired, within
-from flotilla.deployment import Deployment
-from flotilla.flow.harness import ActorReport, Harness, HarnessCapabilities
+from flotilla.flow.harness import ActorReport, ActorService, Harness, HarnessCapabilities
 from flotilla.flow.verdict import Origin, Phase, Verdict
 from flotilla.models.harbor import (
     BaselineNetworkPolicyConfig,
@@ -28,12 +34,12 @@ from flotilla.models.harbor import (
     TaskPaths,
 )
 from flotilla.models.plan import ExecContext, TrialPlan
-from flotilla.models.platform import ErrorCategory, ExternalPolicy, FlotillaError, SharedVolume
+from flotilla.models.platform import ErrorCategory, ExternalPolicy, FlotillaError, Resources, SharedVolume
 from flotilla.models.task import ActorSpec, TaskDefinition
 from flotilla.platform.base import Clock
 from flotilla.platform.clock import SystemClock
-from flotilla.runtime.client import Flotilla, with_options
-from flotilla.runtime.environment import Environment, Process, Service
+from flotilla.runtime.client import Fleet, with_options
+from flotilla.runtime.environment import Environment, Service
 from flotilla.runtime.types import CleanupError, OpenOptions
 from flotilla.verifier import Infra, Result
 from flotilla.verifier.ctx import Context, UnknownService
@@ -59,17 +65,17 @@ class _TaskFault(ValueError):
 
 @dataclass(frozen=True)
 class RunConfig:
-    """One run: the task, the run-level fields, and `config`, the run's own source of the task's configuration.
+    """One run's choices: the run-level fields, and `config`, the run's own source of the task's configuration.
 
     `config` is in `task.toml`'s shape; a field it writes replaces the task's field of the same name and
-    anything it leaves out keeps the task's value. The harness bindings are already resolved to one
-    harness per Actor.
+    anything it leaves out keeps the task's value. `harnesses` binds each Actor to one harness. Planning alone
+    may leave it empty, which skips the harness checks and mounts; a run refuses unless every Actor is bound.
+    Planning reads neither `run_id` nor `output_dir`.
     """
 
-    task: Path
     run_id: str
     output_dir: Path
-    harnesses: Mapping[str, Harness]  # Actor name -> harness; keys are exactly the task's Actors
+    harnesses: Mapping[str, Harness] = field(default_factory=dict)  # Actor name -> harness
     params: Mapping[str, str] = field(default_factory=dict)
     #: The size of every service whose task declares none.
     default_resources: EnvironmentResources = DEFAULT_RESOURCES
@@ -78,36 +84,57 @@ class RunConfig:
 
 
 @dataclass(frozen=True)
-class _Group:
-    """One container group: the plan `open` takes, and the environment section it was read from."""
+class Group:
+    """One container group of a run: the trial `open` creates, and the environment section it was read from.
 
-    plan: TrialPlan
+    `warnings` are the Compose fields the dialect kept with a remark, as `path: reason`.
+    """
+
+    trial: TrialPlan
     environment: EnvironmentConfig
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def services(self) -> dict[str, Resources]:
+        """Each service of the group and the size it opens with."""
+        return {name: unit.resources for name, unit in self.trial.units.items()}
+
+    @property
+    def build_timeout_sec(self) -> float:
+        """The budget for opening the group: its environment's `build_timeout_sec`."""
+        return self.environment.build_timeout_sec
 
 
 @dataclass(frozen=True)
-class _Plans:
+class Plan:
+    """A task planned for one run, with nothing created: the task as the run config wrote it, the group the
+    Actors run in and, in `separate` mode, the group grading opens."""
+
     definition: TaskDefinition  # with the `${VAR}` of the environment tables filled in
-    run: _Group
-    verifier: _Group | None  # `separate` mode only
+    run: Group
+    verifier: Group | None
     params: Mapping[str, str]
-    platform: PlatformConfig
+
+    @property
+    def groups(self) -> tuple[Group, ...]:
+        """The groups in the order a run opens them."""
+        return (self.run,) if self.verifier is None else (self.run, self.verifier)
 
 
-async def run(deployment: Deployment, fleet: Flotilla, config: RunConfig, *, clock: Clock | None = None) -> Verdict:
-    """Plan, run and grade the task; write `verdict.json` and return it.
+async def run(fleet: Fleet, plan: Plan, config: RunConfig, *, clock: Clock | None = None) -> Verdict:
+    """Run and grade a planned task; write `verdict.json` and return it.
 
     `clock` times the Actors' limits (tests pass a manual one); it defaults to the system clock.
 
-    A planning error raises `Refused` before anything is created and writes nothing. Cancellation cleans
-    up and writes nothing. The verdict is written before the container groups are released: a
-    failed release is a run error and does not change what was written.
+    A harness binding that leaves an Actor unbound raises `Refused` before anything is created and writes
+    nothing. Cancellation cleans up and writes nothing. The verdict is written before the container groups
+    are released: a failed release is a run error and does not change what was written.
     """
-    plans = _plan(deployment, config)
+    _require_bound(plan.definition, config.harnesses)
     (config.output_dir / "verdict.json").unlink(missing_ok=True)
     groups: list[Environment] = []
     try:
-        verdict = await _execute(fleet, config, plans, groups, clock or SystemClock())
+        verdict = await _execute(fleet, config, plan, groups, clock or SystemClock())
         config.output_dir.mkdir(parents=True, exist_ok=True)
         verdict.write(config.output_dir / "verdict.json")
     except BaseException as failure:
@@ -120,83 +147,93 @@ async def run(deployment: Deployment, fleet: Flotilla, config: RunConfig, *, clo
     return verdict
 
 
-def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
-    """Refuse everything that needs no sandbox, as `Refused`, before anything is created."""
-    platform = deployment.config
+def plan(platform: PlatformConfig, configs: ImageConfigSource, task: Path, config: RunConfig) -> Plan:
+    """Refuse everything that needs no sandbox, as `Refused`, before anything is created (design 6.3).
+
+    Reads the task directory and, through `configs`, each image's config; nothing else leaves the process.
+    """
     params = dict(config.params)
     try:
         definition = load_definition(
-            config.task, params=params, run_config=config.config, timeout_multiplier=config.timeout_multiplier
+            task, params=params, run_config=config.config, timeout_multiplier=config.timeout_multiplier
         )
     except TaskError as exc:
         raise Refused(str(exc)) from exc
-    actors = {actor.name: actor for actor in definition.actors}
-    if set(config.harnesses) != set(actors):
-        raise Refused(f"harnesses must bind each Actor once; this task's are {sorted(actors)}", origin="flow")
-    for name, actor in actors.items():
-        _check_capabilities(name, actor, config.harnesses[name].capabilities)
+    if config.harnesses:
+        _require_bound(definition, config.harnesses)
+        for actor in definition.actors:
+            _check_capabilities(actor.name, actor, config.harnesses[actor.name].capabilities)
     try:
         definition = _bound(definition, params)
     except KeyError as exc:
         raise Refused(f"environment: ${{{exc.args[0]}}} has no value in params and no default") from None
 
-    mounts = {actor.service: tuple(config.harnesses[actor.name].mounts) for actor in definition.actors}
+    mounts = {
+        actor.service: tuple(config.harnesses[actor.name].mounts)
+        for actor in definition.actors
+        if actor.name in config.harnesses
+    }
+    caps = platform.platform_capabilities()
     root = definition.path
-    task = definition.config
-    run = _group(
-        deployment,
-        definition,
-        params,
-        TaskPaths(root).environment_dir,
-        task.environment,
-        mounts,
-        config.default_resources,
-        implicit_main=definition.harbor_form,
-    )
-    if run.plan.agent_or_none is None and (definition.collect is None or definition.verify is None):
+    spec = definition.config
+
+    def group(directory: Path, environment: EnvironmentConfig, *, implicit_main: bool) -> Group:
+        return _group(
+            configs,
+            definition,
+            params,
+            directory,
+            environment,
+            mounts,
+            config.default_resources,
+            implicit_main=implicit_main,
+        )
+
+    acting = group(TaskPaths(root).environment_dir, spec.environment, implicit_main=definition.harbor_form)
+    if acting.trial.agent_or_none is None and (definition.collect is None or definition.verify is None):
         raise Refused(
             "the built-in collect and verify address the agent service `main`; a task that declares its own "
             "Actors writes tests/collect.py and tests/verify.py"
         )
     verifier = None
     if definition.environment_mode == "separate":
-        separate = resolve_verifier_environment(task, TaskPaths(root))
+        separate = resolve_verifier_environment(spec, TaskPaths(root))
         assert separate is not None, "separate mode always resolves a verifier environment"
-        verifier = _group(
-            deployment,
-            definition,
-            params,
-            separate.directory,
-            separate.config,
-            mounts,
-            config.default_resources,
-            implicit_main=True,
-        )
-        if task.verifier.environment is not None:
-            for name in task.verifier.environment.services:
-                if name not in verifier.plan.units:
+        verifier = group(separate.directory, separate.config, implicit_main=True)
+        if spec.verifier.environment is not None:
+            for name in spec.verifier.environment.services:
+                if name not in verifier.trial.units:
                     raise Refused(f"verifier.environment.services.{name}: the verifier group has no service {name!r}")
     # The opening policy is admission's; the acting and grading phases switch to theirs later, so check them here.
     # A separate verifier group is only ever graded in, so it opens with the grading policy.
-    declared = _phase_policy(task.environment)
+    declared = _phase_policy(spec.environment)
     if verifier is not None:
-        grading = _phase_policy(task.verifier, declared)
-        verifier = _Group(replace(verifier.plan, external=grading), verifier.environment)
-    forms = platform.platform_capabilities().external_forms
+        grading = _phase_policy(spec.verifier, declared)
+        verifier = replace(verifier, trial=replace(verifier.trial, external=grading))
     for phase, policy in (
-        ("agent", _phase_policy(task.agent, declared)),
-        ("verifier", _phase_policy(task.verifier, declared)),
+        ("agent", _phase_policy(spec.agent, declared)),
+        ("verifier", _phase_policy(spec.verifier, declared)),
     ):
-        if policy.mode not in forms:
+        if policy.mode not in caps.external_forms:
             raise Refused(
                 f"[{phase}] network_mode needs egress {policy.mode!r}, which this deployment cannot express",
                 origin="platform",
             )
-    return _Plans(definition, run, verifier, params, platform)
+    # Admission is the runtime's at open too; here it refuses what the deployment cannot create before anything is.
+    for each in (acting, verifier):
+        if each is not None and (refused := list(admission_errors(each.trial, caps))):
+            raise Refused(f"{each.trial.task}: " + "; ".join(refused), origin="platform")
+    return Plan(definition, acting, verifier, params)
+
+
+def _require_bound(definition: TaskDefinition, harnesses: Mapping[str, Harness]) -> None:
+    actors = sorted(actor.name for actor in definition.actors)
+    if sorted(harnesses) != actors:
+        raise Refused(f"harnesses must bind each Actor once; this task's are {actors}", origin="flow")
 
 
 def _group(
-    deployment: Deployment,
+    configs: ImageConfigSource,
     definition: TaskDefinition,
     params: Mapping[str, str],
     directory: Path,
@@ -205,8 +242,9 @@ def _group(
     default_resources: EnvironmentResources,
     *,
     implicit_main: bool,
-) -> _Group:
-    """One environment's Compose input resolved into the plan `open` would run, with this run's choices folded in."""
+) -> Group:
+    """One environment's Compose input resolved into the trial `open` would run, with this run's choices folded
+    in."""
     try:
         task = load_environment(
             definition.path,
@@ -221,17 +259,19 @@ def _group(
     except (ValueError, OSError, RuntimeError) as exc:
         raise Refused(f"environment: {exc}") from exc
     try:
-        plan = deployment.plan_environment(task, definition.path, default_resources=default_resources)
-        known = set(plan.units)
-        plan = with_options(
-            plan, OpenOptions(external_mounts={name: value for name, value in mounts.items() if name in known})
+        declared = {name: svc.resources for name, svc in task.project.services.items()}
+        trial = plan_task(task, definition.path, configs=configs, resources=default_resources.for_services(declared))
+        known = set(trial.units)
+        trial = with_options(
+            trial, OpenOptions(external_mounts={name: value for name, value in mounts.items() if name in known})
         )
-        plan.validate()
+        trial.validate()
     except UnimplementedCompose as exc:
         raise Refused(str(exc), origin="flow") from exc
     except ValueError as exc:
         raise Refused(f"{task.name} does not resolve to a consistent trial: {exc}") from exc
-    return _Group(plan, environment)
+    notes = (f"{f.path}: {f.reason}" for f in (*task.findings, *task.project.findings) if f.kind == "note")
+    return Group(trial, environment, tuple(notes))
 
 
 def _check_capabilities(name: str, actor: ActorSpec, capabilities: HarnessCapabilities) -> None:
@@ -292,9 +332,7 @@ def _bound(definition: TaskDefinition, params: Mapping[str, str]) -> TaskDefinit
     )
 
 
-async def _execute(
-    fleet: Flotilla, config: RunConfig, plans: _Plans, groups: list[Environment], clock: Clock
-) -> Verdict:
+async def _execute(fleet: Fleet, config: RunConfig, plans: Plan, groups: list[Environment], clock: Clock) -> Verdict:
     definition, out = plans.definition, config.output_dir
     task = definition.config
     budgets = _budgets(definition)
@@ -320,7 +358,7 @@ async def _execute(
         specs = [
             await _bind_actor(
                 environment.service(actor.service),
-                plans.run.plan.units[actor.service].context,
+                plans.run.trial.units[actor.service].context,
                 actor,
                 plans.params,
             )
@@ -399,9 +437,9 @@ def _phase_policy(
     return ExternalPolicy(mode="any")
 
 
-async def _open(fleet: Flotilla, group: _Group, run_id: str) -> Environment:
-    options = OpenOptions(request_id=run_id, startup_timeout=group.environment.build_timeout_sec)
-    return await fleet.open(group.plan, options)
+async def _open(fleet: Fleet, group: Group, run_id: str) -> Environment:
+    options = OpenOptions(request_id=run_id, startup_timeout=group.build_timeout_sec)
+    return await fleet.open(group.trial, options)
 
 
 async def _release(groups: list[Environment]) -> None:
@@ -451,20 +489,6 @@ async def _run_script(
     return await asyncio.wait_for(script(ctx), timeout)
 
 
-class _ActorService(Service):
-    """The service handle an Actor's harness gets: it records every process the harness starts, so the
-    flow can stop them when the Actor's time is up."""
-
-    def __init__(self, env: Environment, name: str) -> None:
-        super().__init__(env, name)
-        self.processes: list[Process] = []
-
-    async def start_process(self, *args: Any, **kwargs: Any) -> Process:
-        process = await super().start_process(*args, **kwargs)
-        self.processes.append(process)
-        return process
-
-
 async def _act(
     harness: Harness,
     actor: ActorSpec,
@@ -479,12 +503,12 @@ async def _act(
     (`Process.stop` reclaims the environment and raises when it cannot confirm); the Actor's end is
     `timeout` and the run goes on to be graded, as Harbor grades an agent that timed out.
     """
-    service = _ActorService(environment, actor.service)
+    service = ActorService(environment.service(actor.service))
     began = clock.monotonic()
     try:
         report = await within(clock, actor.timeout_sec, harness.run(actor, service, out / "actor" / actor.name))
     except Expired:
-        for process in service.processes:
+        for process in service._processes:
             await process.stop()
         report = ActorReport("timeout", clock.monotonic() - began)
     reports[actor.name] = report

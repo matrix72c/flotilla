@@ -12,6 +12,7 @@ from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.platform.base import ErrorCategory, FlotillaError
 from flotilla.registry import ImageConfigs
+from flotilla.runtime.client import Fleet
 from flotilla.runtime.manager import Manager
 from flotilla.runtime.types import OpenOptions
 from flotilla.testing.environments import FixtureRequest as RunRequest
@@ -26,7 +27,7 @@ async def test_release_confirms_deletion_without_waiting_for_other_environments(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         first = await open_fixture(fleet, RunRequest(task(), "first"))
         second = await open_fixture(fleet, RunRequest(task(), "second"))
         first_iid = (await first.info()).services[0].instance_id
@@ -45,7 +46,7 @@ async def test_release_timeout_retains_cleanup_and_repeated_wait_succeeds(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "slow-delete"))
         platform.set_latency("delete", 0.1)
         with pytest.raises(CleanupError) as error:
@@ -64,7 +65,7 @@ async def test_failed_deletion_is_reported_and_retried(
     cfg, platform, _ = deployment
     original = platform.delete
     fail = True
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "retry-delete"))
         iid = (await env.info()).services[0].instance_id
 
@@ -93,7 +94,7 @@ async def test_cancelled_release_waiter_does_not_cancel_deletion(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(task(), "cancel-delete"))
         platform.set_latency("delete", 0.05)
         waiter = asyncio.create_task(env.release())
@@ -110,18 +111,19 @@ async def test_cancelled_release_waiter_does_not_cancel_deletion(
 async def test_close_releases_the_image_config_reader(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree], monkeypatch: pytest.MonkeyPatch, started: bool
 ) -> None:
-    """`close()` releases the reader the client plans with, started or not; a second close is free."""
+    """`close()` releases the reader the client plans with, its runtime started or not."""
     cfg, _, _ = deployment
     images = ImageConfigs()
     monkeypatch.setattr(PlatformConfig, "image_configs", lambda self: images)
-    fleet = Flotilla(config=cfg)
+    client = Flotilla(cfg)
+    assert client._image_configs() is images
     connection = images._http()  # the client owns this pool; nothing is read over it here
     if started:
-        await fleet.start()
-    report = await fleet.close()
+        await client._fleet.start()
+    report = await client.close()
     assert report.clean
     assert connection.is_closed
-    assert await fleet.close() is report
+    assert await client.close() is report
 
 
 @pytest.mark.asyncio
@@ -131,7 +133,7 @@ async def test_terminate_one_service_leaves_sidecar_available(
     cfg, platform, _ = deployment
     plan = task()
     plan = replace(plan, units={**plan.units, "sidecar": plan.units["main"]})
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         env = await open_fixture(fleet, RunRequest(plan, "terminate"))
         main_iid = (await env.info()).services[0].instance_id
         await asyncio.gather(env.agent.terminate(), env.agent.terminate())
@@ -149,7 +151,7 @@ async def test_runtime_resource_override_reuses_the_same_plan(
 ) -> None:
     cfg, platform, _ = deployment
     artifact = task()
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         for cpu, memory in (("2", "4Gi"), ("4", "8Gi")):
             options = OpenOptions(request_id=f"resources-{cpu}", resources={"main": {"cpu": cpu, "memory": memory}})
             env = await fleet.open(artifact, options)

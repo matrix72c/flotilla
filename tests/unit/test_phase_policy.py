@@ -6,9 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from flotilla.deployment import Deployment
 from flotilla.flow.harness import HarnessCapabilities
-from flotilla.flow.run import Refused, RunConfig, _phase_policy, _plan
+from flotilla.flow.run import Refused, RunConfig, _phase_policy, plan
 from flotilla.models.harbor import AgentConfig, EnvironmentConfig, NetworkMode, VerifierConfig
 from flotilla.testing.config import config, config_data
 from flotilla.testing.harness import ScriptedHarness
@@ -30,12 +29,9 @@ def test_a_phase_egress_the_deployment_cannot_express_is_refused_before_create(t
     task = write_task(tmp_path / "t", image=APP, verifier=False, shared_verifier=True) / "ds" / "task-a"
     with (task / "task.toml").open("a") as toml:
         toml.write('\n[agent]\nnetwork_mode = "public"\n')
-    deployment = Deployment(config(opensandbox={**config_data()["opensandbox"], "network": {"link": "sandbox"}}))
-    deployment._image_configs = FakeConfigs()
-    harness = ScriptedHarness(
-        {}, FakePlatform(deployment.config.platform_capabilities()), capabilities=HarnessCapabilities()
-    )
-    run = RunConfig(task=task, run_id="r", output_dir=tmp_path / "out", harnesses={"main": harness})
+    platform = config(opensandbox={**config_data()["opensandbox"], "network": {"link": "sandbox"}})
+    harness = ScriptedHarness({}, FakePlatform(platform.platform_capabilities()), capabilities=HarnessCapabilities())
+    run = RunConfig(run_id="r", output_dir=tmp_path / "out", harnesses={"main": harness})
     with pytest.raises(Refused, match=r"\[agent\] network_mode") as refused:
-        _plan(deployment, run)
+        plan(platform, FakeConfigs(), task, run)
     assert refused.value.origin == "platform"

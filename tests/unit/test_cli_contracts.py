@@ -5,8 +5,7 @@ from pathlib import Path
 import pytest
 
 from flotilla.cli import _build_parser
-from flotilla.config import PlatformConfig
-from flotilla.deployment import load_env_file
+from flotilla.config import PlatformConfig, read_env_file
 from flotilla.storage_build import StorageBuildOptions, StorageBuildResult
 from flotilla.testing.config import config
 
@@ -20,17 +19,13 @@ def test_a_spec_touches_no_local_directory(tmp_path: Path) -> None:
     assert cfg.registry.config_cache == absent
 
 
-def test_env_is_literal_and_errors_never_echo_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("TEST_NATIVE_SECRET", raising=False)
+def test_env_is_literal_and_errors_never_echo_values(tmp_path: Path) -> None:
     path = tmp_path / "prepare.env"
     path.write_text("export TEST_NATIVE_SECRET='literal $HOME $(id)'\n")
-    load_env_file(path)
-    import os
-
-    assert os.environ["TEST_NATIVE_SECRET"] == "literal $HOME $(id)"
+    assert read_env_file(path) == {"TEST_NATIVE_SECRET": "literal $HOME $(id)"}
     path.write_text("TEST_NATIVE_SECRET='hidden secret\n")
     with pytest.raises(ValueError, match="line 1") as error:
-        load_env_file(path)
+        read_env_file(path)
     assert "hidden secret" not in str(error.value)
 
 

@@ -11,9 +11,9 @@ import pytest
 from flotilla.compose.model import ImageMeta
 from flotilla.compose.normalize import normalize
 from flotilla.compose.plan_task import EnvironmentResources, PlanError, synthesize_command
+from flotilla.compose.scan import scan
 from flotilla.compose.task import load_task
 from flotilla.core.admission import admission_errors
-from flotilla.inspect import scan
 from flotilla.platform.base import Capabilities
 from flotilla.testing.planning import APP, FakeConfigs, _caps, _task, plan, plan_project
 
@@ -44,7 +44,7 @@ def test_sibling_prefix_symlink_is_rejected_before_build(tmp_path: Path) -> None
         "image": APP,
         "volumes": [{"type": "bind", "source": "./escape", "target": "/data"}],
     }
-    findings = scan(normalize({"services": {"main": service}}), _caps(), env_dir=str(env))
+    findings = scan(normalize({"services": {"main": service}}), env_dir=str(env))
     assert any("escapes" in f.reason for f in findings if f.kind == "reject")
 
 
@@ -124,10 +124,10 @@ def test_a_named_identity_is_refused_rather_than_looked_up_in_the_image(tmp_path
 def test_client_configuration_snapshot_cannot_be_mutated_via_public_accessor() -> None:
     from pydantic import ValidationError
 
-    from flotilla import Flotilla
+    from flotilla.runtime.client import Fleet
     from flotilla.testing.config import config
 
-    fleet = Flotilla(config=config())
+    fleet = Fleet(config=config())
     with pytest.raises(ValidationError):
         fleet.config.transfer.scratch_dir = "/elsewhere"
     assert fleet.config.transfer.scratch_dir == "/tmp"

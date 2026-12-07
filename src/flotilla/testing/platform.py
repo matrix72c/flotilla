@@ -609,9 +609,39 @@ class FakePlatform:
         pid = f"p{self._pid_counter}"
         self._pid_counter += 1
         inst.processes[pid] = _Process(pid=pid, spec=proc)
+        if (refused := self._redirect(inst, proc)) is not None:
+            self.finish_process(handle.iid, pid, 1, refused)
         if attempt is not None:
             attempt.command_id = pid
         return pid
+
+    def _redirect(self, inst: _Instance, proc: ProcessSpec) -> str | None:
+        """Open `proc`'s redirections as the shell in front of it would, left to right: `stdin` must exist, and
+        `stdout` and `stderr` are created empty. Returns the shell's complaint when one cannot be opened; the
+        process then exits 1 without running, and nothing after the failed redirection is opened."""
+        if proc.stdin is not None and self.file(inst.iid, proc.stdin) is None:
+            return f"can't open {proc.stdin}: no such file"
+        for path in (proc.stdout, proc.stderr):
+            if path is None:
+                continue
+            shared = self._shared(inst.iid, path)
+            if shared is not None:
+                key, read_only = shared
+                tree = self.shared_tree
+                assert tree is not None
+                if read_only:
+                    return f"can't create {path}: read-only file system"
+                self.tree_contents[key] = b""
+                tree.files.add(key)
+                tree.modes[key] = "0644"
+                tree.owners[key] = f"{proc.uid}:{proc.gid}"
+                continue
+            try:
+                self._local_tmpfs(inst, path)
+            except FlotillaError:
+                return f"can't create {path}: read-only file system"
+            inst.files[path] = b""
+        return None
 
     async def start(self, handle: InstanceHandle) -> None:
         """Start `InstanceSpec.main` as a process record (`main_pid` names it; `finish_process` ends it)."""

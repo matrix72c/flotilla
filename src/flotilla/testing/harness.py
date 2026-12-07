@@ -1,4 +1,4 @@
-"""A scripted Actor on a real Service backed by the fake platform."""
+"""A scripted Actor on a real service handle backed by the fake platform."""
 
 from __future__ import annotations
 
@@ -7,11 +7,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from flotilla.flow.harness import ActorReport, EndReason, HarnessCapabilities
+from flotilla.flow.harness import ActorReport, ActorService, EndReason, HarnessCapabilities
 from flotilla.models.platform import SharedVolume
 from flotilla.models.task import ActorSpec
 from flotilla.platform.base import Clock
-from flotilla.runtime.environment import Service
 from flotilla.testing.platform import FakePlatform
 
 
@@ -58,9 +57,11 @@ class ScriptedHarness:
         self.mounts = mounts
         self.received: list[ActorSpec] = []
 
-    async def run(self, actor: ActorSpec, service: Service, out: Path) -> ActorReport:
+    async def run(self, actor: ActorSpec, service: ActorService, out: Path) -> ActorReport:
         self.received.append(actor)
-        env = service._env
+        # The Actor reaches the task's other services over the network; a script stands in for that through the
+        # environment behind its handle.
+        env = service._service._env
         iid = next(s.instance_id for s in (await env.info()).services if s.name == service.name)
         uid, gid = map(int, actor.user.split(":")) if actor.user else (None, None)
         process = await service.start_process(["scripted-actor"], uid=uid, gid=gid, env=actor.env, cwd=actor.workdir)

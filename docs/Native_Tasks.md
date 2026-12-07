@@ -83,56 +83,55 @@ closes; `flotilla gc` removes the launch directory, from a client that closed or
 ```python
 from pathlib import Path
 
-from myproject.deployment import PLATFORM
+from myproject.deployment import PLATFORM, harness_for
 
-from flotilla import Deployment, Flotilla
+from flotilla import Flotilla, RunConfig
 
-deployment = Deployment(PLATFORM)                  # once per process
 tasks = Path("/srv/datasets/example")
 
-async with Flotilla(config=PLATFORM) as fleet:     # one fleet per process
+async with Flotilla(PLATFORM) as client:            # one client per launch
     for task_dir in sorted(p.parent for p in tasks.rglob("task.toml")):
-        plan = deployment.plan(task_dir)           # local and synchronous
-        async with fleet.environment(plan) as env:
-            ...  # run the agent, then grade in the environment the task declares
+        run = RunConfig(run_id=task_dir.name, output_dir=Path("runs") / task_dir.name,
+                        harnesses={"main": harness_for(task_dir)})
+        verdict = await client.run(task_dir, run)   # plan, open, Actors, grading, verdict.json
 ```
 
 Which task directories to run, and how often, is your selection: duplicates stay duplicate attempts.
-The loop above is the runtime. `flotilla.flow.run` does the whole of one run over it — the Actors
-through a harness you supply, then collect, verify and `verdict.json`; see [Task flow](Task_Flow.md).
+A run plans the task, opens its environment, runs the Actors through the harness you supply, then
+collect, verify and `verdict.json`; see [Task flow](Task_Flow.md).
 
 ## Checking a dataset before spending GPU time
 
-Planning a task is pure and synchronous, so a whole dataset can be checked first:
+Planning a task is synchronous and creates nothing, so a whole dataset can be checked first:
 
 ```python
+check = RunConfig(run_id="check", output_dir=Path("unused"))   # no harnesses: the task alone
 for task_dir in sorted(p.parent for p in tasks.rglob("task.toml")):
-    plan = deployment.plan(task_dir)               # raises on a task that cannot run
+    plan = client.plan(task_dir, check)             # raises Refused on a task that cannot run
 ```
 
-Both `deployment.plan` and `flotilla inspect` read image configs through a digest cache, so checking
-a dataset also warms it: a digest names one config forever, and a second task naming the same image
-costs a dict lookup. A tag is resolved once per process, so a task naming the same tag twice reads
-one manifest.
+`client.plan` is the step every run takes first, so a task that plans here is one a run will open.
+It reads image configs through the client's digest cache, so checking a dataset also warms it: a
+digest names one config forever, and a second task naming the same image costs a dict lookup. A tag
+is resolved once per process, so a task naming the same tag twice reads one manifest.
 
-`flotilla inspect` is the same check as a command, for a shell script or a submit hook that has no
-client yet:
+`flotilla inspect` is the same check as a command, for a shell script or a submit hook:
 
 ```sh
-flotilla inspect /srv/datasets/example --config /srv/platform.toml
+flotilla inspect /srv/datasets/example --config /srv/platform.toml [--run-config run.toml]
 ```
 
-Arguments are task directories, or roots holding them; a nonzero exit means at least one task would
-not open, and `--out report.json` records each one with the fields that were refused. Making that a
+Arguments are task directories, or roots holding them; `--run-config` is a run config in `task.toml`'s
+shape, planned over every task as a run would apply it. A nonzero exit means at least one task would
+not open, and `--out report.json` records each one with why and whose the failure is. Making that a
 gate — refusing to submit a job whose dataset does not fully resolve — belongs to whatever submits
 your jobs; Flotilla provides the check and the exit code, not the policy.
 
 ## What a consumer may and may not do
 
 Consumers may pull the fixed runtime images normally. Missing assets and incompatible packages fail
-explicitly. Infrastructure and cleanup failures are not task scores: at the runtime they raise, and
-under `flotilla.flow.run` an infrastructure failure ends the run as an `infra` verdict, while a
-cleanup failure raises after the verdict is written. Reward interpretation belongs to the consumer.
+explicitly. Infrastructure and cleanup failures are not task scores: an infrastructure failure ends
+the run as an `infra` verdict, while a cleanup failure raises after the verdict is written. Reward interpretation belongs to the consumer.
 
 Installation, fake-platform tests, real platform behavior and GPU training are different
 verification scopes; passing one does not establish the others.

@@ -15,7 +15,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
@@ -24,6 +23,7 @@ from flotilla.platform.base import ErrorCategory, FlotillaError, Resources
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.fileroot import FileRoot
 from flotilla.platform.opensandbox import build
+from flotilla.runtime.client import Fleet
 from flotilla.testing.environments import FixtureRequest as RunRequest
 from flotilla.testing.environments import open_fixture
 
@@ -88,7 +88,7 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
         create_fields=cfg.opensandbox_settings().create_fields,
         group_extension=cfg.opensandbox_settings().group_extension,
     )
-    fleet = Flotilla(config=cfg)
+    fleet = Fleet(config=cfg)
     pending: asyncio.Task[Any] | None = None
     try:
         print("preparing_environment", flush=True)

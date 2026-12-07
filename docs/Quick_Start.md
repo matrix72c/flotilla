@@ -40,26 +40,42 @@ into its sandbox. Every image is named by digest or tag (`repo@sha256:...`, `rep
 pinned when planned) and must declare a root `USER`.
 See [Running tasks](Native_Tasks.md) for the task layout and binding rules.
 
-## 3. Execute
+## 3. Run
 
 ```python
 import asyncio
+import time
 from pathlib import Path
 
-from flotilla import Deployment, OpenOptions
+from flotilla import ActorReport, Flotilla, HarnessCapabilities, PlatformConfig, RunConfig
+
+
+class Whoami:
+    """A harness: what the Actor does, here one command in its service."""
+
+    capabilities = HarnessCapabilities()
+    mounts = ()
+
+    async def run(self, actor, service, out):
+        started = time.monotonic()
+        result = await service.exec(["id"], timeout=30)
+        print(result.stdout.decode())
+        return ActorReport("completed" if result.exit_code == 0 else "failed", time.monotonic() - started)
 
 
 async def main():
-    deployment = Deployment.from_toml("platform.toml")
-    tasks = Path("tasks")
-    roots = sorted(path.parent for path in tasks.rglob("task.toml"))
-    async with deployment.client() as fleet:
+    config = PlatformConfig.from_toml("platform.toml")
+    roots = sorted(path.parent for path in Path("tasks").rglob("task.toml"))
+    async with Flotilla(config) as client:
+        check = RunConfig(run_id="check", output_dir=Path("runs/check"))
         for task_dir in roots:
-            plan = deployment.plan(task_dir, OpenOptions(startup_timeout=900, lifetime=600))
-            async with fleet.environment(plan) as env:
-                result = await env.agent.exec(["id"], timeout=30)
-                print(result.stdout.decode())
-    assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
+            plan = client.plan(task_dir, check)  # creates nothing; raises Refused on a task that cannot run
+            print(task_dir, sorted(plan.run.services))
+        for task_dir in roots:
+            out = Path("runs") / task_dir.name
+            run = RunConfig(run_id=task_dir.name, output_dir=out, harnesses={"main": Whoami()})
+            verdict = await client.run(task_dir, run)
+            print(task_dir, verdict.status)
 
 
 asyncio.run(main())
@@ -69,28 +85,28 @@ Your own selection decides which task directories to run and how often, so dupli
 runs. The task files each service declares are uploaded before its services start.
 
 The environment starts services according to the task's dependency and healthcheck rules, using the
-resolved application UID/GID/env/cwd. This is the runtime. To run a whole task -- an agent through
-your harness, then the tests and a verdict -- use `flotilla.flow.run`; see
-[task flow](Task_Flow.md). Closing waits for confirmed cleanup. Infrastructure and cleanup failures
-are not task scores.
+resolved application UID/GID/env/cwd. The harness then runs the Actor; the tests grade what it left and
+the verdict goes to `verdict.json` under the run's `output_dir`; see [task flow](Task_Flow.md). Closing
+waits for confirmed cleanup. Infrastructure and cleanup failures are not task scores.
 
-## Commands and files
+## What a harness can do
 
-Once an environment is open, its service APIs remain available:
+A harness gets the handle of the service its Actor runs in:
 
 ```python
-await env.agent.exec(["ls", "-l", "/"], timeout=10)
-await env.agent.shell("printf '%s' hello > out.txt", cwd="/tmp", timeout=10)
-await env.agent.download_file("/tmp/out.txt", Path("out.txt"))
+await service.exec(["ls", "-l", "/"], timeout=10)
+await service.mkdir("/tmp/work", uid=1000, gid=1000)
+process = await service.start_process(["my-agent"], stdin="/tmp/task.md", stdout="/tmp/work/out.json")
+await service.download_file("/tmp/work/out.json", Path("out.json"))
 ```
 
-Only use writable paths the task declares. See [Runtime API](Runtime_API.md) for identities,
+Only use writable paths the task declares. See [the client API](API.md) for identities,
 timeouts, cancellation, background processes and `ExecOutcomeUnknown`.
 
 ## Next steps
 
 - [Running tasks](Native_Tasks.md): task layout, task files and `flotilla inspect`.
-- [Task flow](Task_Flow.md): `flotilla.flow.run` from planning to `verdict.json`.
+- [Task flow](Task_Flow.md): one run from planning to `verdict.json`.
 - [Integration guide](Integration_Guide.md): use Flotilla from an evaluation runner or RL framework.
 - [Configuration](Configuration.md): every field of the platform file.
 - [Compose support](Compose_Support.md): which Compose keys are supported.

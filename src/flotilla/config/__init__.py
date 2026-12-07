@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -17,7 +18,6 @@ from typing import TYPE_CHECKING, Any
 from pydantic import Field, ValidationError, model_validator
 
 from flotilla.backends import BUILTIN, Backend, BackendSettings, Pacing
-from flotilla.compose.plan_task import DEFAULT_RESOURCES, EnvironmentResources
 from flotilla.config.sections import (
     ConfigError,
     PlatformFacts,
@@ -49,10 +49,7 @@ from flotilla.platform.opensandbox.settings import OpenSandbox, OpenSandboxNetwo
 from flotilla.storage.sandbox import SandboxSettings, SandboxStorage
 
 if TYPE_CHECKING:
-    # Modules, not packages: importing this file must not pull the Compose parser in at runtime.
     from flotilla.compose.plan_task import ImageConfigSource
-    from flotilla.compose.task import HarborTask
-    from flotilla.models.plan import TrialPlan
 
 
 class PlatformConfig(_Model):
@@ -207,35 +204,6 @@ class PlatformConfig(_Model):
         """
         return backend_of(self.backend).image_configs(self.backend_settings, self)
 
-    def plan_for(
-        self,
-        task: HarborTask,
-        task_dir: Path,
-        configs: ImageConfigSource,
-        default_resources: EnvironmentResources = DEFAULT_RESOURCES,
-    ) -> TrialPlan:
-        """Resolve one task from `task_dir` into the plan `open` would run, under this deployment's shape.
-
-        The one place a task directory becomes a trial plan: `Deployment.plan_environment`, the
-        harbor adapter and `flotilla inspect` all land here, so a task that plans for one
-        plans for all of them. What one run decides -- resource overrides and external mounts --
-        is not folded in; `flotilla.runtime.client.with_options` applies it, both to a plan
-        resolved here and inside `open`.
-
-        Reads image configs through `configs` and nothing else remote. Pure otherwise, and
-        synchronous, so a caller can plan a whole dataset before spending a sandbox on any of it.
-        `default_resources` sizes every service whose task declares none; the caller's.
-        """
-        from flotilla.compose.plan_task import plan_task
-
-        declared = {name: svc.resources for name, svc in task.project.services.items()}
-        return plan_task(
-            task,
-            task_dir,
-            configs=configs,
-            resources=default_resources.for_services(declared),
-        )
-
     def platform_capabilities(self) -> Capabilities:
         """What this deployment may be asked for.
 
@@ -265,6 +233,22 @@ class PlatformConfig(_Model):
 
     def filesystem_settings(self) -> FilesystemSettings:
         return FilesystemSettings(self.opensandbox_settings().filesystem_protocol)
+
+    def bind_credentials(self, path: str | Path) -> None:
+        """Bind only this platform's credential variable from a literal KEY=value file (`read_env_file`).
+
+        Other lines are ignored, so one private file may also hold the caller's own keys, such as the variables
+        `registry.credential_envs` names. An existing, different value in the process environment is a
+        conflict, not overwritten.
+        """
+        name = self.backend_settings.credential_env
+        value = read_env_file(path).get(name, "")
+        if not value:
+            raise ValueError(f"credential file {path} does not set {name} (platform credential)")
+        existing = os.environ.get(name)
+        if existing is not None and existing != value:
+            raise ValueError(f"environment variable {name} conflicts with the credential file")
+        os.environ[name] = value
 
     def credential(self, environ: Mapping[str, str] | None = None) -> str:
         """Read the platform credential from the environment; the error names only the variable."""
@@ -336,6 +320,35 @@ class PlatformConfig(_Model):
         )
 
 
+def read_env_file(path: str | Path) -> dict[str, str]:
+    """Parse literal KEY=value assignments without touching the process environment.
+
+    No expansion and no sourcing: a value is what the line says, shell quoting removed. Errors name the line,
+    never a value.
+    """
+    values: dict[str, str] = {}
+    for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, sep, raw = line.partition("=")
+        key = key.strip()
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise ValueError(f"invalid environment assignment at line {number}")
+        try:
+            parts = shlex.split(raw, comments=True)
+        except ValueError:
+            raise ValueError(f"invalid environment quoting at line {number}") from None
+        if len(parts) > 1:
+            raise ValueError(f"quote whitespace in environment value at line {number}")
+        if key in values:
+            raise ValueError(f"duplicate environment variable {key} at line {number}")
+        values[key] = parts[0] if parts else ""
+    return values
+
+
 _BACKEND_NAME = re.compile(r"[a-z][a-z0-9_-]*")
 
 #: The in-tree backend table: registering a backend means adding it here.
@@ -354,7 +367,6 @@ def backend_of(name: str) -> Backend[Any]:
 __all__ = [
     "BACKENDS",
     "ConfigError",
-    "EnvironmentResources",
     "OpenSandbox",
     "OpenSandboxBackend",
     "OpenSandboxNetwork",
@@ -368,4 +380,5 @@ __all__ = [
     "StorageSandbox",
     "Transfer",
     "backend_of",
+    "read_env_file",
 ]

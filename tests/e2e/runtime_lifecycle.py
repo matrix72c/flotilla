@@ -20,7 +20,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter
@@ -29,6 +28,7 @@ from flotilla.platform.base import ErrorCategory, FlotillaError, SharedVolume
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.fileroot import FileRoot
 from flotilla.platform.opensandbox import build
+from flotilla.runtime.client import Fleet
 from flotilla.testing.environments import FixtureRequest as RunRequest
 from flotilla.testing.environments import open_fixture
 from tests.e2e.web_app_db import web_app_db
@@ -93,7 +93,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         """Read or change the work root through storage sandboxes, as `flotilla gc` does."""
         return await action(storage.files)
 
-    fleet = Flotilla(config=cfg)
+    fleet = Fleet(config=cfg)
     out: dict[str, Any] = {"started_at": datetime.now(UTC).isoformat(), "trial_ttl": 180, "checks": [], "instances": {}}
     launch: str | None = None
     pending: asyncio.Task[Any] | None = None

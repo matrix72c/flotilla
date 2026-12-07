@@ -155,7 +155,7 @@ def test_a_missing_secret_file_is_a_rejection_not_a_silent_empty_mount(tmp_path:
         tmp_path,
         compose="services:\n  main:\n    secrets: [db_password]\nsecrets:\n  db_password:\n    file: ./pass.txt\n",
     )
-    with pytest.raises(PlanError, match="not a file or directory"):
+    with pytest.raises(PlanError, match="does not exist"):
         plan(path)
 
 
@@ -401,7 +401,7 @@ volumes:
 def test_a_missing_upload_source_is_refused(tmp_path: Path) -> None:
     """The client reads the source directory itself, so it must exist where the plan is made."""
     path = task_dir(tmp_path, compose="services:\n  main:\n    volumes:\n      - ./conf:/etc/app:ro\n")
-    with pytest.raises(PlanError, match="is not a file or directory the client can read"):
+    with pytest.raises(PlanError, match="does not exist"):
         plan(path)
 
 
@@ -417,7 +417,7 @@ def test_a_missing_volume_source_is_refused(tmp_path: Path) -> None:
       - ./conf:/peer/conf
 """
     path = task_dir(tmp_path, compose=compose)
-    with pytest.raises(PlanError, match="is not a file or directory the client can read"):
+    with pytest.raises(PlanError, match="does not exist"):
         plan(path)
 
 

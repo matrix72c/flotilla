@@ -84,30 +84,41 @@ See [Running tasks](docs/Native_Tasks.md) for path binding and [Deployment](docs
 
 ```python
 import asyncio
+import time
 from pathlib import Path
 
-from flotilla import Deployment, OpenOptions
+from flotilla import ActorReport, Flotilla, HarnessCapabilities, PlatformConfig, RunConfig
+
+
+class Ping:
+    """A harness: the Actor's process, here one command in the Actor's service."""
+
+    capabilities = HarnessCapabilities()
+    mounts = ()
+
+    async def run(self, actor, service, out):
+        started = time.monotonic()
+        pong = await service.exec(["redis-cli", "-h", "cache", "ping"], timeout=30)
+        print(pong.stdout.decode().strip())
+        return ActorReport("completed" if pong.exit_code == 0 else "failed", time.monotonic() - started)
 
 
 async def main():
-    deployment = Deployment.from_toml("platform.toml")
-    plan = deployment.plan(Path("tasks/demo/redis"), OpenOptions(startup_timeout=600, lifetime=300))
-    async with deployment.client() as fleet:
-        async with fleet.environment(plan) as env:
-            pong = await env.service("cache").exec(["redis-cli", "ping"], timeout=30)
-            print(pong.stdout.decode().strip())
-    assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
+    config = PlatformConfig.from_toml("platform.toml")
+    async with Flotilla(config) as client:
+        run = RunConfig(run_id="demo-1", output_dir=Path("runs/demo-1"), harnesses={"main": Ping()})
+        verdict = await client.run(Path("tasks/demo/redis"), run)
+    print(verdict.status, verdict.rewards)
 
 
 asyncio.run(main())
 ```
 
-`Deployment.plan` resolves the task directory into the trial `open` runs, as a local computation,
-so a caller can check a whole set of tasks before spending a sandbox on any of it. `fleet.environment`
-opens the plan and releases it on exit. The task's own files are uploaded into each sandbox before
-its services start. This is the runtime. `flotilla.flow.run` wraps it into a whole run -- the Actors
-through a harness you supply, then collect, verify and `verdict.json`; see
-[task flow](docs/Task_Flow.md).
+`client.run` plans the task directory, opens one sandbox per service, uploads the task's own files
+before its services start, runs each Actor through the harness you supply, then collects, verifies,
+writes `verdict.json` and releases everything. `client.plan(task_dir, run_config)` is the planning
+step alone: a local computation, so a caller can check a whole set of tasks before spending a sandbox
+on any of it. See [task flow](docs/Task_Flow.md).
 
 ## Features
 
@@ -147,8 +158,8 @@ Then pick a path:
 
 - [Quick start](docs/Quick_Start.md): write a multi-service task and run it.
 - [Running tasks](docs/Native_Tasks.md): task layout, task files, and `flotilla inspect`.
-- [Task flow](docs/Task_Flow.md): `flotilla.flow.run` end to end -- the modules, the nine steps, verdicts and the grading SDK.
-- [Runtime API](docs/Runtime_API.md): execution, files, background processes, timeouts, cancellation, and errors.
+- [Task flow](docs/Task_Flow.md): one run end to end -- the modules, the nine steps, verdicts and the grading SDK.
+- [Client and harness API](docs/API.md): the client, the service handle a harness gets, timeouts, cancellation, and errors.
 - [Compose support](docs/Compose_Support.md): which Compose keys are supported, approximated, or rejected.
 
 **Operating a deployment**
@@ -159,7 +170,7 @@ Then pick a path:
 
 **Extending Flotilla**
 
-- [SDK surface](docs/SDK.md): what may be imported from `flotilla`, `flotilla.flow`, `flotilla.verifier` and `flotilla.testing`, and the stability commitments.
+- [SDK surface](docs/SDK.md): what may be imported from `flotilla`, `flotilla.verifier` and `flotilla.testing`, and the stability commitments.
 - [Integration guide](docs/Integration_Guide.md): use Flotilla from an evaluation runner or RL framework.
 - [Writing a backend](docs/Writing_a_Backend.md): support another sandbox platform.
 - [Architecture](docs/Architecture.md): internals and terminology.

@@ -13,11 +13,10 @@ from pathlib import Path
 from time import monotonic
 
 from flotilla.compose.definition import load_definition
-from flotilla.flow.harness import ActorReport, HarnessCapabilities
+from flotilla.flow.harness import ActorReport, ActorService, HarnessCapabilities
 from flotilla.models.harbor import EnvironmentPaths, TaskFileFilter, selected_directory
 from flotilla.models.platform import SharedVolume
 from flotilla.models.task import ActorSpec
-from flotilla.runtime.environment import Service
 from flotilla.verifier.harbor_compat import resolve_env_vars
 
 SOLUTION_DIR = "/solution"
@@ -33,7 +32,7 @@ class OracleHarness:
     def __init__(self, task_dir: Path) -> None:
         self.task_dir = task_dir
 
-    async def run(self, actor: ActorSpec, service: Service, out: Path) -> ActorReport:
+    async def run(self, actor: ActorSpec, service: ActorService, out: Path) -> ActorReport:
         started = monotonic()
         solution, solve = self.task_dir / "solution", self.task_dir / "solution" / "solve.sh"
         if not solve.is_file():

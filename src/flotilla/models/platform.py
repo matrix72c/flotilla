@@ -440,7 +440,10 @@ class ProcessSpec:
     """Process spec for one execution (foreground or background).
 
     The process environment is **exactly** `env`, without platform component env mixed in (the backend fills
-    in what is needed; see the backend docs).
+    in what is needed; see the backend docs). `stdin`, `stdout` and `stderr` name absolute paths in the instance
+    that the process's standard streams are redirected from and to, opened as the process's own identity the way
+    a shell's `<`, `>` and `2>` open them: a missing `stdin` ends the process before it runs, and an output file
+    is created or truncated. None keeps the stream the backend's.
     """
 
     argv: tuple[str, ...]
@@ -449,6 +452,9 @@ class ProcessSpec:
     cwd: str
     env: Mapping[str, str]  # complete process environment
     timeout_s: float | None  # required for exec; None for background processes
+    stdin: str | None = None
+    stdout: str | None = None
+    stderr: str | None = None
 
 
 @dataclass(frozen=True)

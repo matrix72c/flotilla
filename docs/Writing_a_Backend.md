@@ -204,6 +204,7 @@ Never include raw response bodies, credentials, environment values, or command o
 - `proc.timeout_s` also bounds the wait before the command is sent: when it passes unsent, raise a retryable `CAPACITY` error and leave `attempt.sent` unset. Once the command is sent, it starts again as the command's deadline. When it passes then, stop the process and confirm it stopped before returning `ExecResult(timed_out=True)`. If you cannot confirm, raise `ExecOutcomeUnknown`. Never retry a command that may have been sent.
 - Record progress in `attempt` when given: set `attempt.sent = True` once the request may have reached the platform, and `attempt.command_id` once the platform assigns an ID. Cancellation uses these to decide whether it must stop the command and confirm.
 - An explicit "busy, not accepted" rejection from the exec channel is `CommandBusy`. Use it only when the platform guarantees the command did not start.
+- `proc.stdin`, `proc.stdout` and `proc.stderr`, when set, are absolute paths in the instance the process's standard streams come from and go to, opened as `proc.uid:proc.gid` the way a shell's `<`, `>` and `2>` open them: a missing `stdin` ends the process with a nonzero exit before it runs, and an output file is created or truncated. OpenSandbox applies them in the outermost BusyBox shell of its wrapper.
 - `spawn` returns a process ID that `status`, `output` and `stop_process` accept; they are for processes other than the main one (an Actor's agent, a task script's). `status` returns `found=False` when the platform has no record, which the core treats as lost.
 - `output(handle, pid, nbytes)` returns the last `nbytes` of a background process's combined output. Diagnostics only: a failed read must surface as a normal `FlotillaError` (the core treats it as no output and never masks the original error with it).
 - `stop_process(handle, pid, timeout)` stops the process and everything it started and returns once it has exited; when that cannot be confirmed within `timeout`, raise `ExecOutcomeUnknown`, and the core gives the environment up. The toolkit's `confirm_stopped` does this for a platform that can only signal a command and read its status.
@@ -266,6 +267,7 @@ The opt-in real-platform contracts in `tests/contract/` currently construct Open
 - [ ] Every platform failure raised as `FlotillaError` with a deliberate category; create ambiguity reported as `TRANSIENT`.
 - [ ] Labels are filterable by `list`, and the deployment's declared `[platform].list_visibility_s` holds.
 - [ ] `exec` uses exact argv, identity, cwd, and environment; timeouts are confirmed stopped; `attempt` is updated.
+- [ ] `spawn` redirects `stdin`, `stdout` and `stderr` as the process's identity.
 - [ ] Only the requested volumes are mounted.
 - [ ] Egress policies and links are enforced, checked from inside the sandboxes on the real platform.
 - [ ] A real run ends with a clean cleanup report.

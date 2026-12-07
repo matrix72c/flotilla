@@ -27,6 +27,7 @@ from typing import Any, Protocol
 from flotilla.compose.image_meta import _identity, parse_config
 from flotilla.compose.layout import Layout, classify
 from flotilla.compose.model import MAIN, ImageMeta, Project, Service, VolumeDriver
+from flotilla.compose.scan import scan
 from flotilla.compose.task import HarborTask
 from flotilla.models.filesystem import unsized_tmpfs_bytes
 from flotilla.models.plan import (
@@ -104,7 +105,7 @@ def plan_task(
     """Resolve `task` from `task_dir` into a validated `TrialPlan`. Pure apart from `configs`,
     which reads a registry."""
     project = task.project
-    findings = (*task.findings, *project.findings)
+    findings = scan(project, env_dir=str(task.env_dir), extra=task.findings)
     # A task error takes precedence if the project also needs missing framework support.
     for kind, error in (("reject", PlanError), ("unimplemented", UnimplementedCompose)):
         if reasons := [f"{f.path}: {f.reason}" for f in findings if f.kind == kind]:

@@ -7,7 +7,7 @@
 | Task | A directory the run names: `task.toml`, an `environment/` Compose project, `instruction.md`, and `tests/` |
 | Trial plan | What a task resolves to: one unit per service, with its image, resources, mounts, uploads, network and dependencies |
 | Environment | One running instance of a task: a group of sandboxes, one per service |
-| Service | One Compose service; the main service is `env.agent`, others are sidecars |
+| Service | One Compose service: the one an Actor runs in, or a sidecar |
 | Trial | Flotilla's internal unit for one environment's sandboxes, labels, and lifecycle |
 | Launch | One running Flotilla client process; every resource it creates carries its launch ID |
 | Storage sandbox | A temporary sandbox of the storage image, mounting a directory of shared storage for the moments a process has to act on it directly: a trial creates one on its own trial directory to arrange a volume no unit's root can; `flotilla gc` creates one on the work root. Deleted as soon as its caller is done with it |
@@ -23,34 +23,42 @@
 
 ## Layers
 
-Bottom up; each layer may import the layers below it, and the import contracts in
-`pyproject.toml` (CI runs `lint-imports`) refuse the rest:
+Bottom up; each layer may import only the layers below it. The `layers` contract in `pyproject.toml`
+(CI runs `lint-imports`) enforces the order and places every top-level module, and four narrower
+contracts keep the rules the order alone does not:
 
-| Layer | What it owns | Enforced by |
-|---|---|---|
-| `models` | The vocabulary every layer passes around: plans, verification shapes, errors | `models is the bottom of the graph` |
-| `platform` | The sandbox contract: the `Lifecycle`, `Execution`, `Files` and `Network` protocols, composed into `Platform` by `platform.base`, the backends behind it, and the toolkit "exec + files" backends share (`platform.toolkit`: BusyBox, `SandboxRoot`) | `platform does not depend on core`, `only backends use the exec + files toolkit` |
-| `storage` | Where shared volumes live: the `Storage` protocol (a `FileRoot` keyed from the storage root, and mount descriptions) and its drivers; the work storage on OpenSandbox runs each file operation in a storage sandbox (`storage.sandbox`) | `storage depends only on the platform` |
-| `core` | Trial lifecycle: labels, renewal, reconciliation, cleanup, transfers | `core depends only on platform.base` |
-| `compose` | Task resolution: Compose project in, `TrialPlan` out; offline and stateless | `compose resolves tasks and nothing else`, `offline path (compose) does not call the platform` |
-| `runtime` | Admission, environment handles, monitoring, the maintenance loop | `runtime does not plan or grade tasks`, `runtime does not import adapters`, `runtime does not inspect` |
-| `config` | The platform spec; plans tasks lazily through `plan_for` | the `compose` and `runtime` contracts above, read from below |
-| `deployment` | The consumer entry point; wraps `config` in `plan`, `plan_environment`, clients, validation | `cli and testing are outermost` |
-| `verifier` | The grading SDK: what `tests/setup.py`, `collect.py` and `verify.py` import | `verifier does not depend on flow` |
-| `flow` | One task's run end to end: planning with the consumer's harnesses, the nine steps, the verdict | listed by the `core`, `models`, `compose` and `runtime` contracts |
-| cli, testing | Consumers of the whole stack; nothing internal imports them | same contract |
+| Layer | What it owns |
+|---|---|
+| `models`, `_io` | The vocabulary every layer passes around (plans, verification shapes, errors), and the owned thread work for local file I/O |
+| `platform`, `backends`, `registry`, `share` | The sandbox contract: the `Lifecycle`, `Execution`, `Files` and `Network` protocols, composed into `Platform` by `platform.base`; the backends behind it and the `Backend` protocol that builds one (`backends`); the registry client the built-in backend reads image configs with (`registry`); and the toolkit "exec + files" backends share (`platform.toolkit`: BusyBox, `SandboxRoot`) with the BusyBox binary it ships (`share`) |
+| `storage` | Where shared volumes live: the `Storage` protocol (a `FileRoot` keyed from the storage root, and mount descriptions) and its drivers; the work storage on OpenSandbox runs each file operation in a storage sandbox (`storage.sandbox`) |
+| `compose` | Task resolution: the task directory in, `TrialPlan` out; offline and stateless (contract `compose is offline`) |
+| `core` | Trial lifecycle: labels, renewal, reconciliation, cleanup, transfers, admission |
+| `config` | The deployment configuration (`PlatformConfig`): it builds the selected backend and the work storage, and states the settings `core` runs with |
+| `runtime` | The internal runtime of one launch (`runtime.client.Fleet`): open environments, their service handles, monitoring, the maintenance loop (contract `runtime does not plan tasks`) |
+| `verifier` | The grading SDK: what `tests/setup.py`, `collect.py` and `verify.py` import; it uses only the runtime's service handles |
+| `flow` | One task's run: planning (`flow.run.plan`), the nine steps, the harness boundary (`ActorService`), the verdict |
+| `client` | The public client `Flotilla`: one launch's `plan`, `run` and `close` |
+| `inspect` | `flotilla inspect`'s report: `client.plan` over a dataset |
+| `cli`, `testing`, `storage_build` | The outermost consumers: the commands, the downstream test doubles, and building the storage image; nothing internal imports them |
 
-Two edges are deliberately lazy rather than forbidden: `config` imports `compose` and
-`deployment` imports `compose.task` only inside the functions that need them, so importing a
-spec (for `flotilla gc` or metadata use) does not pull the Compose parser in.
+Two places sit off the order of design 9.2. `config` is a layer of its own between `core` and `runtime`,
+because the deployment configuration builds backends and storage and states `core`'s settings
+(`core.trial`, `core.runtime`, `core.labels`). The public client is a layer above `flow`, because it calls
+the flow, while the runtime keeps the internal client its environments belong to.
+
+Only `config` reaches a concrete backend or the registry client (contract `only config builds a backend`),
+and only backends and storage drivers use the exec + files toolkit (contract `only backends and storage
+drivers use the exec + files toolkit`).
 
 ## Components
 
 ```mermaid
 flowchart LR
-    Tasks[Task directory] --> Plan[PlatformConfig.plan_for: TrialPlan]
+    Tasks[Task directory] --> Plan[Flotilla.plan: flow.run.plan]
     Registry[(Registry image configs)] --> Plan
-    Plan --> Open[fleet.open]
+    Plan --> Run[Flotilla.run: flow.run.run]
+    Run --> Open[Fleet.open]
     Open --> Upload[Client uploads task files]
     Upload --> Platform[Platform protocol]
     Open --> API[Environment]
@@ -59,16 +67,13 @@ flowchart LR
     Core --> Platform
     Platform --> Backend[OpenSandbox]
     Platform --> Plugin[Backend plugins]
-    Flow[flow.run: one task's run] --> Plan
-    Flow --> Open
-    Flow --> API
-    Flow --> Verifier[verifier: grading SDK]
-    Harness[Consumer's harness] --> Flow
+    Run --> Verifier[verifier: grading SDK]
+    Harness[Consumer's harness] --> Run
 ```
 
-`compose` reads a task directory and resolves it into a `TrialPlan`: it loads the Compose project itself, normalizes it into Flotilla's supported subset with a finding per rejected field, and reads each image's config from the registry, pinning a tag to the digest it names. `compose/definition.py` reads the task's `task.toml` into a `TaskDefinition` — its Actors, its grading scripts and the checks that need no platform — which `flow` then plans per environment. `PlatformConfig.plan_for` is the single planning entry point — it binds a task to the platform's shape and resources — and `Deployment.plan` wraps it for consumers. This is a local computation, so it writes nothing and can be run over a whole dataset before any sandbox exists. A task graded in a separate verifier environment is two plans, opened one after the other. `flotilla.flow.run` drives the whole of one run over this stack -- planning with the consumer's harnesses, opening, the Actors, collect, verify, the verdict ([Task flow](Task_Flow.md)). See [Running tasks](Native_Tasks.md) for the task-file trust boundary.
+`compose` reads a task directory and resolves it into a `TrialPlan`: it loads the Compose project itself, normalizes it into Flotilla's supported subset with a finding per rejected field, checks the task's own files (`compose.scan`), and reads each image's config from the registry, pinning a tag to the digest it names. `compose/definition.py` reads the task's `task.toml` into a `TaskDefinition` — its Actors, its grading scripts and the checks that need no platform. `flow.run.plan` is the single planning entry point: it reads the definition with the run config, binds the harnesses, plans each group and admits it against the deployment, and `Flotilla.plan` and `Flotilla.run` both call it. This is a local computation, so it writes nothing and can be run over a whole dataset before any sandbox exists (`flotilla inspect`). A task graded in a separate verifier environment is two groups, opened one after the other. `flow.run.run` drives the rest of one run over the runtime -- opening, the Actors, collect, verify, the verdict ([Task flow](Task_Flow.md)). See [Running tasks](Native_Tasks.md) for the task-file trust boundary.
 
-`runtime` owns environment handles, monitoring, and cleanup; how many environments are open at once is the caller's decision, and the backend paces its own requests. Each client has one maintenance loop in a separate thread. Diagnostic callbacks use a bounded dispatcher thread; local file reads use owned thread work that is joined when the client closes.
+`runtime` owns environments, their service handles, monitoring, and cleanup, and opens environments only inside a run; how many environments are open at once is the caller's decision, and the backend paces its own requests. Each client has one maintenance loop in a separate thread. Diagnostic callbacks use a bounded dispatcher thread; local file reads use owned thread work that is joined when the client closes.
 
 `backends` defines the settings table and the `Backend` protocol; `BACKENDS` in the `flotilla/config` package selects the platform: the built-in OpenSandbox backend or another in-tree backend, and every caller (runtime, GC) constructs it through `PlatformConfig.build_platform`. The OpenSandbox backend runs few listings at a time and pauses for a growing interval after repeated failures, so a listing the platform keeps failing cannot hold the connections that create, get and renew need. See [Writing a backend](Writing_a_Backend.md).
 
@@ -86,4 +91,4 @@ The storage image is a scratch image with one pinned BusyBox, not a Compose exec
 
 GC uses two observations and list-visibility bounds to avoid collecting a live owner: a launch with a unit at either observation is alive and never a candidate, a failed listing abandons the round, and a live launch with no unit at both observations loses only its directory, which its next trial's mount creates again. Explicit GC handles abandoned resources after crashes; it is not a scheduler inside the runtime.
 
-Reading entry points: `flow/run.py`, `compose/definition.py`, `runtime/client.py`, `compose/plan_task.py`, `core/trial.py`, `core/reaper.py`, the protocol files `platform/lifecycle.py`, `platform/execution.py`, `platform/files.py`, `platform/network.py` and `platform/base.py`, and `platform/fileroot.py`. The public `flotilla.testing` package provides clocks, fake registries, a fake platform that models the shared tree but not a unit's own filesystem, and a task harness that drives a real environment through open, transfer and grading, for downstream contract tests; it ships in the wheel, and runtime packages never import it. See [the SDK surface](SDK.md) for what may be imported and the stability commitments, [the API](Runtime_API.md) for user contracts, [OpenSandbox](backends/opensandbox.md) for protocol details, and [integration guide](Integration_Guide.md) for the testing surface.
+Reading entry points: `client.py`, `flow/run.py`, `compose/definition.py`, `runtime/client.py`, `compose/plan_task.py`, `core/trial.py`, `core/reaper.py`, the protocol files `platform/lifecycle.py`, `platform/execution.py`, `platform/files.py`, `platform/network.py` and `platform/base.py`, and `platform/fileroot.py`. The public `flotilla.testing` package provides clocks, fake registries, a fake platform that models the shared tree but not a unit's own filesystem, and a task harness that drives a real environment through open, transfer and grading, for downstream contract tests; it ships in the wheel, and runtime packages never import it. See [the SDK surface](SDK.md) for what may be imported and the stability commitments, [the API](API.md) for user contracts, [OpenSandbox](backends/opensandbox.md) for protocol details, and [integration guide](Integration_Guide.md) for the testing surface.

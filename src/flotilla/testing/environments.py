@@ -6,8 +6,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
-from flotilla import Environment, Flotilla, OpenOptions
 from flotilla.models.plan import TrialPlan
+from flotilla.runtime.client import Fleet
+from flotilla.runtime.environment import Environment
+from flotilla.runtime.types import OpenOptions
 
 
 @dataclass
@@ -27,11 +29,11 @@ def options(request: FixtureRequest) -> OpenOptions:
     )
 
 
-async def open_fixture(fleet: Flotilla, request: FixtureRequest) -> Environment:
+async def open_fixture(fleet: Fleet, request: FixtureRequest) -> Environment:
     return await fleet.open(request.task, options(request))
 
 
 @asynccontextmanager
-async def environment(fleet: Flotilla, request: FixtureRequest) -> AsyncIterator[Environment]:
+async def environment(fleet: Fleet, request: FixtureRequest) -> AsyncIterator[Environment]:
     async with fleet.environment(request.task, options(request)) as env:
         yield env

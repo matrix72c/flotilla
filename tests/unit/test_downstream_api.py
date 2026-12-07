@@ -5,9 +5,10 @@ import pathlib
 
 import pytest
 
-from flotilla import EnvironmentResources, Flotilla
+from flotilla import EnvironmentResources
 from flotilla.config import PlatformConfig
 from flotilla.platform.base import ExecOutcomeUnknown, Resources
+from flotilla.runtime.client import Fleet
 from flotilla.testing.environments import FixtureRequest, open_fixture
 from flotilla.testing.planning import APP, FakeConfigs, _task, planned_environment
 from flotilla.testing.platform import FakePlatform, SharedTree
@@ -33,7 +34,7 @@ async def test_wait_timeout_is_not_a_stop_and_stop_confirms_exit(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         env = await open_fixture(fleet, FixtureRequest(task(), "process"))
         process = await env.agent.start_process(["sleep", "30"])
         with pytest.raises(TimeoutError):
@@ -52,7 +53,7 @@ async def test_waiter_cancellation_preserves_process_ownership(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         env = await open_fixture(fleet, FixtureRequest(task(), "cancel-wait"))
         process = await env.agent.start_process(["sleep", "30"])
         waiting = asyncio.create_task(process.wait())
@@ -70,7 +71,7 @@ async def test_stop_of_exited_process_confirms_without_side_effects(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         env = await open_fixture(fleet, FixtureRequest(task(), "process"))
         process = await env.agent.start_process(["sleep", "30"])
         iid = next(i for i in platform.iids() if platform.pids(i))
@@ -88,7 +89,7 @@ async def test_stop_after_record_loss_raises_and_releases_the_environment(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
     cfg, platform, _ = deployment
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         env = await open_fixture(fleet, FixtureRequest(task(), "process"))
         process = await env.agent.start_process(["sleep", "30"])
         iid = next(i for i in platform.iids() if platform.pids(i))
