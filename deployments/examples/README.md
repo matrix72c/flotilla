@@ -9,6 +9,8 @@ mkdir -p myproject
 cp deployments/examples/opensandbox.toml myproject/platform.toml
 ```
 
+[`docker.toml`](docker.toml) is the template for a local Docker daemon; it needs only a host directory and local images ([Docker backend](../../docs/backends/docker.md)). The steps below are for OpenSandbox.
+
 Before the first run:
 
 1. Set the server root and export the credential through the environment variable named in the TOML file. The backend adds `/v1` to the server root.

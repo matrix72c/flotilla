@@ -127,7 +127,7 @@ on any of it. See [task flow](docs/Task_Flow.md).
 - **Confirmed cleanup.** Every sandbox and directory is labeled with its owner. A lost create response is reconciled, a cleanup is clean only once every deletion it owns is confirmed, and `flotilla gc` collects what a crashed process left behind.
 - **No silent replays.** A command is never sent twice. `timed_out=True` means the remote process was confirmed stopped; if that cannot be confirmed, you get `ExecOutcomeUnknown` and the environment is retired.
 - **Built for many concurrent environments.** The caller decides how many environments are open at once; the backend paces its own create, delete and command requests, and the client renews sandboxes and applies per-service resource defaults for every environment it opens.
-- **Pluggable backends.** OpenSandbox is built in. Another backend lives in the source tree and is added to the `BACKENDS` table in the `flotilla/config` package; see [Writing a backend](docs/Writing_a_Backend.md).
+- **Pluggable backends.** OpenSandbox is built in, and a Docker backend runs tasks on a local Docker daemon for development and tests. Another backend lives in the source tree and is added to the `BACKENDS` table in the `flotilla/config` package; see [Writing a backend](docs/Writing_a_Backend.md).
 
 ## Get started
 
@@ -167,6 +167,7 @@ Then pick a path:
 - [Deployment guide](docs/Deployment.md): one-time setup of the storage image and feature enablement.
 - [Configuration reference](docs/Configuration.md): every field of a deployment spec.
 - [OpenSandbox backend](docs/backends/opensandbox.md): the execd protocol, storage/network mapping, and read-only rootfs, tmpfs and shared memory.
+- [Docker backend](docs/backends/docker.md): one container per service on a local daemon; what it maps and what it refuses.
 
 **Extending Flotilla**
 

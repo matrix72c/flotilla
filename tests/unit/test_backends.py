@@ -108,7 +108,7 @@ def test_backend_check_problems_reject_the_config(registered: FakeBackend) -> No
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"backend": "missing"}, "unknown backend 'missing'; in-tree: fake, opensandbox"),
+        ({"backend": "missing"}, "unknown backend 'missing'; in-tree: docker, fake, opensandbox"),
         ({"backend": "Bad Name"}, "backend must match"),
         ({"backends": {}}, "requires a \\[backends.fake\\] table"),
         ({"opensandbox": config_data()["opensandbox"]}, "\\[opensandbox\\] is set but backend = 'fake'"),

@@ -42,6 +42,7 @@ from flotilla.platform.base import (
     Platform,
     check_root_name,
 )
+from flotilla.platform.docker.backend import DockerBackend
 from flotilla.platform.opensandbox import ExecdSettings, NetworkSettings, StorageSettings
 from flotilla.platform.opensandbox.backend import OpenSandboxBackend
 from flotilla.platform.opensandbox.filesystem import FilesystemSettings
@@ -357,7 +358,7 @@ def read_env_file(path: str | Path) -> dict[str, str]:
 _BACKEND_NAME = re.compile(r"[a-z][a-z0-9_-]*")
 
 #: The in-tree backend table: registering a backend means adding it here.
-BACKENDS: dict[str, Backend[Any]] = {BUILTIN: OpenSandboxBackend()}
+BACKENDS: dict[str, Backend[Any]] = {BUILTIN: OpenSandboxBackend(), "docker": DockerBackend()}
 
 
 def backend_of(name: str) -> Backend[Any]:
