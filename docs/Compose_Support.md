@@ -23,15 +23,16 @@ task/
 
 | Key | Effect |
 |---|---|
-| `[task].name` | Task name (defaults to the directory name); used for `[resources.tasks.*]` |
+| `[task].name` | Task name (defaults to the directory name) |
 | `[environment].docker_image` | Image for `main`; required, since `build` is rejected |
 | `[environment].workdir` | `working_dir` of `main` |
 | `[environment].cpus` | CPU of `main` |
 | `[environment].memory` / `memory_mb` | Memory of `main` (set only one) |
-| `[environment].network_mode` | `"public"` or `"no-network"`; the latter opens every service with no external access while preserving their Compose networks |
+| `[environment].network_mode` | `"public"`, `"allowlist"` or `"no-network"`; `no-network` opens every service with no external access while preserving their Compose networks |
+| `[environment].allowed_hosts` | With `network_mode = "allowlist"`: the hosts, wildcards (`*.example.com`) and CIDRs a service may reach |
 | `[environment].allow_internet` | `false` selects `no-network`, `true` selects `public`. Explicit `network_mode` takes precedence; otherwise ignored when `allowed_hosts` is present |
 
-`OpenOptions(disable_internet=True)` and Harbor's `no-network` policy also remove external access at open. A caller or deployment default cannot relax it; only a phase policy can: `[agent].network_mode` or `[verifier].network_mode` set to `public` gives the services on non-internal networks the deployment's `[network].external` for that phase (`Environment.set_internet`). [Networking](#networking) describes the policy it sends.
+`[environment]` is the policy a group opens with. A phase that needs another one declares it in `[agent].network_mode` or `[verifier].network_mode` (with `allowed_hosts` for an allowlist), and `Environment.set_egress` gives the services on non-internal networks that phase's policy. A service the task keeps off the external network stays off. [Networking](#networking) describes the policy it sends.
 
 ## Reading a project
 
@@ -144,15 +145,15 @@ The upload path a secret takes follows the bind rules above: the target director
 
 ## Networking
 
-Services that share a Compose network can reach each other by service name, aliases, `hostname`, and `container_name`. Services on at least one non-`internal` network get the outbound policy from the deployment's `[network].external` while their phase is public; services only on internal networks, or with `network_mode: none`, never get outbound access. `OpenOptions.disable_internet=True` removes outbound access for every service. Multi-service tasks must stay within `[platform].link_max_members`.
+Services that share a Compose network can reach each other by service name, aliases, `hostname`, and `container_name`. Services on at least one non-`internal` network get their phase's egress policy; services only on internal networks, or with `network_mode: none`, never get outbound access. Multi-service tasks must stay within `[platform].link_max_members`.
 
-An offline policy is compiled to `defaultAction = "deny"` with no rule for the platform's resolver, so whether DNS stays reachable under it is the platform's own behavior, which Flotilla does not measure. This applies to task-level `no-network`, internal networks, Compose `none`, and the runtime option.
+An offline policy is compiled to `defaultAction = "deny"` with no rule for the platform's resolver, so whether DNS stays reachable under it is the platform's own behavior, which Flotilla does not measure. This applies to task-level `no-network`, internal networks and Compose `none`.
 
 Compose `network_mode: none` also excludes the service from peer links, so nothing is linked to it and its own policy admits no peer. It isolates service traffic while preserving platform management access; it does not remove the sandbox's network interface. See [OpenSandbox network configuration](backends/opensandbox.md#storage-and-network).
 
 ## Variable interpolation
 
-Interpolation supports `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}` and `$$` for a literal dollar, with references allowed inside a default. The host environment is never read: values come from `environment/.env`, from `CONTEXT_DIR` (the absolute environment directory), and from the values the caller supplies for the run — the deployment's `runtime_params` table and the caller's per-run parameters (the more specific wins). Interpolation happens once, at preparation or inspection; there is no deferred substitution at open time.
+Interpolation supports `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}` and `$$` for a literal dollar, with references allowed inside a default. The host environment is never read: values come from `environment/.env`, from `CONTEXT_DIR` (the absolute environment directory), and from the values the caller supplies for the run (`RunConfig.params`, or `OpenOptions.parameters`). Interpolation happens once, at preparation or inspection; there is no deferred substitution at open time.
 
 Three rules are stricter than Compose, each a case where Compose substitutes something the author did not write, so flotilla refuses the task rather than preparing a surprising one:
 

@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter, DeleteScope
-from flotilla.core.waiting import Aborted, Backoff, RateLimiter, brief, retrieve, step_towards, wait_all, within
+from flotilla.core.waiting import Aborted, Backoff, brief, retrieve, step_towards, wait_all, within
 from flotilla.platform.base import (
     Clock,
     ErrorCategory,
@@ -23,20 +23,6 @@ from flotilla.platform.base import (
 )
 
 log = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class ReaperSettings:
-    """The parts of `[limits]` and `[timeouts]` used by the reaper."""
-
-    create_rate: float = 5.0  # per second, process-wide
-    create_concurrency: int = 64
-    create_request_timeout_s: float = 60.0  # per create request; exceeding it is treated as an unknown outcome
-    close_timeout_s: float = 20.0
-
-    def __post_init__(self) -> None:
-        if self.create_rate <= 0 or self.create_concurrency < 1:
-            raise ValueError("create_rate must be > 0 and create_concurrency must be >= 1")
 
 
 @dataclass
@@ -66,15 +52,16 @@ class Reaper:
         clock: Clock,
         launch_id: str,
         deleter: Deleter,
-        settings: ReaperSettings,
+        *,
+        close_timeout_s: float = 60.0,
+        create_request_timeout_s: float = 60.0,
     ) -> None:
         self._platform = platform
         self._clock = clock
         self._launch_id = launch_id
         self._deleter = deleter
-        self._settings = settings
-        self._create_slots = asyncio.Semaphore(settings.create_concurrency)
-        self._create_rate = RateLimiter(clock, settings.create_rate)
+        self._close_timeout_s = close_timeout_s
+        self._create_timeout_s = create_request_timeout_s  # per create request; exceeding it is an unknown outcome
         self._trials: dict[str, _Trial] = {}
         self._reaping: set[asyncio.Task[None]] = set()
         self._closed = asyncio.Event()  # set by `close`: nothing more is created, in flight or queued
@@ -201,7 +188,7 @@ class Reaper:
         self._closed.set()
         for trial_id in list(self._trials):
             self.release(trial_id)
-        drained = await wait_all(self._clock, set(self._reaping), self._settings.close_timeout_s)
+        drained = await wait_all(self._clock, set(self._reaping), self._close_timeout_s)
         clean = drained and not self.unresolved
         if not drained:
             # Cancel in-flight creates too: the platform may have accepted them; leftovers carry launch labels for gc.
@@ -229,59 +216,42 @@ class Reaper:
             retryable=True,
         )
 
-    async def _admit(self) -> None:
-        """Acquire a create slot and wait for the rate limiter. Returns holding the slot; the caller releases it."""
-        await self._create_slots.acquire()
-        try:
-            await self._create_rate.acquire()
-        except BaseException:
-            self._create_slots.release()
-            raise
-
     async def _create(self, trial: _Trial, unit: str, spec: InstanceSpec) -> InstanceHandle:
-        """Admit, send and record one create. An unknown outcome is reconciled by labels."""
+        """Send and record one create. An unknown outcome is reconciled by labels. The backend paces itself."""
+        if trial.released.is_set() or self._closed.is_set():
+            raise self._not_sent(trial, "create")
         try:
-            await within(self._clock, None, self._admit(), abort=(trial.released, self._closed))
+            handle = await within(
+                self._clock,
+                self._create_timeout_s,
+                self._platform.create(spec),
+                abort=(self._closed,),
+            )
         except Aborted:
+            # The platform may have accepted a create whose answer was cut off: the sweep on release removes it.
+            self._uncertain(trial)
             raise self._not_sent(trial, "create") from None
-        try:
-            if trial.released.is_set() or self._closed.is_set():
-                raise self._not_sent(trial, "create")
-            try:
-                handle = await within(
-                    self._clock,
-                    self._settings.create_request_timeout_s,
-                    self._platform.create(spec),
-                    abort=(self._closed,),
+        except asyncio.CancelledError:
+            self._uncertain(trial)
+            raise
+        except Exception as exc:
+            ended = self._uncertain(trial)
+            if isinstance(exc, FlotillaError) and exc.category is not ErrorCategory.TRANSIENT:
+                # The platform reported a definite failure: do not recover it as success.
+                raise at_stage(exc, "create") from exc
+            failure = (
+                at_stage(exc, "create")
+                if isinstance(exc, FlotillaError)
+                else FlotillaError(
+                    f"create request outcome unknown: {exc!r}",
+                    stage="create",
+                    category=ErrorCategory.TRANSIENT,
+                    retryable=True,
                 )
-            except Aborted:
-                # The platform may have accepted a create whose answer was cut off: the sweep on release removes it.
-                self._uncertain(trial)
-                raise self._not_sent(trial, "create") from None
-            except asyncio.CancelledError:
-                self._uncertain(trial)
-                raise
-            except Exception as exc:
-                ended = self._uncertain(trial)
-                if isinstance(exc, FlotillaError) and exc.category is not ErrorCategory.TRANSIENT:
-                    # The platform reported a definite failure: do not recover it as success.
-                    raise at_stage(exc, "create") from exc
-                failure = (
-                    at_stage(exc, "create")
-                    if isinstance(exc, FlotillaError)
-                    else FlotillaError(
-                        f"create request outcome unknown: {exc!r}",
-                        stage="create",
-                        category=ErrorCategory.TRANSIENT,
-                        retryable=True,
-                    )
-                )
-            else:
-                trial.known.add(handle.iid)
-                return handle
-        finally:
-            self._create_slots.release()
-        # Reconciliation does not hold a create slot.
+            )
+        else:
+            trial.known.add(handle.iid)
+            return handle
         found = await self._reconcile(trial, unit, deadline=ended)
         if found is None:
             raise failure

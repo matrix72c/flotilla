@@ -25,7 +25,7 @@ The boundaries are import contracts in `pyproject.toml`:
 - Task definition knows neither harnesses nor platform. The two planning checks that need them --
   one harness per Actor and each within its harness's capabilities; the trial plan of each group --
   belong to the flow.
-- The runtime does not grade. Its one addition for the flow is `Environment.set_internet(enabled)`;
+- The runtime does not grade. Its one addition for the flow is `Environment.set_egress(policy)`;
   everything else the flow calls is the public [runtime API](Runtime_API.md).
 - The grading SDK never imports the flow: a task script sees a `Context` and raises `Infra`, nothing
   of `run`. Nothing below imports either: `models`, `platform`, `core`, `compose` and `runtime` are
@@ -86,14 +86,14 @@ it is, which is the `origin` of the refusal:
 | Phase | Step | What happens | Bounded by |
 |---|---|---|---|
 | Preparation | 1. Plan | Planning above | nothing to bound |
-| | 2. Open the run group | `fleet.open` with the run's `request_id` | admission by the platform's `admission_timeout`; start by the task's `build_timeout_sec` |
-| | 3. Upload Skills | each Actor's Skills are unpacked as root under its `skills_dir`, before the agent starts | the platform file's limits |
+| | 2. Open the run group | `fleet.open` with the run's `request_id` | one budget for the whole open: the task's `build_timeout_sec` |
+| | 3. Upload Skills | each Actor's Skills are unpacked as root under its `skills_dir`, before the agent starts | each command's timeout |
 | | 4. Setup | `tests/setup.py(ctx)`, when the task has one | `timeouts.setup`, else `[verifier].timeout_sec` |
-| Acting | 5. Start the Actors | each Actor is bound -- `user` resolved to `uid:gid` in its service, `${VAR}` in its env and MCP servers filled --; the network is switched to the acting policy when it differs; every harness starts | the platform file's limits |
+| Acting | 5. Start the Actors | each Actor is bound -- `user` resolved to `uid:gid` in its service, `${VAR}` in its env and MCP servers filled --; the network is switched to the acting policy when it differs; every harness starts | each command's timeout |
 | | 6. Wait for the Actors | the harnesses run concurrently; the first exception cancels the others. At an Actor's `timeout_sec` the flow cancels its harness, stops every process the harness started in the service with confirmation, and records the Actor's end as `timeout`; the run goes on to be graded | each Actor's `timeout_sec`, enforced by the flow |
 | Grading | 7. Collect | the network is switched to the grading policy; `tests/collect.py(ctx)`, or the built-in collect hooks and artifacts | `timeouts.collect`, else `[verifier].timeout_sec` |
 | | 8. Verify | in `separate` mode the run group is released and the verifier group opened first, its network switched; then `tests/verify.py(ctx)`, which reads the evidence with `ctx.artifact(name)` and must return `ctx.result(...)`, or the built-in verifier, which in `separate` mode first puts the saved `artifacts/` back where they were collected from | `timeouts.verify`, else `[verifier].timeout_sec`; the verifier group's `build_timeout_sec` |
-| | 9. Verdict and release | `verdict.json` is written, then each group is released | the platform file's limits |
+| | 9. Verdict and release | `verdict.json` is written, then each group is released | `runtime.close_timeout_s` |
 
 Setup, collect and verify each have their own budget: a run may replace any of the three with
 `timeouts`, and each phase that is not replaced keeps the task's `[verifier].timeout_sec`.
@@ -154,7 +154,7 @@ same `output_dir` is removed when the run starts, so none is left behind.
 | Input | Shape | Effect |
 |---|---|---|
 | Task directory | `task.toml`, `instruction.md`, `environment/`, `tests/` | the task as written |
-| `params` | names to strings | fill `${VAR}` and `${VAR:-default}` in the Compose files and the `env` tables of `[environment]`, `[verifier]` and the verifier environment, each Actor's env and its MCP servers; the platform's `runtime_params` come first, `RunConfig.params` over them |
+| `params` | names to strings | fill `${VAR}` and `${VAR:-default}` in the Compose files and the `env` tables of `[environment]`, `[verifier]` and the verifier environment, each Actor's env and its MCP servers |
 | `overrides` | tables in `task.toml`'s own shape | merged over the task: tables key by key, lists of named tables by name, anything else replaced; `overrides.actors` merges by name and neither adds nor renames an Actor |
 | `timeout_multiplier` | a positive number | multiplies `[agent].timeout_sec`, `[verifier].timeout_sec`, each collect hook's timeout and `build_timeout_sec`; no limit stays no limit |
 | `timeouts` | `setup`, `collect`, `verify` to a positive number of seconds | the budget of that one phase, in place of `[verifier].timeout_sec`; a phase not named keeps the task's value. It changes no file and no table, so `task_hash` is the same with or without it |

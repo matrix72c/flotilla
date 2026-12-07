@@ -111,9 +111,9 @@ Validation errors are reported with the field path (`backends.mycloud.region: Fi
 A backend satisfies the `Backend` protocol in [`flotilla/backends.py`](../src/flotilla/backends.py); there is no base class to inherit:
 
 ```python
-from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from flotilla.backends import DEFAULT_PACING, Pacing
 from flotilla.config import PlatformConfig
 from flotilla.platform.base import Capabilities, Clock, Platform
 from flotilla.registry import ImageConfigs
@@ -128,14 +128,17 @@ class MyCloudBackend:
     settings_model = MyCloudSettings
 
     def check(self, settings: MyCloudSettings, cfg: PlatformConfig) -> list[str]:
-        if cfg.network.external == "any":
-            return ["mycloud cannot express network.external = any; use an allowlist"]
+        if cfg.storage.volumes != "pvc":
+            return ["mycloud mounts shared storage only from a pvc claim"]
         return []
 
     def image_configs(self, settings: MyCloudSettings, cfg: PlatformConfig) -> ImageConfigSource:
         # MyCloud images live in a registry, so the built-in reader serves; a backend with its
         # own image store returns its own reader instead.
         return ImageConfigs(credentials=cfg.registry.credentials(), store=cfg.registry.config_cache)
+
+    def pacing(self, settings: MyCloudSettings) -> Pacing:
+        return DEFAULT_PACING  # or the table this backend defines, e.g. Pacing(create=..., exec=...)
 
     def build(
         self,
@@ -145,7 +148,7 @@ class MyCloudBackend:
         clock: Clock,
         credential: str,
         caps: Capabilities,
-        command_gate: Callable[[], Awaitable[None]] | None = None,
+        pacing: Pacing,
     ) -> Platform:
         return MyCloudPlatform(
             endpoint=settings.endpoint,
@@ -154,16 +157,16 @@ class MyCloudBackend:
             storage=cfg.storage_settings(),
             caps=caps,
             clock=clock,
-            command_gate=command_gate,
-            create_timeout_s=cfg.timeouts.create_request,
+            pacing=pacing,
         )
 ```
 
 | Hook | Purpose |
 |---|---|
-| `build` | Return a new `Platform`. The caller owns it and calls `aclose()`. Await `command_gate` (when given) before each user command request; it is the client's `limits.exec_rate` limiter |
+| `build` | Return a new `Platform`. The caller owns it and calls `aclose()`. The `pacing` it receives is this backend's own table: apply the create, reap and exec rate and concurrency there, in the request paths themselves |
 | `check` | Cross-field checks between your table and the rest of the config, run at load time. Return messages; Flotilla raises them together |
 | `capabilities` | Narrow the capabilities for what this configuration cannot provide; return them unchanged when nothing applies. OpenSandbox uses it to turn off read-only rootfs, tmpfs and `shm_size` unless `filesystem_protocol = "sandbox-system-v1"` is selected |
+| `pacing` | Return the rate and concurrency this settings table gives creates, deletions and commands. The runtime and the core add no limits of their own |
 | `image_configs` | Return where compose reads each image's `Entrypoint`, `Cmd`, `WorkingDir` and `User` from: the built-in backend returns `flotilla.registry.ImageConfigs`, configured by `[registry]`; a backend with its own image store returns its own reader. Called once per planning client, runtime client and CLI command, each of which calls the reader's `close()` when done; a reader of your own implements `close()` too |
 
 `build` is called once per runtime client and once per `flotilla gc`. The same factory serves both, so a setting cannot apply to the runtime and silently not apply to the command.
@@ -192,7 +195,7 @@ Never include raw response bodies, credentials, environment values, or command o
 - `get` and `list` return `InstanceState` with a normalized `InstanceStatus`: `PENDING` (cannot run commands yet), `RUNNING` (can), `TERMINAL` (never returns to running), `UNKNOWN` (anything you cannot map; treated as unhealthy). Put the native state string in `reason`. `internal_address` is the address the platform reports with the state, `None` when it reports none; the core does not read it.
 - An instance is a service's container, with Docker's lifecycle: `create` makes it exist with its filesystem usable and its main process not yet running; `start` starts `spec.main` (argv, identity, cwd, env, `stop_signal`, `stop_grace_s`); `state` reports the main process as `created`, `running`, `exited` with its code, or `gone` when its record is lost (the backend says so, the core does not infer it); `logs` is the tail of its combined output; `stop` sends `stop_signal`, kills after `stop_grace_s` and returns once the process is confirmed stopped. `spec.main` is None for a service without a command: `start` is then a no-op and `state` is `running` while the instance runs. `spec.entrypoint` is set only for an instance the core runs no service in (a storage sandbox). The main process's env must not reach a platform query API that echoes creation parameters. How the main process runs (the container's own process, or a background command in a sandbox) is the backend's; the OpenSandbox backend creates the sandbox with its own placeholder entrypoint and starts the main process through execd.
 - `Capabilities.restart` says the backend restarts a main process by its Compose `restart` policy; without it the core voids a run whose main process exits the way Docker would restart. `Capabilities.stop_signal` says `stop` sends the signal the spec names; without it the backend stops the process its own way within the grace period.
-- `delete` of a missing instance succeeds. A rejected delete must raise; the core only releases capacity after deletion is confirmed.
+- `delete` of a missing instance succeeds. A rejected delete must raise; the core only considers an instance gone after its deletion is confirmed.
 - `list` pages internally and returns every match. The deployment declares the platform's worst-case delay before a new instance appears in listings as `[platform].list_visibility_s`; GC safety depends on it.
 
 **Execution.**

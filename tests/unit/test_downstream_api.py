@@ -1,13 +1,12 @@
-"""Public admission reservations and confirmed background process control."""
+"""Public planning with a run's own default resources, and confirmed background process control."""
 
 import asyncio
 import pathlib
-from dataclasses import replace
 
 import pytest
 
-from flotilla import Flotilla
-from flotilla.config import PlatformConfig, Resource
+from flotilla import EnvironmentResources, Flotilla
+from flotilla.config import PlatformConfig
 from flotilla.platform.base import ExecOutcomeUnknown, Resources
 from flotilla.testing.environments import FixtureRequest, open_fixture
 from flotilla.testing.planning import APP, FakeConfigs, _task, planned_environment
@@ -16,30 +15,17 @@ from flotilla.testing.runtime import deployment as deployment
 from flotilla.testing.runtime import task
 
 
-def test_reservation_uses_the_resources_its_plan_resolved_to(
+def test_planning_sizes_a_service_from_the_callers_default(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     tmp_path: pathlib.Path,
 ) -> None:
-    """The reservation reads the plan, and the deployment's own defaults are already in it.
-
-    A plan is resolved once, against the deployment that will run it, so what is reserved and
-    what is created cannot disagree.
-    """
-    cfg, _, _ = deployment
-    main = task()
-    unit = main.units["main"]
-    verifier = replace(main, units={"main": replace(unit, resources=Resources(cpu="8", memory="16Gi"))})
-    fleet = Flotilla(config=cfg)
-    assert fleet.reservation(main).resources["main"]["cpu"] == "1"
-    assert fleet.reservation(verifier).resources["main"] == {"cpu": "8", "memory": "16Gi"}
-    assert fleet.reservation(verifier).instances == 2  # one active and one reserved generation
-
-    overridden = cfg.model_copy(
-        update={"resources": cfg.resources.model_copy(update={"services": {"main": Resource(cpu="3", memory="1Gi")}})}
-    )
+    """A service whose task declares nothing gets the caller's default size; a declared one keeps its own."""
     path = _task(tmp_path, "task", compose=f"services:\n  main:\n    image: {APP}\n")
-    planned = planned_environment(path, overridden, configs=FakeConfigs())
-    assert Flotilla(config=overridden).reservation(planned).resources["main"]["cpu"] == "3"
+    planned = planned_environment(path, configs=FakeConfigs(), resources=EnvironmentResources(cpus=3, memory_mb=1024))
+    assert planned.units["main"].resources == Resources(cpu="3", memory="1024Mi")
+    declared = _task(tmp_path, "sized", compose=f"services:\n  main:\n    image: {APP}\n    cpus: 8\n")
+    kept = planned_environment(declared, configs=FakeConfigs(), resources=EnvironmentResources(cpus=3))
+    assert kept.units["main"].resources.cpu == "8"
 
 
 @pytest.mark.asyncio

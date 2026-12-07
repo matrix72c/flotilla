@@ -8,17 +8,20 @@ from flotilla.config import PlatformConfig
 
 
 def config_data(**sections: Any) -> dict[str, Any]:
-    """Minimal working config: cidr policy, host volumes, allowlist egress; `sections` replace or add sections."""
+    """Minimal working config: cidr network policy, host volumes, no pacing; `sections` replace or add sections."""
     data: dict[str, Any] = {
         "opensandbox": {
             "endpoint": "http://os.test/",
             "credential_env": "FLOTILLA_CRED",
             "network": {"sandbox_cidrs": ["10.0.0.0/16"], "platform_cidrs": ["169.254.169.254/32"]},
+            # Nothing here waits: tests drive the fake platform directly.
+            "create": {"rate": 10000, "concurrency": 10000},
+            "reap": {"concurrency": 10000},
+            "exec": {"rate": 10000, "concurrency": 10000},
         },
         "storage": {"host_path": "/mnt/shared", "sandbox": {"image": "reg/flotilla@sha256:" + "a" * 64}},
         # A read-only input root: an external payload shared with this deployment.
         "inputs": {"datasets": {"host_path": "/mnt/datasets"}},
-        "network": {"external": ["gateway.example.com", "10.20.0.0/24"]},
     }
     data.update(sections)
     return data
@@ -36,7 +39,7 @@ def toml_file(spec: PlatformConfig, path: Path) -> Path:
     emitter covers exactly what a config model dumps to and uses inline tables throughout; a key
     holding None is skipped, which reads back as unset.
     """
-    path.write_text(_dump(spec.model_dump(mode="json")) + "\n", encoding="utf-8")
+    path.write_text(_dump(spec.model_dump(mode="json", by_alias=True)) + "\n", encoding="utf-8")
     return path
 
 

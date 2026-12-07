@@ -2,18 +2,14 @@
 
 from __future__ import annotations
 
-import ipaddress
 import os
 import posixpath
-import re
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from flotilla.models.platform import cpu, memory
-from flotilla.platform.base import RESERVED_MOUNTS, ExternalPolicy, Resources, overlaps
+from flotilla.platform.base import RESERVED_MOUNTS, overlaps
 from flotilla.platform.opensandbox.storage import StorageSettings, check_claim_name, check_host_path, check_root_subpath
 
 PositiveFloat = Annotated[float, Field(gt=0)]
@@ -99,89 +95,15 @@ class Registry(_Model):
         return out
 
 
-class Network(_Model):
-    """`external`: `"any"` or a narrow list (IP / CIDR / domain), compiled to `allowlist`; an empty list is `none`."""
-
-    external: Literal["any"] | tuple[str, ...] = ()
-
-    @field_validator("external")
-    @classmethod
-    def _narrow(cls, value: str | tuple[str, ...]) -> str | tuple[str, ...]:
-        if isinstance(value, str):
-            return value
-        for target in value:
-            if target.lower() == "any":
-                raise ValueError('unrestricted egress is written external = "any" (a string), not a list item')
-            net = _as_network(target)
-            if net is not None and net.prefixlen == 0:
-                raise ValueError(f'narrow list contains unrestricted target {target}: use external = "any" instead')
-            if net is None and not _is_hostname(target):
-                raise ValueError(f"external targets must be IP / CIDR or domain names: {target!r}")
-        return value
-
-    def policy(self) -> ExternalPolicy:
-        if self.external == "any":
-            return ExternalPolicy(mode="any")
-        if not self.external:
-            return ExternalPolicy(mode="none")
-        cidrs = tuple(t for t in self.external if _as_network(t) is not None)
-        hosts = tuple(t for t in self.external if _as_network(t) is None)
-        return ExternalPolicy(mode="allowlist", hosts=hosts, cidrs=cidrs)
-
-
-class AgentOverlay(_Model):
-    env: dict[str, str] = {}
-    services: tuple[str, ...] | None = None
-
-
-class Limits(_Model):
-    create_rate: PositiveFloat = 5.0
-    create_concurrency: PositiveInt = 64
-    trial_concurrency: PositiveInt = 512
-    instance_budget: PositiveInt = 4096
-    reap_concurrency: PositiveInt = 16
-    exec_rate: PositiveFloat = 500.0
-    exec_timeout: PositiveFloat = 21600.0
-    exec_concurrency: PositiveInt = 64
-    admission_timeout: PositiveFloat = 3600.0  # default wait for a trial_concurrency/instance_budget slot
-
-
 class Runtime(_Model):
-    startup_timeout_s: PositiveFloat = 1800.0  # default open budget, from admission to ready
-    check_timeout_s: PositiveFloat = 60.0
+    """The run's own limits: how long an opened environment may live, and one command's defaults."""
+
     run_timeout_s: PositiveFloat = 21600.0
     exec_default_timeout_s: PositiveFloat = 300.0
     cancel_confirm_timeout_s: PositiveFloat = 15.0
     exec_output_limit_bytes: PositiveInt = 8 * 1024 * 1024
-
-
-class Timeouts(_Model):
-    create: PositiveFloat = 600.0
-    # One create request. A response lost in transit is recovered by listing labels, which only starts after this.
-    create_request: PositiveFloat = 60.0
-    # One sandbox staying pending; it is deleted and created again once. Some platforms never start a few
-    # sandboxes of a burst, and waiting would hold their quota for the whole `create` budget. The default is
-    # off when it is not below `create`.
-    pending: PositiveFloat | None = 300.0
-    connect: PositiveFloat = 120.0
-    upload: PositiveFloat = 300.0
-    prepare: PositiveFloat = 600.0
-    start_max: PositiveFloat = 1800.0
-    close: PositiveFloat = 60.0
-
-    @model_validator(mode="after")
-    def _create_request(self) -> Timeouts:
-        if self.create_request >= self.create:
-            raise ValueError(
-                "timeouts.create_request must be below timeouts.create, or lost responses are never recovered"
-            )
-        if self.pending is not None and self.pending >= self.create:
-            if "pending" in self.model_fields_set:
-                raise ValueError("timeouts.pending must be below timeouts.create, or a stuck sandbox is never replaced")
-            # Preserve the effective disabled value in full snapshots. Otherwise revalidation
-            # mistakes the omitted default for an explicitly configured, invalid deadline.
-            object.__setattr__(self, "pending", None)
-        return self
+    check_timeout_s: PositiveFloat = 60.0
+    close_timeout_s: PositiveFloat = 60.0  # release: stop the processes, delete the instances, confirm
 
 
 class Process(_Model):
@@ -214,47 +136,6 @@ class Reaper(_Model):
     trial_ttl: PositiveInt = 1800  # platform TTL per instance; long trials renew
 
 
-class Resource(_Model):
-    cpu: str
-    memory: str
-
-    @field_validator("cpu")
-    @classmethod
-    def _cpu(cls, value: str) -> str:
-        return cpu(value)
-
-    @field_validator("memory")
-    @classmethod
-    def _memory(cls, value: str) -> str:
-        return memory(value)
-
-
-class TaskResources(_Model):
-    services: dict[str, Resource] = {}
-
-
-class ResourceDefaults(_Model):
-    default: Resource = Resource(cpu="1", memory="2Gi")
-    services: dict[str, Resource] = {}
-    tasks: dict[str, TaskResources] = {}
-
-    def effective(self, task: str, service: str, declared: Mapping[str, str]) -> dict[str, str]:
-        values = {**self.default.model_dump(), **declared}
-        if service in self.services:
-            values.update(self.services[service].model_dump())
-        if task in self.tasks and service in self.tasks[task].services:
-            values.update(self.tasks[task].services[service].model_dump())
-        return values
-
-    def for_services(self, task: str, declared: Mapping[str, Mapping[str, str]]) -> dict[str, Resources]:
-        """The effective resource allocation used by preflight and creation.
-
-        Takes the declarations rather than a `Project` so that configuration stays free of the
-        Compose model: the runtime imports this module and must not pull the parser in with it.
-        """
-        return {name: Resources(**self.effective(task, name, dict(values))) for name, values in declared.items()}
-
-
 class PlatformFacts(_Model):
     """Platform properties a request cannot discover, so the deployment states them.
 
@@ -275,23 +156,3 @@ class PlatformFacts(_Model):
     max_label_value_len: Annotated[int, Field(ge=63)] = 63
     #: Most instances the platform will put in one connected group.
     link_max_members: Annotated[int, Field(ge=2)] = 9
-
-
-def _as_network(target: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
-    try:
-        return ipaddress.ip_network(target, strict=False)
-    except ValueError:
-        return None
-
-
-_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-
-
-def _is_hostname(target: str) -> bool:
-    """Domain name (optional leading `*.` wildcard): valid DNS labels, at least two, a non-numeric TLD (rejects
-    partial IPs like `1.2.3`), and two labels after the wildcard (`*.com` would allow a whole TLD)."""
-    name = target.removeprefix("*.")
-    labels = name.split(".")
-    if len(name) > 253 or len(labels) < 2 or labels[-1].isdigit():
-        return False
-    return all(_LABEL.fullmatch(label) for label in labels)

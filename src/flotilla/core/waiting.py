@@ -1,4 +1,4 @@
-"""Clock-driven deadlines, cancellation, retries, and admission primitives."""
+"""Clock-driven deadlines, cancellation, and retries."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from flotilla.platform.base import (
     Platform,
     Stage,
 )
+from flotilla.platform.pacing import RateLimiter as RateLimiter
 
 
 class Backoff:
@@ -114,18 +115,13 @@ async def wait_all(clock: Clock, tasks: Collection[asyncio.Future[Any]], timeout
     return not pending
 
 
-async def wait_running(
-    platform: Platform, clock: Clock, iid: str, *, stage: Stage, pending_limit_s: float | None = None
-) -> InstanceState:
+async def wait_running(platform: Platform, clock: Clock, iid: str, *, stage: Stage) -> InstanceState:
     """Poll `get` with backoff until the instance is `RUNNING`.
 
     Fails if the instance terminates, disappears, or the query is definitively rejected; keeps waiting on
-    retryable query errors and `PENDING` / `UNKNOWN`. With `pending_limit_s`, also fails (retryably) once the
-    instance has been seen `PENDING` that long after the wait began, so the caller can replace an instance the
-    platform never starts. Otherwise no deadline here; callers wrap it in `within` with the stage timeout.
+    retryable query errors and `PENDING` / `UNKNOWN`. No deadline here: the open's own budget bounds the wait.
     """
     backoff = Backoff(0.5, cap=5.0)
-    began = clock.monotonic()
     while True:
         try:
             state = await platform.get(iid)
@@ -150,14 +146,6 @@ async def wait_running(
                     category=ErrorCategory.TRANSIENT,
                     retryable=True,
                 )
-            waited = clock.monotonic() - began
-            if state.status is InstanceStatus.PENDING and pending_limit_s is not None and waited >= pending_limit_s:
-                raise FlotillaError(
-                    f"instance {iid} still pending after {waited:.0f}s: {describe(state)}",
-                    stage=stage,
-                    category=ErrorCategory.TRANSIENT,
-                    retryable=True,
-                )
         await clock.sleep(backoff.next())
 
 
@@ -165,29 +153,6 @@ def describe(state: InstanceState) -> str:
     """One-line diagnostic of an instance state: normalized status plus native platform reason and message."""
     parts = [state.status.value, state.reason, state.message]
     return " / ".join(p for p in parts if p)
-
-
-class RateLimiter:
-    """First-come-first-served rate limiter admitting `rate` per second with bursts of `burst` (`create_rate`).
-
-    Each `acquire` reserves a time slot and waits until it; cancelled reservations are not returned (later
-    callers are only slightly delayed, the rate is never exceeded).
-    """
-
-    def __init__(self, clock: Clock, rate: float, *, burst: int = 1) -> None:
-        if rate <= 0 or burst < 1:
-            raise ValueError("rate must be > 0 and burst must be >= 1")
-        self._clock = clock
-        self._interval = 1.0 / rate
-        self._slack = (burst - 1) * self._interval
-        self._next = float("-inf")
-
-    async def acquire(self) -> None:
-        now = self._clock.monotonic()
-        slot = max(self._next, now - self._slack)
-        self._next = slot + self._interval
-        if slot > now:
-            await self._clock.sleep(slot - now)
 
 
 async def run_all[T](aws: Iterable[Awaitable[T]]) -> list[T]:

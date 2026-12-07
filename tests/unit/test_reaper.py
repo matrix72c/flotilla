@@ -8,20 +8,19 @@ import pytest
 
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter
-from flotilla.core.reaper import Reaper, ReaperSettings
+from flotilla.core.reaper import Reaper
 from flotilla.platform.base import (
     ErrorCategory,
     ExternalPolicy,
     FlotillaError,
     InstanceSpec,
-    InstanceStatus,
     Resources,
     SharedVolume,
 )
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 LAUNCH = "L1"
-SETTINGS = ReaperSettings()
+CREATE_REQUEST_TIMEOUT_S = 60.0
 VIS = 30.0  # list_visibility_s from the conftest capability declaration
 
 
@@ -63,7 +62,7 @@ def _fail_deletes(monkeypatch: pytest.MonkeyPatch, platform: FakePlatform) -> No
 
 @pytest.fixture
 def reaper(platform: FakePlatform, clock: ManualClock) -> Reaper:
-    return Reaper(platform, clock, LAUNCH, Deleter(platform, clock), SETTINGS)
+    return Reaper(platform, clock, LAUNCH, Deleter(platform, clock))
 
 
 def _units(platform: FakePlatform, role: str = labels.ROLE_UNIT) -> list[str]:
@@ -155,7 +154,7 @@ async def test_reconcile_ignores_known_instances_of_same_unit(
 @pytest.mark.asyncio
 async def test_request_timeout_is_uncertain(platform: FakePlatform, clock: ManualClock, reaper: Reaper) -> None:
     reaper.track("t1")
-    platform.set_latency("create", SETTINGS.create_request_timeout_s + 1)
+    platform.set_latency("create", CREATE_REQUEST_TIMEOUT_S + 1)
     with pytest.raises(FlotillaError) as exc:
         await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
     assert exc.value.category is ErrorCategory.TRANSIENT
@@ -189,45 +188,6 @@ async def test_no_create_after_release(platform: FakePlatform, clock: ManualCloc
         await reaper.create("t1", "web", _spec("t1", "web"))
     await _drain(clock, reaper, "t1")
     assert platform.calls["create"] == 0
-
-
-@pytest.mark.asyncio
-async def test_release_drops_queued_creates_immediately(platform: FakePlatform, clock: ManualClock) -> None:
-    SharedTree(platform)
-    # When create slots are taken by another trial, queued creates of a released trial give up immediately and its
-    # deletes do not wait for the global backlog.
-    reaper = Reaper(platform, clock, LAUNCH, Deleter(platform, clock), ReaperSettings(create_concurrency=1))
-    reaper.track("busy")
-    reaper.track("t1")
-    first = await clock.run(reaper.create("t1", "a", _spec("t1", "a")))
-    platform.set_latency("create", 1000.0)
-    hog = asyncio.create_task(reaper.create("busy", "x", _spec("busy", "x")))
-    queued = asyncio.create_task(reaper.create("t1", "b", _spec("t1", "b")))
-    await clock.advance(1.0)  # hog holds the only slot, queued waits
-    reaper.release("t1")
-    await clock.advance(1.0)
-    assert queued.done()
-    with pytest.raises(FlotillaError) as exc:
-        await queued
-    assert exc.value.retryable
-    await clock.advance(30.0)
-    assert not reaper.is_tracking("t1")  # did not wait for hog
-    assert first.iid not in _units(platform)
-    creates = platform.calls["create"]
-    reaper.release("busy")
-    with pytest.raises(FlotillaError):  # hog's own request times out (latency 1000s > 600s), unrelated to this test
-        await clock.run(hog)
-    assert platform.calls["create"] == creates  # queued was never sent
-    await clock.run(reaper.close())
-
-
-@pytest.mark.asyncio
-async def test_create_rate_is_limited(platform: FakePlatform, clock: ManualClock, reaper: Reaper) -> None:
-    reaper.track("t1")
-    start = clock.monotonic()
-    await clock.run(asyncio.gather(*(reaper.create("t1", f"u{i}", _spec("t1", f"u{i}")) for i in range(11))))
-    # 5 per second: 11 span at least 2 seconds.
-    assert clock.monotonic() - start == pytest.approx(2.0)
 
 
 # ───────────────────────────── Release ─────────────────────────────
@@ -289,7 +249,7 @@ async def test_create_effect_then_timeout_is_reconciled(
     # Took effect on the platform, response not back within the request deadline: reconcile as unknown outcome and find
     # the instance.
     reaper.track("t1")
-    platform.set_latency("create", SETTINGS.create_request_timeout_s + 1, phase="after")
+    platform.set_latency("create", CREATE_REQUEST_TIMEOUT_S + 1, phase="after")
     handle = await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
     assert _units(platform) == [handle.iid]
 
@@ -436,7 +396,7 @@ async def test_close_deletes_every_instance_and_leaves_the_launch_directory(
 async def test_close_timeout_leaves_instances_for_gc(
     platform: FakePlatform, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    reaper = Reaper(platform, clock, LAUNCH, Deleter(platform, clock), ReaperSettings(close_timeout_s=20.0))
+    reaper = Reaper(platform, clock, LAUNCH, Deleter(platform, clock), close_timeout_s=20.0)
     tree = SharedTree(platform)
     reaper.track("t1")
     await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
@@ -447,38 +407,3 @@ async def test_close_timeout_leaves_instances_for_gc(
     assert clock.monotonic() - start <= 20.0 + 1e-9
     assert tree.events == []
     assert len(_units(platform)) == 1  # left for gc / platform TTL
-
-
-@pytest.mark.asyncio
-async def test_closed_reaper_refuses_creates_retryably(platform: FakePlatform, clock: ManualClock) -> None:
-    """Closing is the reaper's own stop. A request in flight is cut off, a queued one is never sent, and both get
-    a retryable error: nobody waits for them any more."""
-    settings = ReaperSettings(create_concurrency=1, create_request_timeout_s=10_000.0)  # in flight at close
-    reaper = Reaper(platform, clock, LAUNCH, Deleter(platform, clock), settings)
-    reaper.track("t1")
-    await clock.run(reaper.create("t1", "a", _spec("t1", "a")))
-    platform.set_latency("create", 10_000.0)
-    hog = asyncio.create_task(reaper.create("t1", "b", _spec("t1", "b")))
-    queued = asyncio.create_task(reaper.create("t1", "c", _spec("t1", "c")))
-    await clock.advance(1.0)
-    creates = platform.calls["create"]
-    await clock.run(reaper.close())
-    for task in (hog, queued):
-        with pytest.raises(FlotillaError) as exc:
-            await task
-        assert (exc.value.stage, exc.value.retryable) == ("create", True)
-    assert platform.calls["create"] == creates
-    with pytest.raises(RuntimeError, match="closed"):
-        reaper.track("t2")
-
-
-@pytest.mark.asyncio
-async def test_status_terminal_instance_still_deleted(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper
-) -> None:
-    reaper.track("t1")
-    handle = await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
-    platform.set_status(handle.iid, InstanceStatus.TERMINAL, reason="Failed")
-    reaper.release("t1")
-    await _drain(clock, reaper, "t1")
-    assert _units(platform) == []

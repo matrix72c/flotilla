@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import ipaddress
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from flotilla.backends import Pacing
 from flotilla.platform.base import Capabilities, Clock, Platform
 from flotilla.platform.opensandbox import build as build_opensandbox
 from flotilla.platform.opensandbox.filesystem import FilesystemSettings
@@ -14,8 +14,6 @@ from flotilla.platform.opensandbox.settings import OpenSandbox
 from flotilla.registry import ImageConfigs
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
     from flotilla.backends import BackendSettings
     from flotilla.compose.plan_task import ImageConfigSource
     from flotilla.config import PlatformConfig
@@ -27,25 +25,24 @@ class OpenSandboxBackend:
     settings_model: type[BackendSettings] = OpenSandbox
 
     def check(self, settings: OpenSandbox, cfg: PlatformConfig) -> list[str]:
-        problems = []
         net = settings.network
-        external = cfg.network.external
         if net.ingress == "sandbox" and net.link != "sandbox":
-            problems.append("ingress = sandbox requires link = sandbox")
-        narrow = () if external == "any" else external
-        if net.link == "cidr" and not net.sandbox_cidrs:
-            problems.append("opensandbox.network.link = cidr requires sandbox_cidrs")
-        if net.link == "sandbox" and external == "any":
-            problems.append("link = sandbox supports only external = [] or an allowlist, not external = any")
-        if net.link == "cidr" and external == "any" and not net.platform_cidrs:
-            problems.append("network.external = any requires opensandbox.network.platform_cidrs")
-        if net.link == "cidr" and any(_is_cidr(target) for target in narrow) and not net.sandbox_cidrs:
-            problems.append("network.external with CIDRs requires opensandbox.network.sandbox_cidrs")
-        return problems
+            return ["ingress = sandbox requires link = sandbox"]
+        return []
 
     def capabilities(self, settings: OpenSandbox, cfg: PlatformConfig, caps: Capabilities) -> Capabilities:
+        """What the network can express is the whole policy: a form this link mode cannot compile is not offered,
+        and admission refuses a task that asks for it."""
+        net = settings.network
+        forms = {"none", "allowlist", "any"} if net.link == "sandbox" or net.platform_cidrs else {"none", "allowlist"}
+        if net.link == "cidr" and not net.sandbox_cidrs:
+            forms.discard("allowlist")
+        caps = replace(caps, external_forms=frozenset(forms))
         caps = FilesystemSettings(settings.filesystem_protocol).capabilities(caps)
         return replace(caps, combination_errors=combination_errors)
+
+    def pacing(self, settings: OpenSandbox) -> Pacing:
+        return settings.pacing()
 
     def image_configs(self, settings: OpenSandbox, cfg: PlatformConfig) -> ImageConfigSource:
         return ImageConfigs(credentials=cfg.registry.credentials(), store=cfg.registry.config_cache)
@@ -58,7 +55,7 @@ class OpenSandboxBackend:
         clock: Clock,
         credential: str,
         caps: Capabilities,
-        command_gate: Callable[[], Awaitable[None]] | None = None,
+        pacing: Pacing,
     ) -> Platform:
         return build_opensandbox(
             endpoint=settings.endpoint,
@@ -70,20 +67,12 @@ class OpenSandboxBackend:
             caps=caps,
             execd=cfg.execd_settings(),
             filesystem=cfg.filesystem_settings(),
-            command_gate=command_gate,
+            pacing=pacing,
             extensions=settings.extensions,
             create_fields=settings.create_fields,
             group_extension=settings.group_extension,
             volume_ownership=settings.volume_ownership,
             privileged_extensions=settings.privileged_extensions,
-            create_timeout_s=cfg.timeouts.create_request,
+            create_request_timeout_s=pacing.create.request_timeout_s,
             max_connections=settings.max_connections,
         )
-
-
-def _is_cidr(target: str) -> bool:
-    try:
-        ipaddress.ip_network(target, strict=False)
-    except ValueError:
-        return False
-    return True

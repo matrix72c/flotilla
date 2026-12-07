@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from flotilla import Flotilla
-from flotilla.config import Network, PlatformConfig
+from flotilla.config import PlatformConfig
 from flotilla.core import labels
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.models.plan import Network as PlanNetwork
@@ -34,7 +34,7 @@ async def run(config: str, image: str, output: Path, *, services: int = 3, soak_
     if not 0 <= soak_seconds <= 300:
         raise ValueError("soak_seconds must be between 0 and 300")
     names = ("main", "worker-a", "worker-b") if services == 3 else ("main",)
-    cfg = PlatformConfig.from_toml(config).model_copy(update={"network": Network()})
+    cfg = PlatformConfig.from_toml(config)
     task = TrialPlan(
         task="foreground-contract",
         task_dir=Path("/task"),

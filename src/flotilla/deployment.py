@@ -1,9 +1,8 @@
 """One consumer entry point for a platform.
 
 Consumers load a platform once and ask it for everything platform-side: the platform
-credential, clients, task planning, setup budgets, capacity peaks and task validation.
-They never read the configuration's internal tables (backend sections, timeout names,
-storage settings).
+credential, clients, task planning, run limits and task validation. They never read the
+configuration's internal tables (backend sections, storage settings).
 """
 
 from __future__ import annotations
@@ -12,47 +11,21 @@ import os
 import re
 import shlex
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass, field
-from decimal import Decimal
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
 from flotilla._io import owned_io
+from flotilla.compose.plan_task import DEFAULT_RESOURCES, EnvironmentResources
 from flotilla.config import PlatformConfig
 from flotilla.models.plan import TrialPlan
-from flotilla.models.platform import memory
-from flotilla.runtime.client import Flotilla, reservation, with_options
+from flotilla.runtime.client import Flotilla, with_options
 from flotilla.runtime.types import CleanupError, OpenOptions, RuntimeEvent
 
 if TYPE_CHECKING:
     from flotilla.compose.plan_task import ImageConfigSource
     from flotilla.compose.task import HarborTask
-
-# Phases that bring one environment from creation to started services (seconds, summed worst case).
-_SETUP_PHASES = ("create", "connect", "upload", "prepare", "start_max")
-
-
-def memory_gib(value: str) -> float:
-    """A Kubernetes-style memory quantity in GiB."""
-    normalized = memory(value)
-    suffix = normalized[-2:] if normalized.endswith("i") else ""
-    number = normalized[:-2] if suffix else normalized
-    multiplier = 1024 ** ("KMGT".index(suffix[0]) + 1) if suffix else 1
-    return float(Decimal(number) * multiplier / 1024**3)
-
-
-@dataclass(frozen=True)
-class DatasetPeak:
-    """Independent per-role maxima over a set of task directories; conservative for mixed tasks."""
-
-    records: int
-    services: int = 0
-    cpu: float = 0.0
-    memory_gib: float = 0.0
-    reserved_instances: int = 0
-    reserved_cpu: float = 0.0
-    reserved_memory_gib: float = 0.0
 
 
 @dataclass
@@ -67,6 +40,21 @@ class TaskValidation:
 
 
 OptionsFactory = Callable[[str, TrialPlan], OpenOptions]
+
+
+def _environments_of(task_dir: Path) -> list[HarborTask]:
+    """The task's environments in `main`, `verifier` order, refusing more than the two roles."""
+    from flotilla.compose.harbor_source import task_environments
+
+    environments = task_environments(task_dir)
+    if len(environments) > 2:
+        raise ValueError("a task has at most two environments: the agent's and a separate verifier's")
+    return environments
+
+
+def _sizes(plan: TrialPlan) -> dict[str, dict[str, str]]:
+    """A plan's services and the size each resolved to: what validation reports and what the platform is asked for."""
+    return {name: {"cpu": unit.resources.cpu, "memory": unit.resources.memory} for name, unit in plan.units.items()}
 
 
 class Deployment:
@@ -90,14 +78,6 @@ class Deployment:
     def config(self) -> PlatformConfig:
         """An independent copy, for callers that need a setting not exposed here."""
         return self._config.model_copy(deep=True)
-
-    @property
-    def trial_concurrency(self) -> int:
-        return self._config.limits.trial_concurrency
-
-    @property
-    def instance_budget(self) -> int:
-        return self._config.limits.instance_budget
 
     def bind_credentials(self, path: str | Path) -> None:
         """Bind only this deployment's credential variable from a literal KEY=value file.
@@ -134,17 +114,30 @@ class Deployment:
         if self._image_configs is not None:
             self._image_configs.close()
 
-    def plan_environment(self, task: HarborTask, task_dir: Path, options: OpenOptions | None = None) -> TrialPlan:
+    def plan_environment(
+        self,
+        task: HarborTask,
+        task_dir: Path,
+        options: OpenOptions | None = None,
+        default_resources: EnvironmentResources = DEFAULT_RESOURCES,
+    ) -> TrialPlan:
         """Resolve a task directory already read into the trial `open` would create, creating nothing.
 
         A graded task is read once and planned once per environment: `validate` and the harbor
         adapter land each environment here. Read the task through `plan` instead when there is
-        only one environment to plan.
+        only one environment to plan. `default_resources` sizes every service whose task declares
+        none; it is the caller's, not the deployment's.
         """
-        plan = self._config.plan_for(task, task_dir, self.image_configs)
+        plan = self._config.plan_for(task, task_dir, self.image_configs, default_resources)
         return with_options(plan, options or OpenOptions())
 
-    def plan(self, task_dir: Path, options: OpenOptions | None = None) -> TrialPlan:
+    def plan(
+        self,
+        task_dir: Path,
+        options: OpenOptions | None = None,
+        *,
+        default_resources: EnvironmentResources = DEFAULT_RESOURCES,
+    ) -> TrialPlan:
         """Read one task directory and resolve it into the trial `open` would create.
 
         Local and synchronous, so a caller can plan and check a whole set of tasks before
@@ -155,70 +148,12 @@ class Deployment:
         from flotilla.compose.task import load_task
 
         options = options or OpenOptions()
-        parameters = {**self._config.runtime_params, **options.parameters}
-        return self.plan_environment(load_task(task_dir, compose_environment=parameters), task_dir, options)
+        task = load_task(task_dir, compose_environment=options.parameters)
+        return self.plan_environment(task, task_dir, options, default_resources)
 
     def run_timeout(self) -> float:
         """Upper bound for one run inside an opened environment."""
         return self._config.runtime.run_timeout_s
-
-    def setup_budget(self) -> float:
-        """Worst-case seconds from creating one environment to its started services.
-
-        The per-phase timeouts are each the documented worst case, but a single open is also
-        bounded end to end by ``runtime.startup_timeout_s``; the smaller of the two is the
-        real upper bound.
-        """
-        timeouts = self._config.timeouts
-        total = float(sum(getattr(timeouts, name) for name in _SETUP_PHASES))
-        return min(total, float(self._config.runtime.startup_timeout_s))
-
-    def _environments_of(self, task_dir: Path) -> list[HarborTask]:
-        """The task's environments in `main`, `verifier` order, refusing more than the two roles.
-
-        Reading the directory is local, so callers use this to size or validate a whole set of
-        tasks before spending a sandbox on any of it.
-        """
-        from flotilla.compose.harbor_source import task_environments
-
-        environments = task_environments(task_dir, compose_environment=self._config.runtime_params)
-        if len(environments) > 2:
-            raise ValueError("a task has at most two environments: the agent's and a separate verifier's")
-        return environments
-
-    def dataset_peak(self, paths: Iterable[Path]) -> DatasetPeak:
-        """Largest single-environment demand across task directories; a local calculation needing only the registry."""
-        peak: dict[str, float] = {}
-        records = 0
-        for task_dir in paths:
-            records += 1
-            for environment in self._environments_of(task_dir):
-                plan = self.plan_environment(environment, task_dir)
-                budget = reservation(plan)
-                resources = budget.resources.values()
-                cpu = sum(float(r["cpu"]) for r in resources)
-                gib = sum(memory_gib(r["memory"]) for r in resources)
-                shape = {
-                    "services": len(budget.resources),
-                    "cpu": cpu,
-                    "memory_gib": gib,
-                    "reserved_instances": budget.instances,
-                    "reserved_cpu": cpu * budget.copies,
-                    "reserved_memory_gib": gib * budget.copies,
-                }
-                for key, value in shape.items():
-                    peak[key] = max(peak.get(key, 0), value)
-        if not records:
-            raise ValueError("empty dataset")
-        return DatasetPeak(
-            records=records,
-            services=int(peak["services"]),
-            cpu=peak["cpu"],
-            memory_gib=peak["memory_gib"],
-            reserved_instances=int(peak["reserved_instances"]),
-            reserved_cpu=peak["reserved_cpu"],
-            reserved_memory_gib=peak["reserved_memory_gib"],
-        )
 
     async def validate(
         self, paths: Iterable[Path], *, sandboxes: bool = False, options: OptionsFactory | None = None
@@ -238,11 +173,11 @@ class Deployment:
                 results.append(result)
                 try:
                     # The task read and the registry lookup are synchronous; a thread owns them so this loop stays free.
-                    environments = await owned_io(self._environments_of, task_dir)
+                    environments = await owned_io(_environments_of, task_dir)
                     roles = ["main"] if len(environments) == 1 else ["main", "verifier"]
                     for role, environment in zip(roles, environments, strict=True):
                         plan = await owned_io(self.plan_environment, environment, task_dir)
-                        result.environments.append(asdict(fleet.reservation(plan)))
+                        result.environments.append(_sizes(plan))
                         if not sandboxes or role == "verifier":
                             continue
                         handle = await fleet.open(plan, options(role, plan) if options else OpenOptions())

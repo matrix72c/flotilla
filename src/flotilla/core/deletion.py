@@ -15,20 +15,12 @@ log = logging.getLogger(__name__)
 class Deleter:
     """Confirm deletion with get; retry transient failures within a bounded deadline."""
 
-    def __init__(
-        self,
-        platform: Platform,
-        clock: Clock,
-        *,
-        concurrency: int = 16,
-        retry_deadline_s: float = 1800.0,
-    ) -> None:
-        if concurrency < 1 or retry_deadline_s <= 0:
-            raise ValueError("concurrency must be >= 1 and retry_deadline_s must be > 0")
+    def __init__(self, platform: Platform, clock: Clock, *, retry_deadline_s: float = 1800.0) -> None:
+        if retry_deadline_s <= 0:
+            raise ValueError("retry_deadline_s must be > 0")
         self.platform = platform
         self.clock = clock
         self.retry_deadline_s = retry_deadline_s
-        self._slots = asyncio.Semaphore(concurrency)
         self.errors: dict[str, str] = {}  # iid -> last deletion error, for cleanup diagnostics
 
     def scope(self) -> DeleteScope:
@@ -40,9 +32,8 @@ class Deleter:
         backoff = Backoff(1.0, cap=60.0)
         while True:
             try:
-                async with self._slots:
-                    await self.platform.delete(iid)
-                    await self.platform.get(iid)
+                await self.platform.delete(iid)
+                await self.platform.get(iid)
             except FlotillaError as exc:
                 if exc.category is ErrorCategory.NOT_FOUND:
                     self.errors.pop(iid, None)

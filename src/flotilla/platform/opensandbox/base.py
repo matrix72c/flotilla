@@ -29,6 +29,7 @@ from flotilla.platform.base import (
     TaskDevice,
 )
 from flotilla.platform.opensandbox.execd import Execd
+from flotilla.platform.opensandbox.pacing import Gated
 from flotilla.platform.toolkit import BUSYBOX, BUSYBOX_DIR, busybox_binary
 
 if TYPE_CHECKING:
@@ -109,7 +110,9 @@ class _State(ABC):
     _filesystem: FilesystemSettings
     _execd_http: Callable[[str], Http]
     _workload_http: Callable[[str], Http]
-    _command_gate: Callable[[], Awaitable[None]] | None
+    _create_gate: Gated
+    _delete_gate: Gated
+    _command_gate: Gated
     _settings: NetworkSettings
     _storage: StorageSettings
     _inputs: dict[str, StorageSettings]
@@ -203,9 +206,7 @@ class _State(ABC):
         return self._execd_on(factory, iid, unit)
 
     def _execd_on(self, factory: Callable[[str], Http], iid: str, unit: _Unit) -> Execd:
-        return Execd(
-            factory(iid).with_headers({EXECD_TOKEN_HEADER: unit.token}), self._execd, command_gate=self._command_gate
-        )
+        return Execd(factory(iid).with_headers({EXECD_TOKEN_HEADER: unit.token}), self._execd, gate=self._command_gate)
 
     async def _await_execd(self, execd: Execd, *, timeout_s: float = 30.0, interval_s: float = 1.0) -> None:
         """Wait, bounded, for execd to answer `/ready`; past `timeout_s` let the request through all the same.

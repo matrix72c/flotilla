@@ -11,7 +11,7 @@ from time import monotonic
 from typing import Any, Literal, get_args
 
 from flotilla.compose.definition import load_definition, substitute
-from flotilla.compose.plan_task import UnimplementedCompose
+from flotilla.compose.plan_task import DEFAULT_RESOURCES, EnvironmentResources, UnimplementedCompose
 from flotilla.compose.task import TaskError, load_environment
 from flotilla.compose.verifier import resolve_verifier_environment
 from flotilla.config import PlatformConfig
@@ -21,7 +21,7 @@ from flotilla.flow.harness import ActorReport, Harness, HarnessCapabilities
 from flotilla.flow.verdict import Origin, Phase, Verdict
 from flotilla.models.harbor import EnvironmentConfig, MCPServerConfig, NetworkMode, TaskPaths
 from flotilla.models.plan import ExecContext, TrialPlan
-from flotilla.models.platform import ErrorCategory, FlotillaError, SharedVolume
+from flotilla.models.platform import ErrorCategory, ExternalPolicy, FlotillaError, SharedVolume
 from flotilla.models.task import ActorSpec, TaskDefinition
 from flotilla.platform.base import Clock
 from flotilla.platform.clock import SystemClock
@@ -60,6 +60,8 @@ class RunConfig:
     harnesses: Mapping[str, Harness]  # Actor name -> harness; keys are exactly the task's Actors
     params: Mapping[str, str] = field(default_factory=dict)
     resources: Mapping[str, Mapping[str, str]] = field(default_factory=dict)  # service -> cpus, memory_mb
+    #: The size of every service whose task declares none.
+    default_resources: EnvironmentResources = DEFAULT_RESOURCES
     overrides: Mapping[str, Any] = field(default_factory=dict)
     timeout_multiplier: float | None = None
     timeouts: Mapping[str, float] = field(default_factory=dict)  # setup, collect, verify -> seconds
@@ -111,7 +113,7 @@ async def run(deployment: Deployment, fleet: Flotilla, config: RunConfig, *, clo
 def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
     """Refuse everything that needs no sandbox, as `Refused`, before anything is created."""
     platform = deployment.config
-    params = {**platform.runtime_params, **config.params}
+    params = dict(config.params)
     _check_timeouts(config.timeouts)
     try:
         definition = load_definition(
@@ -141,6 +143,7 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
         task.environment,
         resources,
         mounts,
+        config.default_resources,
         implicit_main=definition.harbor_form,
     )
     if run.plan.agent_or_none is None and (definition.collect is None or definition.verify is None):
@@ -153,7 +156,15 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
         separate = resolve_verifier_environment(task, TaskPaths(root))
         assert separate is not None, "separate mode always resolves a verifier environment"
         verifier = _group(
-            deployment, definition, params, separate.directory, separate.config, resources, mounts, implicit_main=True
+            deployment,
+            definition,
+            params,
+            separate.directory,
+            separate.config,
+            resources,
+            mounts,
+            config.default_resources,
+            implicit_main=True,
         )
     unknown = set(resources) - set(run.plan.units) - set(verifier.plan.units if verifier else ())
     if unknown:
@@ -169,6 +180,7 @@ def _group(
     environment: EnvironmentConfig,
     resources: Mapping[str, dict[str, str]],
     mounts: Mapping[str, tuple[SharedVolume, ...]],
+    default_resources: EnvironmentResources,
     *,
     implicit_main: bool,
 ) -> _Group:
@@ -187,7 +199,7 @@ def _group(
     except (ValueError, OSError, RuntimeError) as exc:
         raise Refused(f"environment: {exc}") from exc
     try:
-        plan = deployment.plan_environment(task, definition.path)
+        plan = deployment.plan_environment(task, definition.path, default_resources=default_resources)
         known = set(plan.units)
         plan = with_options(
             plan,
@@ -315,7 +327,7 @@ async def _execute(
         declared = task.environment.network_mode
         acting = task.agent.network_mode or declared
         if acting != declared:
-            await environment.set_internet(acting is NetworkMode.PUBLIC)
+            await environment.set_egress(_phase_policy(acting, task.agent.allowed_hosts))
         running = "harness"
         async with asyncio.TaskGroup() as children:
             for actor in specs:
@@ -325,7 +337,7 @@ async def _execute(
         phase = "collect"
         grading = task.verifier.network_mode or declared
         if grading != acting:
-            await environment.set_internet(grading is NetworkMode.PUBLIC)
+            await environment.set_egress(_phase_policy(grading, task.verifier.allowed_hosts))
         if definition.collect is not None:
             running = "task"
             await _run_script("collect", definition.collect, environment, definition, actors, out, budgets["collect"])
@@ -343,7 +355,7 @@ async def _execute(
             groups.append(environment)
             running = "flow"
             if grading != plans.verifier.environment.network_mode:
-                await environment.set_internet(grading is NetworkMode.PUBLIC)
+                await environment.set_egress(_phase_policy(grading, task.verifier.allowed_hosts))
         if definition.verify is not None:
             running = "task"
             graded = await _run_script(
@@ -371,6 +383,15 @@ async def _execute(
         timeout_multiplier=config.timeout_multiplier,
         timeouts=dict(config.timeouts) or None,
     )
+
+
+def _phase_policy(mode: NetworkMode, allowed_hosts: list[str] | None) -> ExternalPolicy:
+    """A phase's egress: `public` reaches whatever the platform allows, `allowlist` exactly the phase's hosts."""
+    if mode is NetworkMode.NO_NETWORK:
+        return ExternalPolicy(mode="none")
+    if mode is NetworkMode.ALLOWLIST:
+        return ExternalPolicy.allowlist(allowed_hosts or ())
+    return ExternalPolicy(mode="any")
 
 
 async def _open(fleet: Flotilla, group: _Group, run_id: str) -> Environment:

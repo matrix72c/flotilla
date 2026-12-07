@@ -106,7 +106,7 @@ def test_find_tasks_stops_at_task_dirs_and_skips_hidden(tmp_path: Path) -> None:
         ("[environment]\nallow_internet = true\n", []),
         ("[environment]\nallow_internet = false\n", []),
         ('[environment]\nnetwork_mode = "no-network"\n', []),
-        ('[environment]\nnetwork_mode = "allowlist"\n', ["task.toml:environment.network_mode"]),
+        ('[environment]\nnetwork_mode = "host"\n', ["task.toml:environment.network_mode"]),
         ('[environment]\nnetwork_mode = "public"\nallow_internet = false\n', []),  # explicit network_mode wins
         ('[agent]\nnetwork_mode = "allowlist"\nallowed_hosts = ["a.com"]\n', []),
         ('[verifier]\nnetwork_mode = "no-network"\n', []),
@@ -147,7 +147,7 @@ def test_separate_verifier_artifacts_are_supported(tmp_path: Path, toml: str, re
 
 
 def test_scan_merges_task_and_project_findings(tmp_path: Path) -> None:
-    path = _task(tmp_path, "m", '[environment]\nnetwork_mode = "allowlist"\n', compose=COMPOSE)
+    path = _task(tmp_path, "m", '[environment]\nnetwork_mode = "host"\n', compose=COMPOSE)
     task = load_task(path)
     findings = scan(task.project, _caps(), extra=task.findings)
     assert any(f.path == "task.toml:environment.network_mode" for f in findings if f.kind == "reject")
@@ -174,7 +174,7 @@ def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
                 "opensandbox": {
                     "endpoint": "http://os.test",
                     "credential_env": "FLOTILLA_CRED",
-                    "network": {"sandbox_cidrs": ["10.0.0.0/16"]},
+                    "network": {"sandbox_cidrs": ["10.0.0.0/16"], "platform_cidrs": ["169.254.169.254/32"]},
                 },
                 "storage": {"host_path": "/mnt/shared"},
             }

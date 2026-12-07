@@ -423,20 +423,6 @@ async def test_failure_cancels_other_waiters(platform: FakePlatform, clock: Manu
 # ───────────────────────────── Deadlines ─────────────────────────────
 
 
-def test_start_timeout_sums_longest_chain() -> None:
-    hc = _hc(interval_s=5, timeout_s=5, retries=2)  # (2+1)*10 = 30
-    plan = _plan(
-        {"db": _unit(healthcheck=hc), "app": _unit(healthcheck=hc), "web": _unit(), "side": _unit(healthcheck=hc)},
-        {"app": {"db": Dependency("service_healthy")}, "web": {"app": Dependency("service_healthy")}},
-    )
-    assert process.start_timeout(plan) == 30 + 30 + 120
-
-
-def test_start_timeout_capped() -> None:
-    plan = _plan({"db": _unit(healthcheck=_hc(interval_s=60, timeout_s=60, retries=100))})
-    assert process.start_timeout(plan) == 1800
-
-
 # ───────────────────────────── Review regressions ─────────────────────────────
 
 

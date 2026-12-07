@@ -3,6 +3,7 @@ attribution."""
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter
-from flotilla.core.reaper import Reaper, ReaperSettings
+from flotilla.core.reaper import Reaper
 from flotilla.core.trial import RECREATE_DELAYS_S, Trial, TrialSettings
 from flotilla.core.volumes import FRAMEWORK_DIR
 from flotilla.models.plan import (
@@ -27,7 +28,6 @@ from flotilla.platform.base import (
     ErrorCategory,
     ExecOutcomeUnknown,
     ExecResult,
-    ExternalPolicy,
     FlotillaError,
     InstanceHandle,
     InstanceSpec,
@@ -43,7 +43,7 @@ from flotilla.storage.sandbox import SandboxSettings, SandboxStorage
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 CTX = ExecContext(env={"PATH": "/usr/bin:/bin"}, uid=0, gid=0, cwd="/")
-SETTINGS = TrialSettings(external=ExternalPolicy(mode="any"))
+SETTINGS = TrialSettings()
 STORAGE = SandboxSettings(image="storage@sha256:abc")
 
 
@@ -91,7 +91,7 @@ LAUNCH = "L1"
 
 @pytest.fixture
 def reaper(platform: FakePlatform, clock: ManualClock) -> Reaper:
-    return Reaper(platform, clock, LAUNCH, Deleter(platform, clock), ReaperSettings())
+    return Reaper(platform, clock, LAUNCH, Deleter(platform, clock))
 
 
 @pytest.fixture
@@ -607,54 +607,6 @@ async def test_unit_terminal_every_time_gives_up_after_the_last_wait(
 
 
 @pytest.mark.asyncio
-async def test_unit_stuck_pending_is_replaced_after_the_pending_limit(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
-) -> None:
-    # The platform never starts the first db sandbox. It is replaced after the pending limit, long before the
-    # create stage would expire.
-    stuck: list[str] = []
-
-    def stall_first_db(iid: str, spec: InstanceSpec) -> None:
-        if spec.labels.get(labels.UNIT) == "db" and not stuck:
-            platform.set_status(iid, InstanceStatus.PENDING)
-            stuck.append(iid)
-
-    platform.on_create = stall_first_db
-    settings = replace(SETTINGS, pending_timeout_s=60.0)
-    began = clock.monotonic()
-    ready = await clock.run(_new_trial(platform, clock, reaper, _three(), settings).start())
-    assert ready.recreated == {"db"} and ready.handles["db"].iid != stuck[0]
-    assert 60.0 <= ready.timings["create"] < settings.create_timeout_s
-    assert clock.monotonic() - began < settings.create_timeout_s
-
-
-@pytest.mark.asyncio
-async def test_every_replacement_pending_gives_up_after_the_last_wait(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
-) -> None:
-    # Nothing the platform starts runs: each instance is replaced at the pending limit until the waits run out,
-    # well inside a create stage budget that leaves room for them.
-    platform.create_status = InstanceStatus.PENDING
-    settings = replace(SETTINGS, pending_timeout_s=60.0, create_timeout_s=1800.0)
-    created: list[str] = []
-
-    def count_db(iid: str, spec: InstanceSpec) -> None:
-        if spec.labels.get(labels.UNIT) == "db":
-            created.append(iid)
-
-    platform.on_create = count_db
-    began = clock.monotonic()
-    with pytest.raises(FlotillaError, match="still pending") as exc:
-        await clock.run(_new_trial(platform, clock, reaper, _three(), settings).start())
-    assert exc.value.stage == "create" and exc.value.retryable
-    assert len(created) == len(RECREATE_DELAYS_S) + 1
-    assert clock.monotonic() - began < settings.create_timeout_s
-    reaper.release("t1")
-    await clock.run(reaper.close())
-    assert not [s for s in platform.instances() if s.labels.get(labels.ROLE) == labels.ROLE_UNIT]
-
-
-@pytest.mark.asyncio
 async def test_non_retryable_create_error_is_not_recreated(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
@@ -665,13 +617,13 @@ async def test_non_retryable_create_error_is_not_recreated(
 
 
 @pytest.mark.asyncio
-async def test_create_timeout_reports_create_stage(
+async def test_an_instance_that_never_runs_holds_the_open_until_its_one_budget_is_gone(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
+    """A create stage has no deadline of its own: the caller's one budget bounds the whole open."""
     platform.create_status = InstanceStatus.PENDING  # never RUNNING
-    with pytest.raises(FlotillaError) as exc:
-        await clock.run(_new_trial(platform, clock, reaper, _three()).start())
-    assert exc.value.stage == "create" and exc.value.retryable
+    with pytest.raises(TimeoutError):
+        await clock.run(asyncio.wait_for(_new_trial(platform, clock, reaper, _three()).start(), timeout=0.2))
     # After failure, created instances are all owned by the reaper.
     reaper.release("t1")
     await clock.run(reaper.close())
@@ -708,13 +660,15 @@ async def test_connect_outcome_unknown_keeps_its_class(
 
 
 @pytest.mark.asyncio
-async def test_connect_timeout_is_transient(
+async def test_a_connect_that_hangs_is_cut_by_the_open_budget_and_still_names_its_stage(
     platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell
 ) -> None:
+    """A stage has no deadline of its own: a hanging connect runs until the caller's budget is gone."""
     platform.set_latency("connect", 1000.0)
-    with pytest.raises(FlotillaError) as exc:
-        await clock.run(_new_trial(platform, clock, reaper, _three()).start())
-    assert (exc.value.stage, exc.value.category, exc.value.retryable) == ("connect", ErrorCategory.TRANSIENT, True)
+    trial = _new_trial(platform, clock, reaper, _three())
+    with pytest.raises(TimeoutError):
+        await clock.run(trial.start(), limit=5.0)
+    assert trial.timings["create"] < 5.0  # the stages before the hang completed and are timed
 
 
 @pytest.mark.asyncio
@@ -726,20 +680,6 @@ async def test_unhealthy_service_fails_start_stage(
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     err = exc.value
     assert (err.stage, err.category, err.retryable, err.service) == ("start", ErrorCategory.SERVICE, False, "db")
-
-
-@pytest.mark.asyncio
-async def test_start_stage_timeout(platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell) -> None:
-    # Extreme setting where an always-timing-out healthcheck is never unhealthy: the start stage deadline backstops.
-    plan = replace(
-        _three(),
-        units={**_three().units, "db": _unit(healthcheck=Healthcheck(test=("check",), interval_s=2, retries=10_000))},
-    )
-    shell.health = ExecResult(exit_code=1, stdout=b"", stderr=b"")
-    settings = replace(SETTINGS, start_max_s=300.0)
-    with pytest.raises(FlotillaError) as exc:
-        await clock.run(_new_trial(platform, clock, reaper, plan, settings).start())
-    assert exc.value.stage == "start" and exc.value.category is ErrorCategory.TRANSIENT
 
 
 @pytest.mark.asyncio

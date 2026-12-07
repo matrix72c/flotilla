@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from flotilla.backends import BackendSettings
+from flotilla.backends import DEFAULT_PACING, BackendSettings, Pacing
 from flotilla.config import BACKENDS, ConfigError, OpenSandboxBackend, PlatformConfig
 from flotilla.platform.base import Capabilities, Clock, Platform
 from flotilla.platform.clock import SystemClock
 from flotilla.testing.config import config_data
+from flotilla.testing.planning import FakeConfigs
 from flotilla.testing.platform import FakePlatform
 
 
@@ -29,12 +30,19 @@ class FakeBackend:
 
     def __init__(self) -> None:
         self.built: list[dict[str, Any]] = []
+        self.problems: list[str] = []
 
     def check(self, settings: FakeSettings, cfg: PlatformConfig) -> list[str]:
-        return ["fake backend has no outbound access"] if cfg.network.external == "any" else []
+        return self.problems
 
     def capabilities(self, settings: FakeSettings, cfg: PlatformConfig, caps: Capabilities) -> Capabilities:
         return caps
+
+    def image_configs(self, settings: FakeSettings, cfg: PlatformConfig) -> FakeConfigs:
+        return FakeConfigs()
+
+    def pacing(self, settings: FakeSettings) -> Pacing:
+        return DEFAULT_PACING
 
     def build(
         self,
@@ -44,9 +52,9 @@ class FakeBackend:
         clock: Clock,
         credential: str,
         caps: Capabilities,
-        command_gate: Callable[[], Awaitable[None]] | None = None,
+        pacing: Pacing,
     ) -> Platform:
-        self.built.append({"region": settings.region, "credential": credential, "gate": command_gate})
+        self.built.append({"region": settings.region, "credential": credential, "pacing": pacing})
         return FakePlatform(caps)
 
 
@@ -92,10 +100,9 @@ def test_backend_table_errors_name_the_field_without_values(registered: FakeBack
 
 
 def test_backend_check_problems_reject_the_config(registered: FakeBackend) -> None:
-    data = fake_data(region="cn-sh")
-    data["network"] = {"external": "any"}
-    with pytest.raises(ValidationError, match="fake backend has no outbound access"):
-        PlatformConfig.from_mapping(data)
+    registered.problems = ["fake backend is not deployed here"]
+    with pytest.raises(ValidationError, match="fake backend is not deployed here"):
+        PlatformConfig.from_mapping(fake_data(region="cn-sh"))
 
 
 @pytest.mark.parametrize(
@@ -134,7 +141,7 @@ def test_runtime_builds_the_selected_backend(
     assert isinstance(manager.platform, FakePlatform)
     [built] = registered.built
     assert (built["region"], built["credential"]) == ("cn-sh", "test-only")
-    assert built["gate"] is not None  # the runtime's exec rate limit reaches the backend
+    assert built["pacing"] == cfg.pacing() == DEFAULT_PACING
 
 
 def test_child_mapping_keeps_the_backend_and_its_settings(registered: FakeBackend) -> None:

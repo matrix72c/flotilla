@@ -13,15 +13,15 @@ uses each of the flow's names.
 
 | Symbol | What it is |
 |---|---|
-| `Deployment` | Consumer entry point: planning, clients, validation, capacity |
+| `Deployment` | Consumer entry point: planning, clients, validation |
 | `Flotilla` | The runtime client: one per process, owns renewal, monitoring, cleanup |
 | `OpenOptions` | What one run decides: timeouts, resources, mounts, exec environment |
 | `Environment` | One running task: a group of sandboxes, one per service |
 | `Service` | One service of an environment: exec, file transfer, health |
 | `Process` | A background process started on a service |
 | `TrialPlan` | What a task resolves to: everything one trial runs, in memory |
-| `DatasetPeak` | Per-role maxima over a dataset, for sizing concurrency |
 | `TaskValidation` | One task's validation outcome; failures reported, not raised |
+| `EnvironmentResources` | The size a run gives every service whose task declares none |
 | `EnvironmentInfo` | Resource metadata of an opened environment |
 | `ServiceInfo` | One service's metadata inside `EnvironmentInfo` |
 | `ExecResult` | A foreground exec's outcome: exit code, output, timeout flag |
@@ -30,10 +30,8 @@ uses each of the flow's names.
 | `FlotillaError` | Platform-side failure, carrying `stage` (set by the core), `category`, `retryable` |
 | `CommandBusy` | The exec channel rejected a command before accepting it |
 | `ExecOutcomeUnknown` | An exec may have taken effect; never a result, never replayed |
-| `AdmissionTimeout` | The admission queue's budget ran out, with the current counts |
 | `CleanupError` | Cleanup left resources behind; carries the `CleanupReport` |
 | `CleanupReport` | What a close released and what it could not |
-| `ResourceReservation` | The admission budget of one environment, locally computed |
 | `RuntimeEvent` | One diagnostic event, delivered best-effort to `on_event` |
 
 ## `flotilla.testing`
@@ -76,7 +74,6 @@ or a release it could not confirm.
 | An environment is lost after readiness | `FlotillaError` | `LOST` | Yes -- infrastructure, after readiness |
 | A command's outcome is unknown | `ExecOutcomeUnknown` | `TRANSIENT` | Never replay; never turn it into a result |
 | A command's `timeout` passes before it is sent | `FlotillaError` | `CAPACITY` | Yes -- nothing ran and the environment is still usable |
-| The admission queue's budget runs out | `AdmissionTimeout` | -- | Yes, when capacity frees; queueing does not eat `startup_timeout` |
 | Cleanup cannot confirm deletion | `CleanupError` | -- | Close again or `flotilla gc`; the report says what is left |
 | Grading exceeds its timeout | `TimeoutError`; under `flotilla.flow.run` an `infra` verdict | -- | Policy choice; a longer `verifier.timeout_sec` or a discard |
 | The task's data is malformed | `PlanError`, `TaskError`, `ValueError` at planning time | -- | Fix the task; the same task fails the same way every time |

@@ -66,7 +66,7 @@ async def _run(
     monkeypatch.setenv("ORACLE_TOKEN", "t0k")
     path = _task(tmp_path)
     async with Flotilla(config=cfg) as fleet:
-        env = await fleet.open(planned_task(path, cfg, environments=task_environments)["main"])
+        env = await fleet.open(planned_task(path, environments=task_environments)["main"])
         report = await OracleHarness(path).run(ACTOR, env.service("main"), tmp_path / "out")
         spawned["files"] = files.files
         await env.release()

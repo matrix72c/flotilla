@@ -13,9 +13,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from flotilla import Flotilla, OpenOptions
+from flotilla.compose.plan_task import DEFAULT_RESOURCES, EnvironmentResources
 from flotilla.compose.task import HarborTask
 from flotilla.config import PlatformConfig
-from flotilla.deployment import Deployment, memory_gib
+from flotilla.deployment import Deployment
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import Resources
 from flotilla.testing.config import toml_file
@@ -101,29 +102,9 @@ def test_credentials_bind_only_the_platform_variable(
         Deployment.from_toml(path, credentials=secrets)
 
 
-def test_budgets_and_limits(published: tuple[Path, Path]) -> None:
+def test_the_run_limit_comes_from_the_deployment(published: tuple[Path, Path]) -> None:
     deployment = Deployment.from_toml(published[0])
-    config = deployment.config
-    t = config.timeouts
-    phase_sum = t.create + t.connect + t.upload + t.prepare + t.start_max
-    assert deployment.setup_budget() == min(phase_sum, config.runtime.startup_timeout_s)
-    assert deployment.run_timeout() == config.runtime.run_timeout_s
-    assert deployment.trial_concurrency == config.limits.trial_concurrency
-    assert deployment.instance_budget == config.limits.instance_budget
-
-
-@pytest.mark.parametrize("startup_timeout_s", [100.0, 100_000.0])
-def test_setup_budget_is_capped_by_the_startup_timeout(published: tuple[Path, Path], startup_timeout_s: float) -> None:
-    """The phase timeouts sum to the documented worst case, but one open is bounded by the
-    runtime's startup timeout; the phase sum only wins when it is the smaller of the two."""
-    deployment = Deployment.from_toml(published[0])
-    config = deployment.config
-    t = config.timeouts
-    phase_sum = t.create + t.connect + t.upload + t.prepare + t.start_max
-    runtime = config.runtime.model_copy(update={"startup_timeout_s": startup_timeout_s})
-    bounded = Deployment(config.model_copy(update={"runtime": runtime}))
-
-    assert bounded.setup_budget() == min(phase_sum, startup_timeout_s)
+    assert deployment.run_timeout() == deployment.config.runtime.run_timeout_s
 
 
 def test_plan_reads_the_named_task_directory(published: tuple[Path, Path]) -> None:
@@ -156,11 +137,6 @@ async def test_a_deployment_context_releases_its_image_configs_on_exit(
     assert reader.closed == 1
     deployment.close()  # closing again is harmless
     Deployment.from_toml(published[0]).close()  # so is closing one that never planned
-
-
-@pytest.mark.parametrize("value,expected", [("512Mi", 0.5), ("1.5Gi", 1.5), ("2g", 2), ("1073741824", 1)])
-def test_memory_units(value: str, expected: float) -> None:
-    assert memory_gib(value) == expected
 
 
 @pytest.mark.asyncio
@@ -253,10 +229,16 @@ async def test_validate_plans_in_a_thread_so_the_loop_keeps_running(
     planner_threads: list[int] = []
     original = Deployment.plan_environment
 
-    def blocking(self: Deployment, task: HarborTask, task_dir: Path, options: OpenOptions | None = None) -> TrialPlan:
+    def blocking(
+        self: Deployment,
+        task: HarborTask,
+        task_dir: Path,
+        options: OpenOptions | None = None,
+        default_resources: EnvironmentResources = DEFAULT_RESOURCES,
+    ) -> TrialPlan:
         planner_threads.append(threading.get_ident())
         assert release.wait(5), "the loop was blocked in planning"
-        return original(self, task, task_dir, options)
+        return original(self, task, task_dir, options, default_resources)
 
     monkeypatch.setattr(Deployment, "plan_environment", blocking)
     path, dataset = published
@@ -266,25 +248,3 @@ async def test_validate_plans_in_a_thread_so_the_loop_keeps_running(
     release.set()
     (result,) = await validating
     assert result.passed and planner_threads[0] != threading.main_thread().ident
-
-
-def test_dataset_peak_keeps_duplicates_and_is_local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ordinary = build_dataset(tmp_path / "data") / "ds" / "task-a"
-    hot = build_dataset(tmp_path / "hot", services=3, cpu="2") / "ds" / "task-a"
-    path = write_deployment(tmp_path / "data")
-
-    async def forbidden(*args: Any, **kwargs: Any) -> None:
-        pytest.fail("capacity inspection must not open environments")
-
-    def no_client(*args: Any, **kwargs: Any) -> None:
-        pytest.fail("capacity inspection builds no client: the numbers are computed from the plans")
-
-    monkeypatch.setattr(Flotilla, "open", forbidden)
-    monkeypatch.setattr(Flotilla, "__init__", no_client)
-    deployment = Deployment.from_toml(path)
-    sources = [ordinary] * 2 + [hot]
-    peak = deployment.dataset_peak(sources)
-    assert (peak.records, peak.services, peak.cpu) == (3, 3, 6.0)
-    assert peak.reserved_instances == 3 * 2 and peak.reserved_cpu == 12.0
-    with pytest.raises(ValueError, match="empty dataset"):
-        deployment.dataset_peak([])

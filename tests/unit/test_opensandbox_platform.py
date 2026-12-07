@@ -18,6 +18,7 @@ from typing import Any, Literal
 import httpx
 import pytest
 
+from flotilla.backends import CreatePacing, ExecPacing, Pacing, ReapPacing
 from flotilla.platform.base import (
     Capabilities,
     ErrorCategory,
@@ -66,6 +67,14 @@ def _spec(unit: str, external: ExternalPolicy = NONE) -> InstanceSpec:
     )
 
 
+#: Nothing here waits: the manual clock only moves when a test drives it.
+FAST_PACING = Pacing(
+    create=CreatePacing(rate=10_000, concurrency=64),
+    reap=ReapPacing(concurrency=16),
+    exec=ExecPacing(rate=10_000, concurrency=64),
+)
+
+
 def _platform(
     handler: Handler | AsyncHandler,
     clock: ManualClock,
@@ -79,6 +88,7 @@ def _platform(
     settings: NetworkSettings = SETTINGS,
     filesystem: FilesystemSettings = UPSTREAM_FILESYSTEM,
     volume_ownership: tuple[Literal["ordinary", "privileged"], ...] = (),
+    pacing: Pacing = FAST_PACING,
 ) -> OpenSandboxPlatform:
     return build(
         endpoint="http://os.test",
@@ -92,6 +102,7 @@ def _platform(
         create_fields=create_fields,
         group_extension=group_extension,
         volume_ownership=volume_ownership,
+        pacing=pacing,
         transport=httpx.MockTransport(handler),
         filesystem=filesystem,
     )
@@ -1429,15 +1440,16 @@ async def test_reconciliation_keeps_tokens_of_repeated_creates_distinct(clock: M
     platform = _platform(handler, clock, caps=caps)
     for _ in range(2):
         with pytest.raises(FlotillaError):
-            await platform.create(_spec("same-labels"))
+            await clock.run(platform.create(_spec("same-labels")))
     listed = await platform.list({"flotilla/unit": "same-labels"})
     for state in listed:
-        assert (await platform.exec(InstanceHandle(state.iid), ProcessSpec(("true",), 0, 0, "/", {}, 1))).exit_code == 0
+        exec_ = platform.exec(InstanceHandle(state.iid), ProcessSpec(("true",), 0, 0, "/", {}, 1))
+        assert (await clock.run(exec_)).exit_code == 0
         await platform.delete(state.iid)
     assert not platform._pending
     # Failed creations that never appear can be forgotten only after the owning sweep completes.
     with pytest.raises(FlotillaError):
-        await platform.create(_spec("not-visible"))
+        await clock.run(platform.create(_spec("not-visible")))
     platform.forget_creates({"flotilla/unit": "not-visible"})
     assert not platform._pending
     await platform.aclose()

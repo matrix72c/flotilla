@@ -21,16 +21,7 @@ from flotilla.platform.base import Resources
 from flotilla.runtime.environment import Environment
 from flotilla.runtime.events import EventDispatcher
 from flotilla.runtime.manager import Manager
-from flotilla.runtime.types import (
-    ENVIRONMENT_RESERVATION_COPIES,
-    CleanupError,
-    CleanupReport,
-    OpenOptions,
-    ResourceReservation,
-    RunRequest,
-    RuntimeEvent,
-    require_timeout,
-)
+from flotilla.runtime.types import CleanupError, CleanupReport, OpenOptions, RunRequest, RuntimeEvent, require_timeout
 from flotilla.runtime.worker import Worker
 
 
@@ -75,14 +66,6 @@ def with_resources(plan: TrialPlan, overrides: Mapping[str, Mapping[str, str]]) 
             ),
         )
     return dataclasses.replace(plan, units=units)
-
-
-def reservation(plan: TrialPlan) -> ResourceReservation:
-    """Admission budget of one environment, at the resources its plan resolved to."""
-    resources = {
-        name: {"cpu": unit.resources.cpu, "memory": unit.resources.memory} for name, unit in plan.units.items()
-    }
-    return ResourceReservation(resources, copies=ENVIRONMENT_RESERVATION_COPIES)
 
 
 class Flotilla:
@@ -154,37 +137,23 @@ class Flotilla:
             cancel_result=(lambda value: cancel_result(manager, value)) if cancel_result is not None else None,
         )
 
-    def reservation(self, plan: TrialPlan) -> ResourceReservation:
-        """Admission budget of one environment, at the resources its plan resolved to."""
-        return reservation(plan)
-
     async def open(self, plan: TrialPlan, options: OpenOptions | None = None) -> Environment:
         """Open an environment for a plan resolved from a task directory. Builds and uploads nothing.
 
         The plan the caller resolved still needs this run's own choices folded in -- resource
-        overrides and external mounts from `options` -- which happens here.
+        overrides and external mounts from `options` -- which happens here. `options.startup_timeout`
+        is the one budget for the whole open; how many opens are in flight is the caller's business.
         """
         options = copy.deepcopy(options or OpenOptions())
         plan = with_options(plan, options)
-        admission = options.admission_timeout or self._deployment.limits.admission_timeout
-        startup = options.startup_timeout or self._deployment.runtime.startup_timeout_s
         lifetime = options.lifetime or self._deployment.runtime.run_timeout_s
         if lifetime > self._deployment.runtime.run_timeout_s:
             raise ValueError("lifetime exceeds runtime.run_timeout_s")
         eid = uuid.uuid4().hex
-        request = RunRequest(
-            plan,
-            options.request_id or eid,
-            exec_env=options.exec_env,
-            disable_internet=options.disable_internet,
-            lifetime=lifetime,
-        )
+        request = RunRequest(plan, options.request_id or eid, exec_env=options.exec_env, lifetime=lifetime)
         try:
-            # Each budget bounds its own phase: the admission queue, then startup from admission to ready.
             await self.start()
-            info = await self._call(
-                lambda manager: manager.open(eid, request, admission_s=admission, startup_s=startup)
-            )
+            info = await self._call(lambda manager: manager.open(eid, request, startup_s=options.startup_timeout))
             return Environment(self, info)
         except BaseException:
             self._release_background(eid)
@@ -218,9 +187,8 @@ class Flotilla:
                 if self._worker is None or self._manager is None:
                     raise RuntimeError("Flotilla must be started")
                 manager = self._manager
-                future = self._worker.submit(
-                    lambda: manager.wait_release(eid, manager.cfg.timeouts.close if timeout is None else timeout)
-                )
+                close = manager.cfg.runtime.close_timeout_s if timeout is None else timeout
+                future = self._worker.submit(lambda: manager.wait_release(eid, close))
         if closing:
             report = await self.close(timeout)
             scoped = CleanupReport(
@@ -235,7 +203,7 @@ class Flotilla:
         return await asyncio.shield(asyncio.wrap_future(future))
 
     async def drain(self, timeout: float | None = None) -> CleanupReport:
-        timeout = self._deployment.timeouts.close if timeout is None else timeout
+        timeout = self._deployment.runtime.close_timeout_s if timeout is None else timeout
         if self.cleanup_report is not None:
             return self.cleanup_report
         if self._worker is None:
@@ -244,7 +212,7 @@ class Flotilla:
         return await self._call(lambda manager: manager.drain(timeout))
 
     async def close(self, timeout: float | None = None) -> CleanupReport:
-        timeout = self._deployment.timeouts.close if timeout is None else timeout
+        timeout = self._deployment.runtime.close_timeout_s if timeout is None else timeout
         require_timeout(timeout)
         # Ahead of every early return: the reader is released whether or not this client ever started, and a
         # second close finds it already closed.

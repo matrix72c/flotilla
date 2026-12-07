@@ -1,39 +1,35 @@
-"""Offline policy survives planning, caller overrides, and service wiring at open; phases switch egress both ways."""
+"""A task's network policy survives planning and service wiring at open; phases switch egress both ways."""
 
 from pathlib import Path
 
 import pytest
 
-from flotilla import Flotilla, OpenOptions
+from flotilla import Flotilla
 from flotilla.config import PlatformConfig
+from flotilla.platform.base import ExternalPolicy
 from flotilla.testing.planning import APP, DIGEST2, planned_environment
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as deployment
 
 
 @pytest.mark.asyncio
-# The `legacy` case declares Harbor's deprecated allow_internet on purpose: it must keep working.
+# The legacy case declares Harbor's deprecated allow_internet on purpose: it must keep working.
 @pytest.mark.filterwarnings("ignore:The 'allow_internet' field is deprecated")
-@pytest.mark.parametrize("mode", ["task", "legacy", "option"])
+@pytest.mark.parametrize("policy", ['network_mode = "no-network"', "allow_internet = false"])
 async def test_no_network_keeps_peers_and_none_keeps_no_peers(
     tmp_path: Path,
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
-    mode: str,
+    policy: str,
 ) -> None:
     cfg, platform, _ = deployment
-    cfg = cfg.model_copy(update={"network": cfg.network.model_copy(update={"external": "any"})})
     source = tmp_path / "offline"
     (source / "environment").mkdir(parents=True)
-    policy = {"task": 'network_mode = "no-network"', "legacy": "allow_internet = false", "option": ""}[mode]
     (source / "task.toml").write_text(f"[environment]\n{policy}\n")
     (source / "environment/docker-compose.yaml").write_text(
         f"services:\n  main:\n    image: {APP}\n  db:\n    image: r.io/ns/db@{DIGEST2}\n"
         f"  isolated:\n    image: r.io/ns/init@{DIGEST2}\n    network_mode: none\n"
     )
-    async with (
-        Flotilla(config=cfg) as fleet,
-        fleet.environment(planned_environment(source, cfg), OpenOptions(disable_internet=mode == "option")) as env,
-    ):
+    async with Flotilla(config=cfg) as fleet, fleet.environment(planned_environment(source)) as env:
         services = {s.name: s.instance_id for s in (await env.info()).services}
         assert all(platform.spec_of(iid).external.mode == "none" for iid in services.values())
         topology = platform.topology_of(services["main"])
@@ -42,8 +38,8 @@ async def test_no_network_keeps_peers_and_none_keeps_no_peers(
         assert "isolated" not in topology.members()
         assert platform.spec_of(services["isolated"]).group is None
         assert (await env.agent.exec(["true"])).exit_code == 0
-        # A phase that is public opens the environment to the deployment's policy; `network_mode: none` stays shut.
-        await env.set_internet(True)
+        # A phase that is public opens the environment to its own policy; `network_mode: none` stays shut.
+        await env.set_egress(ExternalPolicy(mode="any"))
         assert {name: platform.egress_of(iid).mode for name, iid in services.items()} == {
             "main": "any",
             "db": "any",
@@ -62,11 +58,11 @@ async def test_switch_egress_leaves_links_alone(
     (tmp_path / "environment/docker-compose.yaml").write_text(
         f"services:\n  main:\n    image: {APP}\n  db:\n    image: r.io/ns/db@{DIGEST2}\n"
     )
-    async with Flotilla(config=cfg) as fleet, fleet.environment(planned_environment(tmp_path, cfg)) as env:
+    async with Flotilla(config=cfg) as fleet, fleet.environment(planned_environment(tmp_path)) as env:
         services = {s.name: s.instance_id for s in (await env.info()).services}
-        await env.set_internet(False)
+        await env.set_egress(ExternalPolicy(mode="none"))
         assert {platform.egress_of(iid).mode for iid in services.values()} == {"none"}
-        await env.set_internet(True)
+        await env.set_egress(ExternalPolicy(mode="any"))
         assert all(platform.egress_of(iid) == platform.spec_of(iid).external for iid in services.values())
         # Egress changes leave the links alone: the group was connected once, at open.
         [(members, _)] = platform.connect_calls

@@ -72,6 +72,8 @@ def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
             yield f"{name}: deployment cannot configure the service's resolver (dns, dns_search, dns_opt)"
         for message in caps.combination_errors(unit):
             yield f"{name}: {message}"
+    if plan.external.mode not in caps.external_forms:
+        yield f"deployment cannot let services reach the network as {plan.external.mode!r} ([environment] network_mode)"
     topology = network.topology(plan)
     if topology.linked() and (not caps.link or len(topology.members()) > caps.link_max_members):
         yield "deployment cannot connect this task's services"

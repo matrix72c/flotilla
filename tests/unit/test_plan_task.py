@@ -15,9 +15,8 @@ from typing import Any
 
 import pytest
 
-from flotilla.compose.plan_task import NO_OVERLAY, AgentOverlay, PlanError, plan_task
+from flotilla.compose.plan_task import EnvironmentResources, PlanError, plan_task
 from flotilla.compose.task import load_task
-from flotilla.config import ResourceDefaults
 from flotilla.core.admission import admission_errors
 from flotilla.models.plan import Upload
 from flotilla.models.platform import EnvironmentRequirements, TpuRequest
@@ -43,7 +42,7 @@ class Configs:
         pass  # holds no connection
 
 
-POLICY = ResourceDefaults.model_validate({"default": {"cpu": "1", "memory": "2Gi"}})
+POLICY = EnvironmentResources(cpus=1, memory_mb=2048)
 
 
 def task_dir(root: Path, *, toml: str = "", compose: str | None = None, files: Mapping[str, str] = {}) -> Path:
@@ -65,7 +64,7 @@ def plan(path: Path, *, configs: Configs | None = None, **kwargs: Any) -> Any:
         task,
         path,
         configs=configs or Configs(),
-        resources=POLICY.for_services(task.name, {n: s.resources for n, s in task.project.services.items()}),
+        resources=POLICY.for_services({n: s.resources for n, s in task.project.services.items()}),
         **kwargs,
     )
 
@@ -502,28 +501,6 @@ def test_an_unsized_tmpfs_takes_its_size_from_the_resolved_memory(tmp_path: Path
     assert mount.size_bytes is not None and mount.size_bytes > 0
 
 
-def test_the_agent_overlay_extends_the_services_own_value(tmp_path: Path) -> None:
-    path = task_dir(tmp_path, compose="services:\n  main:\n    environment:\n      PATH: /declared\n")
-    result = plan(path, overlay=AgentOverlay(env={"PATH": "/overlay:${PATH}"}))
-    assert result.units["main"].context.env["PATH"] == "/overlay:/declared"
-
-
-def test_the_overlay_can_name_other_services(tmp_path: Path) -> None:
-    path = task_dir(
-        tmp_path,
-        compose=f'services:\n  main: {{}}\n  peer:\n    image: {PEER}\n    command: ["/bin/true"]\n',
-    )
-    result = plan(path, overlay=AgentOverlay(env={"MARKER": "set"}, services=frozenset({"peer"})))
-    assert result.units["peer"].context.env["MARKER"] == "set"
-    assert "MARKER" not in result.units["main"].context.env
-
-
-def test_an_overlay_on_an_unknown_service_is_refused(tmp_path: Path) -> None:
-    path = task_dir(tmp_path)
-    with pytest.raises(PlanError, match="does not define"):
-        plan(path, overlay=AgentOverlay(env={"X": "1"}, services=frozenset({"absent"})))
-
-
 def test_a_task_with_no_mounts_has_no_uploads(tmp_path: Path) -> None:
     """A task whose services mount nothing uploads nothing."""
     result = plan(task_dir(tmp_path))
@@ -577,6 +554,6 @@ networks:
     }
 
 
-def test_no_overlay_is_the_default(tmp_path: Path) -> None:
+def test_a_services_environment_is_its_own(tmp_path: Path) -> None:
     path = task_dir(tmp_path, compose="services:\n  main:\n    environment:\n      DECLARED: value\n")
-    assert plan(path, overlay=NO_OVERLAY).units["main"].context.env["DECLARED"] == "value"
+    assert plan(path).units["main"].context.env["DECLARED"] == "value"

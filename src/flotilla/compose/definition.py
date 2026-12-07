@@ -26,7 +26,6 @@ from flotilla.models.harbor import (
     AgentConfig,
     ArtifactConfig,
     EnvironmentConfig,
-    NetworkMode,
     TaskConfig,
     TaskPaths,
 )
@@ -298,17 +297,6 @@ def _check_unsupported(root: Path, config: TaskConfig) -> None:
     def refuse(what: str) -> None:
         raise TaskError(f"{what}: Flotilla does not support this yet; the task itself may be valid Harbor")
 
-    for where, environment in (
-        ("environment", config.environment),
-        ("verifier.environment", config.verifier.environment),
-    ):
-        if environment is None:
-            continue
-        if environment.network_mode == NetworkMode.ALLOWLIST:
-            refuse(f"{where}.network_mode = 'allowlist'")
-    for where, phase in (("agent", config.agent), ("verifier", config.verifier)):
-        if phase.network_mode == NetworkMode.ALLOWLIST:
-            refuse(f"{where}.network_mode = 'allowlist'")
     if config.steps is not None:
         refuse("steps")
     if config.multi_step_reward_strategy is not None:

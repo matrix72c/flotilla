@@ -9,11 +9,11 @@ backend is selected with `backend = "<name>"` plus a `[backends.<name>]` table, 
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from flotilla.platform.base import Capabilities, Clock, Platform
 
@@ -25,6 +25,46 @@ if TYPE_CHECKING:
 BUILTIN = "opensandbox"
 _NAME = re.compile(r"[a-z][a-z0-9_-]*")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+class CreatePacing(BaseModel):
+    """How often and how many at once a backend sends a create request."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rate: float = Field(gt=0, default=5.0)  # per second, process-wide
+    concurrency: int = Field(gt=0, default=64)
+    # One create request; an unknown outcome is recovered by looking the instance up by labels.
+    request_timeout_s: float = Field(gt=0, default=60.0)
+
+
+class ReapPacing(BaseModel):
+    """How many deletions a backend confirms at once."""
+
+    model_config = ConfigDict(frozen=True)
+
+    concurrency: int = Field(gt=0, default=16)
+
+
+class ExecPacing(BaseModel):
+    """How often and how many at once a backend sends a command request."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rate: float = Field(gt=0, default=500.0)  # per second
+    concurrency: int = Field(gt=0, default=64)
+
+
+@dataclass(frozen=True)
+class Pacing:
+    """The pace of a backend's own API calls: its setting, applied by the backend, not by the core."""
+
+    create: CreatePacing = field(default_factory=CreatePacing)
+    reap: ReapPacing = field(default_factory=ReapPacing)
+    exec: ExecPacing = field(default_factory=ExecPacing)
+
+
+DEFAULT_PACING = Pacing()
 
 
 class BackendSettings(BaseModel):
@@ -68,6 +108,9 @@ class Backend[S: BackendSettings](Protocol):
 
     def image_configs(self, settings: S, cfg: PlatformConfig) -> ImageConfigSource: ...
 
+    def pacing(self, settings: S) -> Pacing:
+        """The rate and concurrency this backend gives its own create, delete and command requests."""
+
     def build(
         self,
         settings: S,
@@ -76,9 +119,6 @@ class Backend[S: BackendSettings](Protocol):
         clock: Clock,
         credential: str,
         caps: Capabilities,
-        command_gate: Callable[[], Awaitable[None]] | None = None,
+        pacing: Pacing,
     ) -> Platform:
-        """Construct a platform client. The caller owns it and calls `aclose()`.
-
-        `command_gate`, when given, must be awaited before each user command request (the client's exec rate limit).
-        """
+        """Construct a platform client. The caller owns it and calls `aclose()`."""
