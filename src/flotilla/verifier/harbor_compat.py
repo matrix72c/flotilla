@@ -521,7 +521,7 @@ class Verifier:
                         "The verifier.env contains an API key (often the case with LLM-based verifiers). You will "
                         "incur costs associated with the API calls."
                     )
-            env = _resolve_env_vars(self.verifier.env)
+            env = resolve_env_vars(self.verifier.env)
         test_script_path = str(EnvironmentPaths.TESTS_DIR / host_test_path.relative_to(tests_source_dir).as_posix())
         test_stdout_path = str(
             EnvironmentPaths.VERIFIER_DIR
@@ -606,7 +606,7 @@ class Verifier:
         return {name: int(value) if isinstance(value, bool) else value for name, value in rewards.items()}
 
 
-def _resolve_env_vars(env: dict[str, str]) -> dict[str, str]:
+def resolve_env_vars(env: dict[str, str]) -> dict[str, str]:
     """`${VAR}` and `${VAR:-default}` from the host's environment; a literal value is passed through."""
     resolved: dict[str, str] = {}
     for key, value in env.items():

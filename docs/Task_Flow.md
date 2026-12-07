@@ -46,6 +46,15 @@ verdict = await run(deployment, fleet, RunConfig(
 ))
 ```
 
+The built-in `flotilla.flow.oracle.OracleHarness(task_dir)` runs the task's reference solution as an
+Actor, for checking that a task can be solved. It uploads `solution/` as selected by `.harborignore`
+to `/solution`, and runs `solution/solve.sh` in the Actor's service, as the Actor's identity, in its
+workdir. The environment is the Actor's env plus `DEBIAN_FRONTEND=noninteractive` and the task's
+`[solution].env`, which wins and resolves `${VAR}` from the host. Output goes to
+`/logs/agent/oracle.txt` and is copied to `oracle.txt` in the harness's output directory. Exit 0 is
+`completed`, anything else `failed`. Collection and grading are the same as for any Actor. A task
+without `solution/solve.sh` raises.
+
 `run` returns the verdict it wrote. A planning error raises `Refused`, a `ValueError` whose
 `origin` is the same attribute a verdict carries, before anything is created and writes nothing. A
 release that cannot be confirmed raises after the verdict is written.
