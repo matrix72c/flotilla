@@ -19,7 +19,14 @@ from flotilla.core.waiting import Expired, within
 from flotilla.deployment import Deployment
 from flotilla.flow.harness import ActorReport, Harness, HarnessCapabilities
 from flotilla.flow.verdict import Origin, Phase, Verdict
-from flotilla.models.harbor import EnvironmentConfig, MCPServerConfig, NetworkMode, TaskPaths
+from flotilla.models.harbor import (
+    BaselineNetworkPolicyConfig,
+    EnvironmentConfig,
+    MCPServerConfig,
+    NetworkMode,
+    PhaseNetworkPolicyConfig,
+    TaskPaths,
+)
 from flotilla.models.plan import ExecContext, TrialPlan
 from flotilla.models.platform import ErrorCategory, ExternalPolicy, FlotillaError, SharedVolume
 from flotilla.models.task import ActorSpec, TaskDefinition
@@ -324,10 +331,10 @@ async def _execute(
             )
             for actor in definition.actors
         ]
-        declared = task.environment.network_mode
-        acting = task.agent.network_mode or declared
+        declared = _phase_policy(task.environment)
+        acting = _phase_policy(task.agent, declared)
         if acting != declared:
-            await environment.set_egress(_phase_policy(acting, task.agent.allowed_hosts))
+            await environment.set_egress(acting)
         running = "harness"
         async with asyncio.TaskGroup() as children:
             for actor in specs:
@@ -335,9 +342,9 @@ async def _execute(
         running = "flow"
 
         phase = "collect"
-        grading = task.verifier.network_mode or declared
+        grading = _phase_policy(task.verifier, declared)
         if grading != acting:
-            await environment.set_egress(_phase_policy(grading, task.verifier.allowed_hosts))
+            await environment.set_egress(grading)
         if definition.collect is not None:
             running = "task"
             await _run_script("collect", definition.collect, environment, definition, actors, out, budgets["collect"])
@@ -354,8 +361,8 @@ async def _execute(
             environment = await _open(fleet, plans.verifier, config.run_id)
             groups.append(environment)
             running = "flow"
-            if grading != plans.verifier.environment.network_mode:
-                await environment.set_egress(_phase_policy(grading, task.verifier.allowed_hosts))
+            if grading != _phase_policy(plans.verifier.environment):
+                await environment.set_egress(grading)
         if definition.verify is not None:
             running = "task"
             graded = await _run_script(
@@ -385,12 +392,18 @@ async def _execute(
     )
 
 
-def _phase_policy(mode: NetworkMode, allowed_hosts: list[str] | None) -> ExternalPolicy:
-    """A phase's egress: `public` reaches whatever the platform allows, `allowlist` exactly the phase's hosts."""
-    if mode is NetworkMode.NO_NETWORK:
+def _phase_policy(
+    phase: PhaseNetworkPolicyConfig | BaselineNetworkPolicyConfig, inherited: ExternalPolicy | None = None
+) -> ExternalPolicy:
+    """A phase's egress: `public` reaches whatever the platform allows, `allowlist` exactly its hosts. A phase
+    that names no mode keeps the environment's policy, hosts included."""
+    if phase.network_mode is None:
+        assert inherited is not None, "an environment always has a network mode"
+        return inherited
+    if phase.network_mode is NetworkMode.NO_NETWORK:
         return ExternalPolicy(mode="none")
-    if mode is NetworkMode.ALLOWLIST:
-        return ExternalPolicy.allowlist(allowed_hosts or ())
+    if phase.network_mode is NetworkMode.ALLOWLIST:
+        return ExternalPolicy.allowlist(phase.allowed_hosts or ())
     return ExternalPolicy(mode="any")
 
 
