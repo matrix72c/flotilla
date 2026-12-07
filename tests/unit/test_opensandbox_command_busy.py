@@ -8,7 +8,6 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 
-from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.core.process import wait_healthy
 from flotilla.models.plan import ExecContext, Healthcheck, Unit
@@ -27,6 +26,7 @@ from flotilla.platform.base import (
 from flotilla.platform.clock import SystemClock
 from flotilla.platform.opensandbox.execd import Execd, ExecdSettings
 from flotilla.platform.opensandbox.http import Http, RetryPolicy
+from flotilla.runtime.client import Fleet
 from flotilla.testing.environments import FixtureRequest, open_fixture
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 from flotilla.testing.runtime import deployment as deployment
@@ -108,7 +108,7 @@ async def test_public_busy_preserves_environment(
 
     async with (
         httpx.AsyncClient(base_url="http://execd.test", transport=httpx.MockTransport(handler)) as client,
-        Flotilla(config=cfg) as fleet,
+        Fleet(config=cfg) as fleet,
     ):
         env = await open_fixture(fleet, FixtureRequest(task(), "busy"))
         execd = Execd(Http(client, SystemClock(), prefix=PREFIX), ExecdSettings())
@@ -150,7 +150,7 @@ async def test_rate_limited_public_command_preserves_environment(
 
     async with (
         httpx.AsyncClient(base_url="http://execd.test", transport=httpx.MockTransport(handler)) as client,
-        Flotilla(config=cfg) as fleet,
+        Fleet(config=cfg) as fleet,
     ):
         env = await open_fixture(fleet, FixtureRequest(task(), "limited"))
         http = Http(client, SystemClock(), prefix=PREFIX, retry=RetryPolicy(attempts=1))

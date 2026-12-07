@@ -31,13 +31,13 @@ from flotilla.runtime.manager import Manager, Run
 from flotilla.runtime.types import CleanupReport, EnvironmentInfo, require_timeout
 
 if TYPE_CHECKING:
-    from flotilla.runtime.client import Flotilla
+    from flotilla.runtime.client import Fleet
 
 log = logging.getLogger(__name__)
 
 
 class Environment:
-    def __init__(self, client: Flotilla, info: EnvironmentInfo) -> None:
+    def __init__(self, client: Fleet, info: EnvironmentInfo) -> None:
         self._client = client
         self._info = info
         self.id = info.environment_id
@@ -179,6 +179,7 @@ class Service:
         env: Mapping[str, str] | None,
         uid: int | None,
         gid: int | None,
+        streams: tuple[str | None, str | None, str | None] = (None, None, None),
     ) -> ProcessSpec:
         ctx = run.plan.units[self.name].context
         return ProcessSpec(
@@ -188,6 +189,7 @@ class Service:
             ctx.cwd if cwd is None else cwd,
             {**ctx.env, **run.request.exec_env.get(self.name, {}), **dict(env or {})},
             timeout,
+            *streams,
         )
 
     async def start_process(
@@ -198,8 +200,15 @@ class Service:
         env: Mapping[str, str] | None = None,
         uid: int | None = None,
         gid: int | None = None,
+        stdin: str | None = None,
+        stdout: str | None = None,
+        stderr: str | None = None,
     ) -> Process:
+        """Start `argv` in the background. `stdin`, `stdout` and `stderr` are absolute paths in the sandbox the
+        process reads its input from and writes its output to, opened as the process's identity the way a shell's
+        `<`, `>` and `2>` open them."""
         args = _args(argv, 1, env)
+        streams = (_path(stdin), _path(stdout), _path(stderr))
 
         async def call(manager: Manager) -> str:
             attempt = ExecAttempt()
@@ -221,7 +230,7 @@ class Service:
                 handle = run.ready.handles[self.name]
                 try:
                     return await manager.platform.spawn(
-                        handle, self._spec(run, args, None, cwd, env, uid, gid), attempt=attempt
+                        handle, self._spec(run, args, None, cwd, env, uid, gid, streams), attempt=attempt
                     )
                 except asyncio.CancelledError:
                     with suppress(Exception):
@@ -281,6 +290,19 @@ class Service:
 
         passwd, groups = await self._files(read)
         return resolve_user(user, passwd, groups)
+
+    async def mkdir(self, path: str, *, mode: int = 0o755, uid: int | None = None, gid: int | None = None) -> None:
+        """`mkdir -p` as `uid`/`gid`, which default to the service's own identity: the directories it creates are
+        theirs, with `mode`; one that exists keeps its mode and owner."""
+        if not 0 <= mode <= 0o777:
+            raise ValueError("invalid directory mode")
+        key = _key(path)
+
+        async def make(files: FileRoot, run: Run, manager: Manager) -> None:
+            ctx = run.plan.units[self.name].context
+            await files.mkdir(key, mode=mode, uid=ctx.uid if uid is None else uid, gid=ctx.gid if gid is None else gid)
+
+        await self._files(make)
 
     async def read_file(self, path: str) -> bytes:
         key = _key(path)
@@ -416,6 +438,11 @@ def _args(argv: Sequence[str], timeout: float, env: Mapping[str, str] | None) ->
     if env and any(not k or "=" in k or "\0" in k or "\0" in v for k, v in env.items()):
         raise ValueError("invalid execution environment")
     return tuple(argv)
+
+
+def _path(path: str | None) -> str | None:
+    """A sandbox path a process stream is redirected to, normalized; None stays None."""
+    return None if path is None else "/" + _key(path)
 
 
 def _key(path: str) -> str:

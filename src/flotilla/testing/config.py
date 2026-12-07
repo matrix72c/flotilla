@@ -34,7 +34,7 @@ def config(**sections: Any) -> PlatformConfig:
 def toml_file(spec: PlatformConfig, path: Path) -> Path:
     """Write `spec` as a TOML file and return its path: a stand-in for a site's platform file.
 
-    Anything that loads a platform in its own process -- the CLI, `Deployment.from_toml`, a Harbor
+    Anything that loads a platform in its own process -- the CLI, `PlatformConfig.from_toml`, a Harbor
     task source -- takes a file, so a test holding a config it built needs one written out. The
     emitter covers exactly what a config model dumps to and uses inline tables throughout; a key
     holding None is skipped, which reads back as unset.

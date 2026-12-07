@@ -1,7 +1,7 @@
 """What a deployment's capabilities must honor for a trial plan to open.
 
-One list, so the manager's admission at `open` and `flotilla inspect` report the same verdicts:
-the messages are what `open` raises and inspect prints.
+One list, so planning (`Refused` with origin `platform`, what `flotilla inspect` prints) and the
+manager's admission at `open` report the same verdicts.
 """
 
 from __future__ import annotations

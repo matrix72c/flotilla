@@ -6,9 +6,31 @@ from pathlib import Path
 
 import pytest
 
-from flotilla.inspect import inspect_source, sources_of
+from flotilla.client import Flotilla
+from flotilla.compose.plan_task import ImageConfigSource
+from flotilla.flow.run import RunConfig
+from flotilla.inspect import TaskReport, sources_of
+from flotilla.inspect import inspect_source as inspect_with
 from flotilla.testing.config import config
-from flotilla.testing.planning import APP, DIGEST2, FakeConfigs, _task
+from flotilla.testing.planning import APP, DIGEST2, FakeConfigs
+from flotilla.testing.planning import _task as _environment
+
+PLANNING = RunConfig(run_id="inspect", output_dir=Path("."))
+
+
+def _task(root: Path, name: str, **kwargs: str) -> Path:
+    """A whole task: the environment fixture plus the instruction and the test a run needs."""
+    path = _environment(root, name, **kwargs)
+    (path / "instruction.md").write_text("Do it.\n")
+    (path / "tests").mkdir()
+    (path / "tests/test.sh").write_text("#!/bin/sh\nexit 0\n")
+    return path
+
+
+def inspect_source(path: Path, configs: ImageConfigSource) -> TaskReport:
+    client = Flotilla(config())
+    client._configs = configs
+    return inspect_with(client, path, PLANNING)
 
 
 def _tasks(root: Path) -> Path:
@@ -22,18 +44,18 @@ def _tasks(root: Path) -> Path:
 def test_a_task_that_plans_reports_its_services(tmp_path: Path) -> None:
     """`planned` is the whole claim: this task would open, with these services."""
     root = _tasks(tmp_path / "tasks")
-    report = inspect_source(config(), root / "pair", FakeConfigs())
+    report = inspect_source(root / "pair", FakeConfigs())
     assert report.planned and report.services == ("db", "main")
-    assert report.task == str(root / "pair") and not report.rejected and not report.error
+    assert report.task == str(root / "pair") and not report.error
 
 
 def test_a_refused_field_is_reported_without_reaching_the_registry(tmp_path: Path) -> None:
     """A field the dialect refuses costs no network: the scan runs before anything is read."""
     root = _tasks(tmp_path / "tasks")
     configs = FakeConfigs()
-    report = inspect_source(config(), root / "stray-network", configs)
-    assert not report.planned
-    assert any("networks" in reason for reason in report.rejected)
+    report = inspect_source(root / "stray-network", configs)
+    assert not report.planned and report.origin == "task"
+    assert "networks" in report.error
     assert configs.reads == []  # nothing left the machine for a task already known to fail
 
 
@@ -43,9 +65,9 @@ def test_separate_verifier_requirements_use_its_own_main(tmp_path: Path) -> None
         "single",
         toml=f'[environment]\ndocker_image="{APP}"\nos="linux"\n[verifier.environment]\ndocker_image="{APP}"\nstorage_mb=256',
     )
-    report = inspect_source(config(), path, FakeConfigs())
-    assert not report.planned and not report.error
-    assert len(report.rejected) == 1 and "main: deployment cannot set storage_mb" in report.rejected[0]
+    report = inspect_source(path, FakeConfigs())
+    assert not report.planned and report.origin == "platform"
+    assert "main: deployment cannot set storage_mb" in report.error
 
 
 def test_an_unreadable_task_is_a_report_not_an_exception(tmp_path: Path) -> None:
@@ -53,7 +75,7 @@ def test_an_unreadable_task_is_a_report_not_an_exception(tmp_path: Path) -> None
     root = tmp_path / "tasks"
     broken = _task(root, "broken", compose=f"services:\n  main:\n    image: {APP}\n")
     (broken / "task.toml").write_text("[task\n")
-    report = inspect_source(config(), broken, FakeConfigs())
+    report = inspect_source(broken, FakeConfigs())
     assert not report.planned and report.error
     assert "broken" in report.task
 
@@ -66,17 +88,18 @@ def test_a_registry_failure_is_reported_against_the_task(tmp_path: Path) -> None
         def resolve(self, image: str) -> tuple[str, dict[str, object]]:
             raise OSError("registry unreachable")
 
-    report = inspect_source(config(), root / "solo", Refusing())
+    report = inspect_source(root / "solo", Refusing())
     assert not report.planned and "OSError" in report.error
-    assert not report.rejected  # the task itself is fine; the read is what failed
 
 
 def test_planning_fills_the_image_config_cache(tmp_path: Path) -> None:
     """Checking a set of tasks warms the cache a run then uses, because planning is what fills it."""
     root = _tasks(tmp_path / "tasks")
     configs = FakeConfigs()
+    client = Flotilla(config())
+    client._configs = configs
     for name in ("solo", "pair"):
-        assert inspect_source(config(), root / name, configs).planned
+        assert inspect_with(client, root / name, PLANNING).planned
     assert configs.reads.count(APP) == 2  # a real client caches by digest; the fake counts every ask
 
 
@@ -111,7 +134,6 @@ def test_targets_are_required_and_each_must_hold_a_task(tmp_path: Path) -> None:
 def test_inspect_reports_blockers_before_create(tmp_path: Path, field: str, message: str, reads_image: bool) -> None:
     path = _task(tmp_path, "test", compose=f"services:\n  main:\n    image: {APP}\n    {field}\n")
     configs = FakeConfigs()
-    report = inspect_source(config(), path, configs)
-    assert not report.planned and not report.error
-    assert any(message in reason for reason in report.rejected)
+    report = inspect_source(path, configs)
+    assert not report.planned and message in report.error
     assert bool(configs.reads) == reads_image

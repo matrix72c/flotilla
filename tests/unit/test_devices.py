@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from flotilla import Flotilla
 from flotilla.compose.normalize import normalize
 from flotilla.compose.task import load_task
 from flotilla.config import PlatformConfig
@@ -23,6 +22,7 @@ from flotilla.platform.base import (
     Resources,
 )
 from flotilla.platform.opensandbox.privileged import combination_errors
+from flotilla.runtime.client import Fleet
 from flotilla.runtime.manager import Manager
 from flotilla.runtime.types import RunRequest
 from flotilla.testing.planning import APP, _caps, _task, plan, plan_project
@@ -176,7 +176,7 @@ async def test_device_units_open_on_the_privileged_runtime(
     with pytest.raises(FlotillaError, match="tun"):
         Manager(cfg, platform=platform).plan(RunRequest(prepared, "devices"))
     platform.caps = _device_caps(platform.caps)
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         async with fleet.environment(prepared) as env:
             spec = platform.spec_of((await env.info()).services[0].instance_id)
             assert spec.privileged and spec.devices == {"kvm", "tun"}

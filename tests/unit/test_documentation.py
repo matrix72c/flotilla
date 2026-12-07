@@ -10,10 +10,8 @@ import pytest
 
 from flotilla.config import PlatformConfig
 from flotilla.platform.base import ExecAttempt, ExecResult, InstanceHandle, ProcessSpec
-from flotilla.registry import ImageConfigs
-from flotilla.runtime.client import Flotilla
 from flotilla.testing.config import toml_file
-from flotilla.testing.planning import APP, FakeConfigs
+from flotilla.testing.planning import APP
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as deployment
 
@@ -25,7 +23,7 @@ def documented_example(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Real planning and lifecycle over a real task directory; fake only the platform and registry."""
+    """Real planning and a real run over a real task directory; fake only the platform and registry."""
     cfg, platform, _tree = deployment
     task = tmp_path / "tasks" / "demo" / "redis"
     (task / "environment").mkdir(parents=True)
@@ -40,22 +38,10 @@ def documented_example(
     toml_file(cfg, tmp_path / "platform.toml")
     monkeypatch.chdir(tmp_path)
 
-    original_init = Flotilla.__init__
-
-    def patched(self: Flotilla, *args: Any, **kwargs: Any) -> None:
-        original_init(self, *args, **kwargs)
-        self.image_configs = FakeConfigs()
-
-    monkeypatch.setattr(Flotilla, "__init__", patched)
-    # The examples plan through the deployment, which reads image configs with its own client.
-    fake_config = {"Cmd": ["/bin/bash"], "WorkingDir": "/app", "User": "0:0"}
-    pinned = "r.io/ns/app@sha256:" + "a" * 64
-    monkeypatch.setattr(ImageConfigs, "resolve", lambda self, image: (pinned, fake_config))
-
     original = platform.exec
 
     async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
-        if proc.argv[:2] == ("redis-cli", "ping"):
+        if proc.argv[0] == "redis-cli":
             return ExecResult(0, b"PONG\n", b"")
         return await original(handle, proc, attempt=attempt)
 

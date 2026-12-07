@@ -7,12 +7,12 @@ from typing import Any
 
 import pytest
 
-from flotilla import Flotilla
-from flotilla.compose.harbor_source import task_environments
 from flotilla.config import PlatformConfig
+from flotilla.flow.harness import ActorService
 from flotilla.flow.oracle import OracleHarness
 from flotilla.models.task import ActorSpec
 from flotilla.platform.base import ExecResult, InstanceHandle, ProcessSpec
+from flotilla.runtime.client import Fleet
 from flotilla.testing.planning import planned_task
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as runtime_deployment
@@ -65,9 +65,9 @@ async def _run(
     monkeypatch.setattr(platform, "spawn", spawn)
     monkeypatch.setenv("ORACLE_TOKEN", "t0k")
     path = _task(tmp_path)
-    async with Flotilla(config=cfg) as fleet:
-        env = await fleet.open(planned_task(path, environments=task_environments)["main"])
-        report = await OracleHarness(path).run(ACTOR, env.service("main"), tmp_path / "out")
+    async with Fleet(config=cfg) as fleet:
+        env = await fleet.open(planned_task(path)["main"])
+        report = await OracleHarness(path).run(ACTOR, ActorService(env.service("main")), tmp_path / "out")
         spawned["files"] = files.files
         await env.release()
     return report.reason, spawned

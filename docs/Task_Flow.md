@@ -1,10 +1,10 @@
 # Task flow
 
-`flotilla.flow.run` runs one task directory from planning to `verdict.json`: it plans, opens the
-environment, runs the task's setup, starts every Actor through a harness the caller supplies, waits
-until they have all stopped, collects the evidence, grades, writes the verdict and releases. The
-[runtime API](Runtime_API.md) is the layer below it. The task directory itself is described in
-[Running tasks](Native_Tasks.md).
+`client.run(task_dir, run_config)` runs one task directory from planning to `verdict.json`: it plans,
+opens the environment, runs the task's setup, starts every Actor through a harness the caller supplies,
+waits until they have all stopped, collects the evidence, grades, writes the verdict and releases. The
+[client API](API.md) describes the client and the service handle a harness gets. The task directory
+itself is described in [Running tasks](Native_Tasks.md).
 
 An **Actor** is a role that runs one agent process in one service of the task; a task without
 `[[actors]]` has one, named `main`. A **harness** is the caller's object that starts and stops that
@@ -16,8 +16,8 @@ second environment, the **verifier group**, is opened for grading once the run g
 | Block | Where | What it owns |
 |---|---|---|
 | Task definition | `compose/definition.py`, `models/task.py` | Reading a task directory into a `TaskDefinition`: offline, with every check that needs only the task and the parameters |
-| Control flow | `flow/run.py` | The order of one run, its timeouts, its network switches and its verdict |
-| Harness boundary | `flow/harness.py` | The `Harness` protocol, `ActorReport` and `HarnessCapabilities`: what the caller supplies and what an Actor may ask of it |
+| Control flow | `flow/run.py` | Planning (`plan`, which `Flotilla.plan` and `Flotilla.run` both call), the order of one run, its timeouts, its network switches and its verdict |
+| Harness boundary | `flow/harness.py` | The `Harness` protocol, `ActorReport`, `HarnessCapabilities` and `ActorService`, the handle on the Actor's service: what the caller supplies and what an Actor may ask of it |
 | Grading SDK | `verifier/` | `Infra`, `Result` and the `Context` that `tests/setup.py`, `tests/collect.py` and `tests/verify.py` use |
 
 The boundaries are import contracts in `pyproject.toml`:
@@ -25,29 +25,33 @@ The boundaries are import contracts in `pyproject.toml`:
 - Task definition knows neither harnesses nor platform. The two planning checks that need them --
   one harness per Actor and each within its harness's capabilities; the trial plan of each group --
   belong to the flow.
-- The runtime does not grade. Its one addition for the flow is `Environment.set_egress(policy)`;
-  everything else the flow calls is the public [runtime API](Runtime_API.md).
+- The runtime does not grade: it opens environments, switches their egress for a phase and gives
+  out service handles. Opening one is the flow's, inside a run; there is no public way to open one
+  on its own.
 - The grading SDK never imports the flow: a task script sees a `Context` and raises `Infra`, nothing
-  of `run`. Nothing below imports either: `models`, `platform`, `core`, `compose` and `runtime` are
-  each forbidden to.
+  of `run`. Nothing below imports either: the `layers` contract puts `models`, `platform`, `storage`,
+  `compose`, `core`, `config` and `runtime` under both.
 
 ## Control flow
 
 ```python
-from flotilla.flow.run import RunConfig, run
+from flotilla import Flotilla, PlatformConfig, RunConfig
 
-verdict = await run(deployment, fleet, RunConfig(
-    task=task_dir,
-    run_id="trial-42",
-    output_dir=out_dir,
-    harnesses={"main": my_harness},  # exactly one per Actor
-    config={  # task.toml's shape: what it writes replaces the task's field of the same name
-        "actors": {"main": {"timeout_sec": 3600}},
-        "environment": {"services": {"main": {"cpus": 2, "memory_mb": 4096}}},
-        "verifier": {"setup_timeout_sec": 60, "collect_timeout_sec": 300, "timeout_sec": 900},
-    },
-))
+async with Flotilla(PlatformConfig.from_toml("platform.toml")) as client:
+    verdict = await client.run(task_dir, RunConfig(
+        run_id="trial-42",
+        output_dir=out_dir,
+        harnesses={"main": my_harness},  # exactly one per Actor
+        config={  # task.toml's shape: what it writes replaces the task's field of the same name
+            "actors": {"main": {"timeout_sec": 3600}},
+            "environment": {"services": {"main": {"cpus": 2, "memory_mb": 4096}}},
+            "verifier": {"setup_timeout_sec": 60, "collect_timeout_sec": 300, "timeout_sec": 900},
+        },
+    ))
 ```
+
+`client.plan(task_dir, run_config)` is step 1 alone: the same function, creating nothing. With no
+harnesses it skips the harness checks, which is how a dataset is checked before a run.
 
 The built-in `flotilla.flow.oracle.OracleHarness(task_dir)` runs the task's reference solution as an
 Actor, for checking that a task can be solved. It uploads `solution/` as selected by `.harborignore`
@@ -74,7 +78,7 @@ it is, which is the `origin` of the refusal:
 - Every `${VAR}` has a value in `params` or a default. Those in `[environment].env`, `[verifier].env`
   and the verifier environment's `env` are filled here; each Actor's env and MCP servers are filled
   just before it starts. `task`.
-- The run group, and in `separate` mode the verifier group, each resolve to a `TrialPlan` carrying
+- The run group, and in `separate` mode the verifier group, each resolve to a trial plan carrying
   each service's size and this run's mounts. `[environment.services.<name>]` names only services of
   the run group, and `[verifier.environment.services.<name>]` only services of the verifier group; a
   verifier group without `[verifier.environment]` takes `[environment]`'s sizes for the services it
@@ -82,14 +86,17 @@ it is, which is the `origin` of the refusal:
 - A task with no `main` service writes both `tests/collect.py` and `tests/verify.py`, because the
   built-ins work on `main`. `task`.
 - `harnesses` binds each Actor exactly once. `flow`. No Actor asks its harness for what the
-  harness's `capabilities` do not include: Skills, an MCP transport, MCP headers. `harness`.
+  harness's `capabilities` do not include: Skills, an MCP transport, MCP headers. `harness`. Planning
+  alone may leave `harnesses` empty and skips both; a run refuses it.
+- Each group is admitted against what the deployment can create (`flotilla.core.admission`), with the
+  egress it opens with, and each phase's network mode is one the deployment can express. `platform`.
 
 ### The nine steps
 
 | Phase | Step | What happens | Bounded by |
 |---|---|---|---|
 | Preparation | 1. Plan | Planning above | nothing to bound |
-| | 2. Open the run group | `fleet.open` with the run's `request_id` | one budget for the whole open: the task's `build_timeout_sec` |
+| | 2. Open the run group | the runtime opens it with the run's `request_id` | one budget for the whole open: the task's `build_timeout_sec` |
 | | 3. Upload Skills | each Actor's Skills are unpacked as root under its `skills_dir`, before the agent starts | each command's timeout |
 | | 4. Setup | `tests/setup.py(ctx)`, when the task has one | `[verifier].setup_timeout_sec`, else `[verifier].timeout_sec` |
 | Acting | 5. Start the Actors | each Actor is bound -- `user` resolved to `uid:gid` in its service, `${VAR}` in its env and MCP servers filled --; the network is switched to the acting policy when it differs; every harness starts | each command's timeout |
@@ -117,7 +124,7 @@ A run that is graded has status `scored` and carries the verifier's `rewards`, `
 - `task`: the task's own definition, scripts, tests and services.
 - `harness`: the caller's harness, while the Actors ran.
 - `platform`: the runtime and the sandbox platform behind it.
-- `flow`: `flotilla.flow.run` itself, and the run configuration it refuses.
+- `flow`: the flow itself, and the run configuration it refuses.
 
 | Status | When | `origin` | `retryable` |
 |---|---|---|---|

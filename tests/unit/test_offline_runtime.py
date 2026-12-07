@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.platform.base import ExternalPolicy
+from flotilla.runtime.client import Fleet
 from flotilla.testing.planning import APP, DIGEST2, planned_environment
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as deployment
@@ -29,7 +29,7 @@ async def test_no_network_keeps_peers_and_none_keeps_no_peers(
         f"services:\n  main:\n    image: {APP}\n  db:\n    image: r.io/ns/db@{DIGEST2}\n"
         f"  isolated:\n    image: r.io/ns/init@{DIGEST2}\n    network_mode: none\n"
     )
-    async with Flotilla(config=cfg) as fleet, fleet.environment(planned_environment(source)) as env:
+    async with Fleet(config=cfg) as fleet, fleet.environment(planned_environment(source)) as env:
         services = {s.name: s.instance_id for s in (await env.info()).services}
         assert all(platform.spec_of(iid).external.mode == "none" for iid in services.values())
         topology = platform.topology_of(services["main"])
@@ -58,7 +58,7 @@ async def test_switch_egress_leaves_links_alone(
     (tmp_path / "environment/docker-compose.yaml").write_text(
         f"services:\n  main:\n    image: {APP}\n  db:\n    image: r.io/ns/db@{DIGEST2}\n"
     )
-    async with Flotilla(config=cfg) as fleet, fleet.environment(planned_environment(tmp_path)) as env:
+    async with Fleet(config=cfg) as fleet, fleet.environment(planned_environment(tmp_path)) as env:
         services = {s.name: s.instance_id for s in (await env.info()).services}
         await env.set_egress(ExternalPolicy(mode="none"))
         assert {platform.egress_of(iid).mode for iid in services.values()} == {"none"}

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.core.deletion import Deleter
 from flotilla.core.waiting import wait_running
 from flotilla.platform.base import ErrorCategory, FlotillaError
+from flotilla.runtime.client import Fleet
 from flotilla.storage.sandbox import SandboxSettings, SandboxStorage
 from flotilla.testing.environments import FixtureRequest, open_fixture
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
@@ -75,7 +75,7 @@ async def test_public_rejected_create_is_not_retried_and_cleans_up(
     success, and the close has nothing of this launch left to delete."""
     cfg, platform, _ = deployment
     platform.inject_fault("create", denied())
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         with pytest.raises(FlotillaError, match="HTTP 401"):
             await open_fixture(fleet, FixtureRequest(task(), "process"))
     assert fleet.cleanup_report is not None and fleet.cleanup_report.clean

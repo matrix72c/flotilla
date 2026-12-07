@@ -8,7 +8,7 @@ This page names each field as a bracketed path, the shape the TOML file itself t
 `[opensandbox.network]` is the network table of `[opensandbox]`, and
 `[inputs.<name>]` one entry of the inputs mapping. Durations are in seconds. Validation errors show field paths without echoing input values.
 
-The file describes one platform. What a task or a caller decides -- a service's size, the network a phase may reach, how many environments run at once -- is not here; see [Task flow](Task_Flow.md) and the [runtime API](Runtime_API.md).
+The file describes one platform. What a task or a caller decides -- a service's size, the network a phase may reach, how many environments run at once -- is not here; see [Task flow](Task_Flow.md) and the [client API](API.md).
 
 ## Fields
 
@@ -83,7 +83,7 @@ Filesystem checks run when the explicitly selected backend protocol can express 
 
 ### `[inputs.<name>]` (optional)
 
-Same keys as `[storage]`. Each section declares a named read-only root for external read-only payloads such as an Agent runtime, for example an owner's storage shared read-only with this deployment. Names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters; `work` is reserved for `[storage]`. A caller names the root on each mount it passes (`root` of a `SharedVolume` in `OpenOptions.external_mounts`); task instances mount files from an input root read-only, and only then. Nothing is written, cleaned or garbage-collected there.
+Same keys as `[storage]`. Each section declares a named read-only root for external read-only payloads such as an Agent runtime, for example an owner's storage shared read-only with this deployment. Names match `[a-z][a-z0-9_-]{0,62}`, at most 63 characters; `work` is reserved for `[storage]`. A caller names the root on each mount it passes (`root` of a `SharedVolume` in a harness's `mounts`); task instances mount files from an input root read-only, and only then. Nothing is written, cleaned or garbage-collected there.
 
 Runtime upload is outside Flotilla.
 
@@ -111,11 +111,11 @@ Platform properties a request cannot discover. Everything else a platform either
 
 | Key | Default | Meaning |
 |---|---|---|
-| `run_timeout_s` | `21600` | Upper bound for `OpenOptions.lifetime` |
+| `run_timeout_s` | `21600` | How long an environment lives from readiness |
 | `exec_default_timeout_s` | `300` | Command timeout when none is given |
 | `cancel_confirm_timeout_s` | `15` | One budget for confirming that a timed-out or cancelled command stopped |
 | `check_timeout_s` | `60` | Timeout for health and ownership checks. Health is each instance's state and its main process's, as the backend reports them; a platform that does not answer within this budget leaves health unconfirmed (`TRANSIENT`, retryable), not a lost environment |
-| `close_timeout_s` | `60` | Default timeout for releasing one environment, `fleet.drain()` and `fleet.close()` |
+| `close_timeout_s` | `60` | Timeout for releasing one environment and for `client.close()` |
 | `exec_output_limit_bytes` | `8388608` | Maximum captured stdout + stderr per command |
 
 `[process].poll_interval` (default `2`) sets how often background process status is polled.

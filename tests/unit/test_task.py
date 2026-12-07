@@ -1,5 +1,5 @@
 """Reading Harbor task directories and `task.toml`-level classification (`flotilla.compose.task`), plus the
-`flotilla scan` CLI."""
+`flotilla inspect` CLI."""
 
 from __future__ import annotations
 
@@ -9,12 +9,11 @@ from pathlib import Path
 import pytest
 
 from flotilla.cli import main
+from flotilla.compose.scan import scan
 from flotilla.compose.task import TaskError, find_tasks, load_task
 from flotilla.config import PlatformConfig
-from flotilla.inspect import scan
 from flotilla.registry import ImageConfigs
 from flotilla.testing.config import config_data, toml_file
-from flotilla.testing.planning import _caps
 
 COMPOSE = """
 services:
@@ -149,7 +148,7 @@ def test_separate_verifier_artifacts_are_supported(tmp_path: Path, toml: str, re
 def test_scan_merges_task_and_project_findings(tmp_path: Path) -> None:
     path = _task(tmp_path, "m", '[environment]\nnetwork_mode = "host"\n', compose=COMPOSE)
     task = load_task(path)
-    findings = scan(task.project, _caps(), extra=task.findings)
+    findings = scan(task.project, extra=task.findings)
     assert any(f.path == "task.toml:environment.network_mode" for f in findings if f.kind == "reject")
     assert sorted(task.project.services) == ["db", "main"]
 
@@ -157,16 +156,24 @@ def test_scan_merges_task_and_project_findings(tmp_path: Path) -> None:
 # ───────────────────────────── CLI ─────────────────────────────
 
 
+def _runnable(path: Path) -> Path:
+    """A task a run can take: the instruction and the test besides the environment."""
+    (path / "instruction.md").write_text("Do it.\n")
+    (path / "tests").mkdir(exist_ok=True)
+    (path / "tests/test.sh").write_text("#!/bin/sh\nexit 0\n")
+    return path
+
+
 def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One malformed task does not hide the rest, and the exit status says the dataset is not clean."""
     tasks = tmp_path / "tasks"
-    _task(tasks, "solo")
-    _task(tasks, "multi", compose=COMPOSE)
-    _task(tasks, "offline", '[environment]\nnetwork_mode = "no-network"\n')
-    _task(tasks, "unknown-network", compose="services:\n  main:\n    networks: [missing]\n")
-    (_task(tasks, "broken") / "task.toml").write_text("[task\n")
+    _runnable(_task(tasks, "solo"))
+    _runnable(_task(tasks, "multi", compose=COMPOSE))
+    _runnable(_task(tasks, "offline", '[environment]\nnetwork_mode = "no-network"\n'))
+    _runnable(_task(tasks, "unknown-network", compose="services:\n  main:\n    networks: [missing]\n"))
+    (_runnable(_task(tasks, "broken")) / "task.toml").write_text("[task\n")
     out = tmp_path / "report.json"
     deployment = toml_file(
         PlatformConfig.from_mapping(
@@ -200,12 +207,17 @@ def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
     # Only the failures are named, each with why; the rest is one count.
     assert "broken" in summary and "unknown-network" in summary and "solo" not in summary
     assert "3 of 5 tasks would open" in summary
+    # A run config is planned over every task, as a run would apply it.
+    overrides = tmp_path / "run.toml"
+    overrides.write_text("[environment]\nstorage_mb = 128\n")
+    assert main(["inspect", str(tasks / "solo"), "--config", str(deployment), "--run-config", str(overrides)]) == 1
+    assert "storage_mb" in capsys.readouterr().out
 
 
 def test_inspect_closes_the_image_configs_it_asked_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`inspect` creates nothing and leaves nothing open: the reader it asked the backend for is closed afterwards."""
     tasks = tmp_path / "tasks"
-    _task(tasks, "solo")
+    _runnable(_task(tasks, "solo"))
     deployment = toml_file(PlatformConfig.from_mapping(config_data()), tmp_path / "platform.toml")
     closed: list[str] = []
 

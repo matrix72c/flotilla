@@ -2,7 +2,7 @@
 
 Flotilla reads a task's Compose project in-process and maps each service to its own sandbox. It does **not** run Docker Compose containers and promises no full Docker, PID 1, signal-delivery, process-tree, or container-inspection equivalence: it supports a subset of Compose and maintains that subset's agreement with Docker. There is no Compose executable and no Docker daemon, so a host that prepares or inspects a task needs neither.
 
-Supported fields need no finding. Equivalent fields are accepted with no effect or a documented approximation. Some requests depend on backend capabilities: these are kept in the plan and checked before any sandbox is created. Findings use `note` for accepted approximations, `reject` for task errors, and `unimplemented` for missing Flotilla support. Both blocking kinds stop planning; `flow.run` attributes missing support to `flow`, unless the project also has a task error. Run `flotilla inspect` to see the findings for a task.
+Supported fields need no finding. Equivalent fields are accepted with no effect or a documented approximation. Some requests depend on backend capabilities: these are kept in the plan and checked before any sandbox is created. Findings use `note` for accepted approximations, `reject` for task errors, and `unimplemented` for missing Flotilla support. Both blocking kinds stop planning; a run attributes missing support to `flow`, unless the project also has a task error. Run `flotilla inspect` to see the findings for a task.
 
 ## Task layout
 
@@ -32,7 +32,7 @@ task/
 | `[environment].allowed_hosts` | With `network_mode = "allowlist"`: the hosts, wildcards (`*.example.com`) and CIDRs a service may reach |
 | `[environment].allow_internet` | `false` selects `no-network`, `true` selects `public`. Explicit `network_mode` takes precedence; otherwise ignored when `allowed_hosts` is present |
 
-`[environment]` is the policy a group opens with. A phase that needs another one declares it in `[agent].network_mode` or `[verifier].network_mode` (with `allowed_hosts` for an allowlist), and `Environment.set_egress` gives the services on non-internal networks that phase's policy. A service the task keeps off the external network stays off. [Networking](#networking) describes the policy it sends.
+`[environment]` is the policy a group opens with. A phase that needs another one declares it in `[agent].network_mode` or `[verifier].network_mode` (with `allowed_hosts` for an allowlist), and the run gives the services on non-internal networks that phase's policy when the phase begins. A service the task keeps off the external network stays off. [Networking](#networking) describes the policy it sends.
 
 ## Reading a project
 
@@ -153,7 +153,7 @@ Compose `network_mode: none` also excludes the service from peer links, so nothi
 
 ## Variable interpolation
 
-Interpolation supports `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}` and `$$` for a literal dollar, with references allowed inside a default. The host environment is never read: values come from `environment/.env`, from `CONTEXT_DIR` (the absolute environment directory), and from the values the caller supplies for the run (`RunConfig.params`, or `OpenOptions.parameters`). Interpolation happens once, at preparation or inspection; there is no deferred substitution at open time.
+Interpolation supports `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}` and `$$` for a literal dollar, with references allowed inside a default. The host environment is never read: values come from `environment/.env`, from `CONTEXT_DIR` (the absolute environment directory), and from the values the caller supplies for the run (`RunConfig.params`). Interpolation happens once, when the task is planned; there is no deferred substitution at open time.
 
 Three rules are stricter than Compose, each a case where Compose substitutes something the author did not write, so flotilla refuses the task rather than preparing a surprising one:
 

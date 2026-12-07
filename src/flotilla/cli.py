@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import json
 import sys
+import tomllib
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="local task directories, or roots holding them",
     )
     command.add_argument("--config", required=True, type=Path, help=CONFIG_HELP)
+    command.add_argument(
+        "--run-config", type=Path, help="a run config in task.toml's shape, planned over every task (TOML)"
+    )
     command.add_argument("--out", type=Path, help="write the full JSON report here as well as to stdout")
     command.add_argument(
         "--json", action="store_true", help="print the JSON report instead of one line per failing task"
@@ -53,22 +57,29 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _inspect(args: argparse.Namespace) -> int:
+async def _inspect(args: argparse.Namespace) -> int:
     """Plan every task and report which would not open. Creates nothing; exit status is the verdict.
 
-    This is the cheap gate in front of a run: planning here is the same code `open` runs there, so
-    a dataset of 60k tasks with 1% malformed costs minutes to find instead of GPU hours. It warms
-    the image-config cache on the way, because planning is what fills it.
+    This is the cheap gate in front of a run: planning here is the step every run takes first, so a dataset of
+    60k tasks with 1% malformed costs minutes to find instead of GPU hours. It warms the image-config cache on
+    the way, because planning is what fills it. No harness is bound, so the harness checks are not made.
     """
+    from flotilla.client import Flotilla
+    from flotilla.flow.run import RunConfig
     from flotilla.inspect import inspect_source, sources_of
 
     cfg = PlatformConfig.from_toml(args.config)
     sources = sources_of(args.tasks)
-    configs = cfg.image_configs()
-    try:
-        reports = [inspect_source(cfg, source, configs) for source in sources]
-    finally:
-        configs.close()
+    overrides: dict[str, Any] = {}
+    if args.run_config is not None:
+        try:
+            overrides = tomllib.loads(args.run_config.read_text())
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"{args.run_config} is not valid TOML: {exc}") from exc
+    # Planning reads neither the run id nor the output directory.
+    config = RunConfig(run_id="inspect", output_dir=Path("."), config=overrides)
+    async with Flotilla(cfg) as client:
+        reports = [inspect_source(client, source, config) for source in sources]
     failed = [report for report in reports if not report.planned]
     document: dict[str, Any] = {
         "tasks": [report.to_json() for report in reports],
@@ -83,8 +94,7 @@ def _inspect(args: argparse.Namespace) -> int:
         print(output)
     else:
         for report in failed:
-            reason = report.error or "; ".join(report.rejected[:3])
-            print(f"{report.task}: {reason}")
+            print(f"{report.task}: {report.error}")
         print(f"{len(reports) - len(failed)} of {len(reports)} tasks would open")
     return 1 if failed else 0
 
@@ -165,7 +175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     handlers: dict[str, Callable[[argparse.Namespace], int]] = {
-        "inspect": _inspect,
+        "inspect": lambda a: asyncio.run(_inspect(a)),
         "gc": lambda a: asyncio.run(_gc(a)),
     }
     try:

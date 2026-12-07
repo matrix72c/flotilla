@@ -10,16 +10,15 @@ from typing import Any
 
 import pytest
 
+from flotilla.client import Flotilla
 from flotilla.compose.definition import load_definition
 from flotilla.config import PlatformConfig
 from flotilla.core.labels import ROLE, ROLE_UNIT, UNIT
-from flotilla.deployment import Deployment
-from flotilla.flow.harness import ActorReport, HarnessCapabilities
-from flotilla.flow.run import Refused, RunConfig, run
+from flotilla.flow.harness import ActorReport, ActorService, HarnessCapabilities
+from flotilla.flow.run import Refused, RunConfig
 from flotilla.models.platform import ExternalPolicy, InstanceHandle, InstanceSpec, ProcessSpec, SharedVolume
 from flotilla.models.task import ActorSpec
 from flotilla.platform.base import ErrorCategory, FlotillaError
-from flotilla.runtime.environment import Service
 from flotilla.testing.harbor_local import attach_local_files
 from flotilla.testing.harness import Command, ScriptedHarness, Step, WaitFor, Write
 from flotilla.testing.planning import APP, FakeConfigs
@@ -35,8 +34,7 @@ CAPS = HarnessCapabilities(True, frozenset({"stdio", "streamable-http"}), True)
 class Case:
     def __init__(self, tmp: Path, cfg: PlatformConfig, platform: FakePlatform, patch: pytest.MonkeyPatch) -> None:
         self.tmp = tmp
-        self.deployment = Deployment(cfg)
-        self.deployment._image_configs = FakeConfigs()
+        self.cfg = cfg
         self.platform = platform
         self.fs = Warehouse(platform, patch)
         self.patch = patch
@@ -56,7 +54,6 @@ class Case:
         self.scripts = self.actions()
         self.harness = ScriptedHarness(self.scripts, platform, capabilities=CAPS, clock=self.clock)
         self.config = RunConfig(
-            self.task,
             "warehouse",
             self.out,
             dict.fromkeys(self.scripts, self.harness),
@@ -88,16 +85,22 @@ class Case:
     def separate(self) -> None:
         write_warehouse_task(self.task, mode="separate")
 
+    def client(self) -> Flotilla:
+        client = Flotilla(self.cfg)
+        client._configs = FakeConfigs()
+        client._clock = self.clock
+        return client
+
     async def play(self, **changes: Any) -> dict[str, Any]:
-        async with self.deployment.client() as fleet:
-            await run(self.deployment, fleet, replace(self.config, **changes), clock=self.clock)
+        async with self.client() as client:
+            await client.run(self.task, replace(self.config, **changes))
         return json.loads((changes.get("output_dir", self.out) / "verdict.json").read_bytes())  # type: ignore[no-any-return]
 
     async def rejected(self, **changes: Any) -> Refused:
-        async with self.deployment.client() as fleet:
+        async with self.client() as client:
             creates = self.platform.calls["create"]
             with pytest.raises(Refused) as refused:
-                await run(self.deployment, fleet, replace(self.config, **changes))
+                await client.run(self.task, replace(self.config, **changes))
             assert self.platform.calls["create"] == creates
         assert not (self.out / "verdict.json").exists()
         return refused.value
@@ -124,7 +127,7 @@ class Case:
         )
         (self.task / "tests/test.sh").write_text('#!/bin/sh\nset -eu\ncd "$(dirname "$0")/.."\n' + body + "\n")
         self.scripts["main"] = []
-        self.config = replace(self.config, task=self.task, harnesses={"main": self.harness})
+        self.config = replace(self.config, harnesses={"main": self.harness})
         attach_local_files(self.platform, self.tmp / "units")
 
 
@@ -148,9 +151,8 @@ def infra(verdict: dict[str, Any], phase: str, origin: str) -> None:
 
 async def test_storage_limit_is_a_platform_gap_before_create(case: Case) -> None:
     case.harbor("exit 0")
-    verdict = await case.play(config={"environment": {"storage_mb": 128}})
-    infra(verdict, "environment", "platform")
-    assert "storage_mb" in verdict["reason"] and not case.platform.calls["create"]
+    refused = await case.rejected(config={"environment": {"storage_mb": 128}})
+    assert refused.origin == "platform" and "storage_mb" in str(refused)
 
 
 async def test_shared_and_separate_agree(case: Case) -> None:
@@ -522,9 +524,8 @@ async def test_service_sizes_name_services_of_the_task(case: Case) -> None:
 
 
 async def test_a_service_gpu_request_is_a_platform_gap_before_create(case: Case) -> None:
-    verdict = await case.play(config={"environment": {"services": {"desk-b": {"gpus": 1}}}})
-    infra(verdict, "environment", "platform")
-    assert "desk-b: deployment cannot request gpus" in verdict["reason"] and not case.platform.calls["create"]
+    refused = await case.rejected(config={"environment": {"services": {"desk-b": {"gpus": 1}}}})
+    assert refused.origin == "platform" and "desk-b: deployment cannot request gpus" in str(refused)
 
 
 async def test_named_actor_user_is_resolved_in_its_service(case: Case) -> None:
@@ -589,7 +590,7 @@ async def test_the_flow_stops_what_a_timed_out_harness_left_running(case: Case) 
         capabilities = scripted.capabilities
         mounts = scripted.mounts
 
-        async def run(self, actor: ActorSpec, service: Service, out: Path) -> ActorReport:
+        async def run(self, actor: ActorSpec, service: ActorService, out: Path) -> ActorReport:
             if actor.name != "inspector":
                 return await scripted.run(actor, service, out)
             process = await service.start_process(["abandoned-actor"])

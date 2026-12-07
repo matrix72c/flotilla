@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from flotilla import Flotilla, OpenOptions
 from flotilla.config import PlatformConfig
 from flotilla.platform.base import (
     FlotillaError,
@@ -19,8 +18,9 @@ from flotilla.platform.base import (
 )
 from flotilla.platform.fileroot import FileRoot
 from flotilla.platform.opensandbox.filesystem import INTERNAL_LIMITS
+from flotilla.runtime.client import Fleet
 from flotilla.runtime.manager import Manager
-from flotilla.runtime.types import RunRequest
+from flotilla.runtime.types import OpenOptions, RunRequest
 from flotilla.testing.environments import FixtureRequest, environment
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as deployment
@@ -37,7 +37,7 @@ async def test_external_mount_passthrough_and_cleanup_boundary(
     tree.owners[key] = "123:456"
     tree.modes[key] = "0750"
     mount = SharedVolume(key, "/external", True)
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         async with fleet.environment(task(), OpenOptions(external_mounts={"main": (mount,)})) as env:
             info = await env.info()
             spec = platform.spec_of(info.services[0].instance_id)
@@ -132,7 +132,7 @@ async def test_readonly_directory_transfers_use_scratch_and_preserve_environment
         return root
 
     monkeypatch.setattr(platform, "files", recording)
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         async with environment(fleet, FixtureRequest(prepared, "readonly-transfer")) as env:
             await env.agent.upload_dir(source, "/tmp/upload")
             destination = tmp_path / "download"

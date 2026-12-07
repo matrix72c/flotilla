@@ -1,4 +1,7 @@
-"""Public client. Construction is local; start admits environments and owns their cleanup."""
+"""The runtime: one launch's environments. Construction is local; start admits environments and owns their cleanup.
+
+Internal: a caller runs tasks through `flotilla.Flotilla`, which opens environments here only inside a run.
+"""
 
 from __future__ import annotations
 
@@ -68,7 +71,9 @@ def with_resources(plan: TrialPlan, overrides: Mapping[str, Mapping[str, str]]) 
     return dataclasses.replace(plan, units=units)
 
 
-class Flotilla:
+class Fleet:
+    """The environments of one launch, on a background event loop of their own."""
+
     def __init__(self, *, config: PlatformConfig, on_event: Callable[[RuntimeEvent], None] | None = None) -> None:
         self._deployment = config.model_copy(deep=True)
         self._on_event = on_event
@@ -82,9 +87,6 @@ class Flotilla:
         self._closed = False
         self._stop_callback_registered = False
         self.cleanup_report: CleanupReport | None = None
-        #: Image configs, by digest, for as long as this client lives. A digest names one config
-        #: forever, so the only cost of a second task naming the same image is a dict lookup.
-        self.image_configs = self._deployment.image_configs()
 
     @property
     def config(self) -> PlatformConfig:
@@ -214,9 +216,6 @@ class Flotilla:
     async def close(self, timeout: float | None = None) -> CleanupReport:
         timeout = self._deployment.runtime.close_timeout_s if timeout is None else timeout
         require_timeout(timeout)
-        # Ahead of every early return: the reader is released whether or not this client ever started, and a
-        # second close finds it already closed.
-        self.image_configs.close()
         with self._lock:
             if self.cleanup_report is not None:
                 return self.cleanup_report
@@ -266,7 +265,7 @@ class Flotilla:
             raise RuntimeError("Flotilla background thread failed to stop")
         return report
 
-    async def __aenter__(self) -> Flotilla:
+    async def __aenter__(self) -> Fleet:
         await self.start()
         return self
 

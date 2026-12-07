@@ -1,4 +1,4 @@
-"""Real public client + background loop + fake platform, with cancellation and resource ownership."""
+"""The real client and runtime on a fake platform and a fake registry, with cancellation and resource ownership."""
 
 from __future__ import annotations
 
@@ -7,14 +7,15 @@ from pathlib import Path
 
 import pytest
 
-from flotilla import Flotilla
 from flotilla.config import PlatformConfig
 from flotilla.models.plan import ExecContext, TrialPlan, Unit
 from flotilla.platform.base import ExecResult, ProcessSpec, Resources
 from flotilla.platform.clock import SystemClock
+from flotilla.runtime.client import Fleet
 from flotilla.runtime.manager import Manager
 from flotilla.runtime.types import CleanupReport
 from flotilla.testing.config import config_data
+from flotilla.testing.planning import FakeConfigs
 from flotilla.testing.platform import FakePlatform, SharedTree
 
 
@@ -46,6 +47,8 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Platfor
         return Manager(config, platform=platform, clock=clock)
 
     monkeypatch.setattr("flotilla.runtime.client.Manager", manager)
+    # A client plans with a fake registry, so a whole run needs no network.
+    monkeypatch.setattr(PlatformConfig, "image_configs", lambda self: FakeConfigs())
     return cfg, platform, tree
 
 
@@ -65,7 +68,7 @@ def task() -> TrialPlan:
     )
 
 
-async def set_cleanup_retry_window(client: Flotilla, seconds: float) -> None:
+async def set_cleanup_retry_window(client: Fleet, seconds: float) -> None:
     """Bound fake-backend deletion retries in downstream fault-injection tests."""
 
     async def configure(manager: Manager) -> None:
@@ -74,7 +77,7 @@ async def set_cleanup_retry_window(client: Flotilla, seconds: float) -> None:
     await client._call(configure)
 
 
-async def retry_cleanup(client: Flotilla, report: CleanupReport, timeout: float = 2) -> None:
+async def retry_cleanup(client: Fleet, report: CleanupReport, timeout: float = 2) -> None:
     """Retry fake launch residuals after a test removes its deletion fault."""
     for residual in report.remaining:
         await client._release_environment(residual.environment_id, timeout)

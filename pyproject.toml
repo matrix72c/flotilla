@@ -138,177 +138,80 @@ filterwarnings = ["error"]
 root_package = "flotilla"
 exclude_type_checking_imports = true
 
-# The core list forbids every sibling package except platform.base, so it acts as an allowlist.
-# Add new top-level packages here.
-
+# The layers of design 9.2, top to bottom; each may import only the layers below it. Every top-level
+# module is placed (`exhaustive`), so a new one has to be given a layer here; docs/Architecture.md
+# says why each sits where it does.
 [[tool.importlinter.contracts]]
-name = "core depends only on platform.base"
-type = "forbidden"
-source_modules = ["flotilla.core"]
-forbidden_modules = [
-  "flotilla.platform.opensandbox",
-  "flotilla.backends",
-  "flotilla.compose",
-  "flotilla.share",
-  "flotilla.config",
-  "flotilla.cli",
-  "flotilla.runtime",
-  "flotilla.inspect",
-  "flotilla.testing",
-  "flotilla.deployment",
-  "flotilla.flow",
-  "flotilla.verifier",
+name = "layers"
+type = "layers"
+containers = ["flotilla"]
+exhaustive = true
+exhaustive_ignores = ["_version"]
+layers = [
+  "cli | testing | storage_build",
+  "inspect",
+  "client",
+  "flow",
+  "verifier",
+  "runtime",
+  "config",
+  "core",
+  "compose",
+  "storage",
+  "platform : backends : registry : share",
+  "models | _io",
 ]
 
 # How an "exec + files" backend builds its FileRoot (BusyBox, SandboxRoot) is the business of backends and
 # of the storage drivers that run file operations in platform instances.
 [[tool.importlinter.contracts]]
-name = "only backends use the exec + files toolkit"
+name = "only backends and storage drivers use the exec + files toolkit"
 type = "forbidden"
 source_modules = [
-  "flotilla.core",
-  "flotilla.runtime",
-  "flotilla.flow",
-  "flotilla.verifier",
   "flotilla.compose",
+  "flotilla.core",
   "flotilla.config",
+  "flotilla.runtime",
+  "flotilla.verifier",
+  "flotilla.flow",
+  "flotilla.client",
+  "flotilla.inspect",
 ]
 forbidden_modules = ["flotilla.platform.toolkit"]
 allow_indirect_imports = true  # config builds backends and storage drivers, which use it
 
+# The selected backend is built by config and reached only through the platform protocol; nothing else
+# names a concrete backend or its registry client.
 [[tool.importlinter.contracts]]
-name = "platform does not depend on core"
-type = "forbidden"
-source_modules = ["flotilla.platform"]
-forbidden_modules = ["flotilla.core", "flotilla.storage"]
-
-# Storage sits on the platform: a driver may run file operations in platform instances, and the core
-# seeds and collects through it, never the other way round.
-[[tool.importlinter.contracts]]
-name = "storage depends only on the platform"
-type = "forbidden"
-source_modules = ["flotilla.storage"]
-forbidden_modules = [
-  "flotilla.core",
-  "flotilla.compose",
-  "flotilla.config",
-  "flotilla.runtime",
-  "flotilla.flow",
-  "flotilla.verifier",
-  "flotilla.cli",
-  "flotilla.testing",
-  "flotilla.deployment",
-]
-
-# The shared vocabulary is the bottom of the graph: models holds the values every layer passes
-# around, so it may not depend on any of them.
-[[tool.importlinter.contracts]]
-name = "models is the bottom of the graph"
-type = "forbidden"
-source_modules = ["flotilla.models"]
-forbidden_modules = [
-  "flotilla.platform",
-  "flotilla.backends",
-  "flotilla.core",
-  "flotilla.compose",
-  "flotilla.share",
-  "flotilla.config",
-  "flotilla.cli",
-  "flotilla.runtime",
-  "flotilla.inspect",
-  "flotilla.testing",
-  "flotilla.deployment",
-  "flotilla.registry",
-  "flotilla.flow",
-  "flotilla.verifier",
-]
-
-# These may read capability types from platform.base but never touch a backend; without a
-# backend they cannot construct a Platform instance.
-[[tool.importlinter.contracts]]
-name = "offline path (compose) does not call the platform"
+name = "only config builds a backend"
 type = "forbidden"
 source_modules = [
   "flotilla.compose",
+  "flotilla.storage",
+  "flotilla.core",
+  "flotilla.runtime",
+  "flotilla.verifier",
+  "flotilla.flow",
+  "flotilla.client",
+  "flotilla.inspect",
 ]
-forbidden_modules = [
-  "flotilla.platform.opensandbox",
-]
+forbidden_modules = ["flotilla.platform.opensandbox", "flotilla.registry"]
+allow_indirect_imports = true  # through config
 
-# Compose is pure task resolution: models and leaf utilities in, plans out. It owns no state
-# and must not reach the platform, the runtime, or the layers above it, so planning stays
-# something a caller can do with no client, platform instance, or event loop.
+# Compose is pure task resolution: models and leaf utilities in, plans out. It reads the image configs
+# it is handed and touches no platform, so planning stays something a caller can do with no client,
+# platform instance, or event loop.
 [[tool.importlinter.contracts]]
-name = "compose resolves tasks and nothing else"
+name = "compose is offline"
 type = "forbidden"
 source_modules = ["flotilla.compose"]
-forbidden_modules = [
-  "flotilla.platform",
-  "flotilla.core",
-  "flotilla.runtime",
-  "flotilla.backends",
-  "flotilla.share",
-  "flotilla.config",
-  "flotilla.cli",
-  "flotilla.inspect",
-  "flotilla.testing",
-  "flotilla.deployment",
-  "flotilla.registry",
-  "flotilla.flow",
-  "flotilla.verifier",
-]
+forbidden_modules = ["flotilla.platform", "flotilla.storage", "flotilla.backends", "flotilla.share"]
 
-# Internal packages below stay free of the consumer surface.
+# The runtime opens and manages environments; it does not resolve task directories, which is what
+# compose and the flow are for. Config is allowed between them, so only direct imports are checked.
 [[tool.importlinter.contracts]]
-name = "cli and testing are outermost and not imported by internal packages"
-type = "forbidden"
-source_modules = [
-  "flotilla.core",
-  "flotilla.platform",
-  "flotilla.compose",
-  "flotilla.share",
-  "flotilla.config",
-]
-forbidden_modules = [
-  "flotilla.cli",
-  "flotilla.testing",
-  "flotilla.deployment",
-]
-
-[[tool.importlinter.contracts]]
-name = "runtime does not import adapters"
-type = "forbidden"
-source_modules = ["flotilla.runtime"]
-forbidden_modules = [
-  "flotilla.cli",
-  "flotilla.testing",
-  "flotilla.deployment",
-  "flotilla.flow",
-  "flotilla.verifier",
-]
-
-# The runtime opens and manages environments; it does not resolve task directories, which is
-# what compose is for. Config is allowed between them and plans lazily, so only direct imports
-# are checked here.
-[[tool.importlinter.contracts]]
-name = "runtime does not plan or grade tasks"
+name = "runtime does not plan tasks"
 type = "forbidden"
 source_modules = ["flotilla.runtime"]
 forbidden_modules = ["flotilla.compose"]
 allow_indirect_imports = true
-
-# The runtime creates sandboxes; checking task directories against a deployment is a separate job.
-[[tool.importlinter.contracts]]
-name = "runtime does not inspect"
-type = "forbidden"
-source_modules = ["flotilla.runtime"]
-forbidden_modules = ["flotilla.inspect"]
-allow_indirect_imports = true
-
-# The grading SDK is what task scripts import: it may use the runtime handles but never the
-# control flow that calls it.
-[[tool.importlinter.contracts]]
-name = "verifier does not depend on flow"
-type = "forbidden"
-source_modules = ["flotilla.verifier"]
-forbidden_modules = ["flotilla.flow", "flotilla.cli", "flotilla.testing"]

@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from flotilla import Flotilla
 from flotilla.config import PlatformConfig
-from flotilla.flow.harness import HarnessCapabilities
+from flotilla.flow.harness import ActorService, HarnessCapabilities
 from flotilla.models.platform import ExecResult, InstanceHandle
 from flotilla.models.task import ActorSpec
+from flotilla.runtime.client import Fleet
 from flotilla.testing.harness import ScriptedHarness, Sleep, Write
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 from flotilla.testing.protocol_task import INSPECT, LEDGER, PICK, write_warehouse_task
@@ -120,7 +120,7 @@ async def test_unit_files_and_id(
 ) -> None:
     cfg, platform, _ = deployment
     TaskHarness(platform, monkeypatch)
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         handle = await fleet.open(task())
         service = handle.service("main")
         await service.write_file("/etc/passwd", b"picker:x:1001:202::/:/bin/sh\n")
@@ -158,7 +158,7 @@ async def test_upload_dir_as_root_is_readable_by_every_identity(
     source.mkdir()
     (source / "SKILL.md").write_bytes(b"pack")
     (source / "SKILL.md").chmod(0o600)
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         handle = await fleet.open(task())
         service = handle.service("main")
         written.clear()
@@ -181,9 +181,9 @@ async def test_cancelled_scripted_harness_stops_its_process(tmp_path: Path, depl
         {"main": [Sleep(10), Write("/late", b"late")]}, platform, clock=clock, capabilities=HarnessCapabilities()
     )
     actor = ActorSpec("main", "main", "Pack.", 3, "1001:1002")
-    async with Flotilla(config=cfg) as fleet:
+    async with Fleet(config=cfg) as fleet:
         handle = await fleet.open(task())
-        service = handle.service("main")
+        service = ActorService(handle.service("main"))
         iid = (await handle.info()).services[0].instance_id
         running = asyncio.create_task(harness.run(actor, service, tmp_path / "actor"))
         while ("spawn", iid) not in platform.log:
