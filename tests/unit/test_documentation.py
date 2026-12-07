@@ -49,7 +49,7 @@ def documented_example(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("document", ["README.md"])
+@pytest.mark.parametrize("document", ["README.md", "README_zh.md"])
 async def test_documented_example_runs(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     tmp_path: Path,
@@ -70,6 +70,9 @@ async def test_documented_example_runs(
 async def test_integration_example(deployment: tuple[PlatformConfig, FakePlatform, SharedTree], tmp_path: Path) -> None:
     blocks = re.findall(r"```python\n(.*?)```", (ROOT / "REFERENCE.md").read_text(), re.S)
     [code] = [block for block in blocks if "def test_" in block]
+    zh = re.findall(r"```python\n(.*?)```", (ROOT / "REFERENCE_zh.md").read_text(), re.S)
+    [zh_code] = [block for block in zh if "def test_" in block]
+    assert zh_code == code
     namespace: dict[str, object] = {}
     exec(compile(code, "REFERENCE.md", "exec"), namespace)
     [test] = [value for name, value in namespace.items() if name.startswith("test_")]
@@ -77,7 +80,15 @@ async def test_integration_example(deployment: tuple[PlatformConfig, FakePlatfor
 
 
 def test_local_documentation_links_resolve() -> None:
-    paths = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", ROOT / "DESIGN.md", ROOT / "REFERENCE.md"]
+    paths = [
+        ROOT / "README.md",
+        ROOT / "README_zh.md",
+        ROOT / "CONTRIBUTING.md",
+        ROOT / "DESIGN.md",
+        ROOT / "DESIGN_zh.md",
+        ROOT / "REFERENCE.md",
+        ROOT / "REFERENCE_zh.md",
+    ]
     for path in paths:
         for link in re.findall(r"\]\(([^)]+)\)", path.read_text()):
             if "://" in link or link.startswith("#"):
