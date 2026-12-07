@@ -1,999 +1,1112 @@
-# Flotilla 设计
+# Flotilla design
 
-本文档描述 Flotilla 当前的设计：解决什么问题、按什么契约工作、为什么这样取舍。字段值、Compose 每个字段的行为、
-每个后端的实现机制在 [REFERENCE.md](REFERENCE.md)；安装与最小用法见 [README.md](README.md)。文档只描述现在的
-代码，历史变更由 Git 承担。
+[English](DESIGN.md) | [中文](DESIGN_zh.md)
 
-| 章 | 内容 |
+This document describes Flotilla's present design: what it solves, what contracts it works to, and why the trade-offs
+are what they are. Field values, the behavior of each Compose field and each backend's mechanics are in
+[REFERENCE.md](REFERENCE.md); installation and the smallest working usage are in [README.md](README.md). The document
+describes the code as it is now; Git carries the history of changes.
+
+| Chapter | Contents |
 |---|---|
-| 1 | 定位与边界 |
-| 2 | 任务协议 |
-| 3 | 平台契约 |
-| 4 | 存储 |
-| 5 | 任务解析与规划 |
-| 6 | 一次运行 |
-| 7 | 运行时与配置分层 |
-| 8 | 平台事实与校验 |
-| 9 | 对外接口、分层与集成 |
-| 10 | 测试与验证 |
-| 11 | 新增一个后端 |
+| 1 | Positioning and boundaries |
+| 2 | The task protocol |
+| 3 | The platform contract |
+| 4 | Storage |
+| 5 | Task parsing and planning |
+| 6 | A trial |
+| 7 | The runtime and the configuration layers |
+| 8 | Platform facts and validation |
+| 9 | The public interface, layers and integration |
+| 10 | Testing and validation |
+| 11 | Adding a backend |
 
-## 术语
+## Terminology
 
-| 术语 | 含义 |
+| Term | Meaning |
 |---|---|
-| 任务 | 一个目录：`task.toml`、`environment/`、`instruction.md`、`tests/` |
-| 服务 | Compose 里的一个 service；一个服务对应一个实例。Actor 跑在一个服务里，其余服务是 sidecar |
-| 实例 | 一个服务的沙盒或容器 |
-| 组 | 按一份计划打开的一组实例，一个服务一个；也叫环境 |
-| 一次运行 | 一个任务从规划到 `Reward` 的全过程（Harbor 叫 trial）；有一个运行组，`separate` 时还有一个判分组 |
-| 计划 | 一个组的规划结果：每个服务的镜像、资源、挂载、上传、网络、依赖 |
-| 共享卷 | 一个组内由存储提供、挂进实例的目录 |
-| 上传 | 客户端直接写进实例的文件或目录树（单文件源、只读 bind、secret、config） |
-| launch | 一个 Flotilla 客户端从创建到关闭；它建的资源都带它的标识 |
-| Actor | 在一个服务里跑一个 agent 进程的角色 |
-| harness | 调用方提供的、驱动一个 Actor 的 agent 进程的对象 |
-| 存储沙盒 | 存储 driver 为了在平台存储上执行一次文件操作而临时建的实例，用完即删 |
-| 占位进程 | 实例自己的主进程：镜像与 Compose 都没给命令时，它是一个保持运行的空进程；"执行 + 文件"型后端
-也用它承载实例生命周期 |
-| 工具包 | "执行 + 文件"型后端共用的 BusyBox、命令包装与 `FileRoot` 实现（`flotilla.platform.toolkit`） |
-| 部署配置 | 平台文件，由部署方写（7.3） |
-| 运行配置 | 调用方给一次运行的配置，与 `task.toml` 同形（2.5） |
-| 数据集 | 一组任务目录；只是普通文件，不是部署概念 |
+| Task | One directory: `task.toml`, `environment/`, `instruction.md`, `tests/` |
+| Service | One service in Compose; one service corresponds to one instance. An Actor runs in one service, and the other services are sidecars |
+| Instance | One service's sandbox or container |
+| Group | The set of instances opened from one plan, one per service; also called an environment |
+| Trial | One task's whole course from planning to `Reward`, which Harbor calls a trial; it has one run group, and in `separate` mode also a grading group |
+| Plan | A group's planning result: each service's image, resources, mounts, uploads, network and dependencies |
+| Shared volume | A directory provided by storage within one group and mounted into instances |
+| Upload | A file or directory tree the client writes straight into an instance (a single-file source, a read-only bind, a secret, a config) |
+| launch | One Flotilla client from construction to close; every resource it creates carries its identity |
+| Actor | The role that runs one agent process in a service |
+| harness | The object the caller provides that drives one Actor's agent process |
+| Storage sandbox | An instance the storage driver creates temporarily to perform one file operation on platform storage, deleted as soon as the operation is done |
+| Placeholder process | The instance's own main process: when neither the image nor Compose gives a command it is an empty process that stays running; execution-and-file backends also carry the instance's lifetime with it |
+| Toolkit | The BusyBox, command wrapper and `FileRoot` implementation shared by execution-and-file backends (`flotilla.platform.toolkit`) |
+| Deployment file | The platform file, written by whoever operates the deployment (7.3) |
+| Run config | The configuration a caller gives one trial, `task.toml`-shaped (2.5) |
+| Dataset | A set of task directories; ordinary files, not a deployment concept |
 
-## 第 1 章 定位与边界
+## Chapter 1 Positioning and boundaries
 
-### 1.1 Flotilla 是什么
+### 1.1 What Flotilla is
 
-Flotilla 是 Harbor 任务协议的一个独立实现，同时实现本协议在其上做的扩展。
+Flotilla is an independent implementation of the Harbor task protocol, and also implements the extensions this
+protocol adds on top of it.
 
-- "独立实现"指：按 Harbor 协议定义的字段与语义自己实现一遍，运行器的内部模型、代码和
-  依赖都不来自 Harbor。Harbor 是协议文本，不是依赖。
-- "扩展"指：多 Actor、随任务包交付的 Skill、`tests/setup.py` / `collect.py` / `verify.py`
-  三个宿主脚本（第 2 章）。
-- 目标平台包括只提供单容器、不提供 docker daemon 的沙盒平台：一个 Compose 服务是一个独立
-  实例，服务之间的连接由 Flotilla 接起来，不依赖 DinD。
+- "Independent implementation" means: Flotilla implements the fields and semantics the Harbor protocol defines itself;
+  the runner's internal model, code and dependencies do not come from Harbor. Harbor is protocol text, not a
+  dependency.
+- "Extensions" means: multiple Actors, Skills delivered with the task package, and the three host scripts
+  `tests/setup.py` / `collect.py` / `verify.py` (Chapter 2).
+- The target platforms include sandbox platforms that offer only single containers and no docker daemon: one Compose
+  service is one independent instance, Flotilla wires up the connections between services itself, and nothing depends
+  on DinD.
 
-### 1.2 和 Harbor 的关系
+### 1.2 The relationship with Harbor
 
-- **只兼容格式，不依赖代码。** Flotilla 不 import harbor 包；Harbor 的模型以 Flotilla 自己的
-  类型定义，字段名、语义、默认值对齐 Harbor。
-- **可以复制 Harbor 的代码。** 两者都是 Apache-2.0。在声明版权、保留许可证与文件头的前提下，
-  可以把 Harbor 的实现复制过来改写。
-- **兼容的程度用字段枚举表达。** 第 2 章逐个字段列出支持情况。Harbor 将来改了协议，以枚举表
-  为准逐项评估，不承诺跟随。
-- **不校验 `schema_version`。** 等出现真正的 break change 再引入。
-- **不提供 Harbor 后端适配。** Flotilla 不作为 Harbor 的环境后端。
+- **Format-compatible only, no code dependency.** Flotilla does not import the harbor package; Harbor's model is
+  defined in Flotilla's own types, with field names, semantics and defaults aligned with Harbor.
+- **Harbor's code may be copied.** Both are Apache-2.0. Keeping the copyright notice, the license and file headers,
+  Harbor's implementation may be copied over and rewritten.
+- **How far compatibility goes is expressed by the field enumeration.** Chapter 2 lists support field by field. If
+  Harbor changes the protocol later, the enumeration table is what each change is assessed against; there is no promise
+  to follow.
+- **`schema_version` is not validated.** It will be introduced once a real breaking change appears.
+- **No Harbor backend adapter.** Flotilla does not serve as Harbor's environment backend.
 
-### 1.3 和 voyager 的关系
+### 1.3 The relationship with voyager
 
-- Flotilla 管一个任务从头到尾的生命周期：解析、建环境、跑 Actor、取证、判分、清理。
-- Voyager 管任务的分发：从哪来、什么时候跑、哪个 episode 跑哪个任务、结果怎么回流。
-- 平台方言（例如 `platform.toml`）属于 Flotilla 的部署配置，不属于任务协议。
+- Flotilla owns one task's lifecycle from end to end: parsing, building the environment, running Actors, collecting
+  evidence, grading, cleanup.
+- Voyager owns task distribution: where tasks come from, when they run, which episode runs which task, and how results
+  flow back.
+- Platform dialect (for example `platform.toml`) belongs to Flotilla's deployment file, not to the task protocol.
 
-### 1.4 支持的后端
+### 1.4 Supported backends
 
-多后端是目标。固定形态：**一个 Compose 服务对应一个实例**（一个沙盒或一个容器），不因
-后端而变。
+Multiple backends are the goal. The fixed shape: **one Compose service corresponds to one instance** (a sandbox or a
+container), and it does not change with the backend.
 
-- **OpenSandbox 系**：现在的生产后端，本版先把它梳理清楚。
-- **Docker**：本机或单机 Docker，每个服务一个容器。实现细节之后再讨论。
-- **e2b**：云沙盒。没有沙盒间组网，多服务任务在准入阶段按平台缺口拒绝。
+- **OpenSandbox family**: today's production backend; this version gets it into shape first.
+- **Docker**: a local or single-machine Docker, one container per service. Implementation details are discussed later.
+- **e2b**: a cloud sandbox. There is no networking between sandboxes, so a multi-service task is refused at admission
+  as a platform gap.
 
-core 负责服务之间的编排；后端负责让单个实例的语义成立（第 3 章）。
+core owns orchestration between services; the backend owns making the semantics of a single instance hold
+(Chapter 3).
 
-### 1.5 输入与输出
+### 1.5 Input and output
 
-Flotilla 对一次运行的接口只有一进一出：
+Flotilla's interface for one trial is a single input and a single output:
 
-- **输入**：任务目录 + 运行配置。运行配置与 `task.toml` 同形（2.5），另带运行级字段：
-  运行标识、输出目录、每个 Actor 绑定的 harness（代码对象）、`params`。部署配置在创建客户端时
-  给出，不属于运行配置（7.3）。
-- **输出**：一个 `Reward` 对象。
+- **Input**: a task directory plus a run config. The run config is `task.toml`-shaped (2.5) and carries run-level
+  fields on top: the run identity, the output directory, the harness each Actor is bound to (a code object), and
+  `params`. The deployment file is given when the client is constructed and is not part of the run config (7.3).
+- **Output**: one `Reward` object.
 
 ```text
 Reward
   status        scored | infra | invalid
-  rewards       只有 scored 有：任务的命名 reward
-  by_actor      只有 scored 有：给单个 Actor 的 reward
-  evidence      只有 scored 有：判分引用的证据
-  failure       非 scored 时有：phase、origin、reason、retryable
-  task_hash     判的是哪一版任务
-  actors        每个 Actor 的结束原因与耗时
+  rewards       only when scored: the task's named rewards
+  by_actor      only when scored: each Actor's rewards
+  evidence      only when scored: the evidence grading cites
+  failure       when not scored: phase, origin, reason, retryable
+  task_hash     which version of the task was graded
+  actors        how each Actor ended and how long it took
 ```
 
-- **没有分不是零分。** `infra` / `invalid` 没有 `rewards`，调用方只能丢弃或重跑。
-- `verdict.json` 是 `Reward` 的落盘形态，作为输出目录里的副作用保留，不是主接口。它带 `status`、`task_hash`、
-  结束到的每个 Actor、`scored` 时的 `rewards`/`by_actor`/`evidence`、非 `scored` 时的 `phase`/`origin`/`reason`
-  （`infra` 还有 `retryable`），以及运行配置写过的 `config` 与 `timeout_multiplier`；空键省略。
-- 输出目录的布局：
+- **No score is not a zero.** `infra` / `invalid` have no `rewards`; the caller can only discard or rerun.
+- `verdict.json` is the on-disk form of `Reward`, kept as a side effect in the output directory rather than being the
+  primary interface. It carries `status`, `task_hash`, every Actor that ended, `rewards`/`by_actor`/`evidence` when
+  `scored`, `phase`/`origin`/`reason` when not (`infra` also has `retryable`), and the `config` and
+  `timeout_multiplier` the run config wrote; empty keys are omitted.
+- The output directory's layout:
 
 ```text
 <output_dir>/
   verdict.json
-  actor/<Actor>/     # harness 自己的文件，由它决定
-  artifacts/         # 取证得到的证据，manifest.json 逐条列出
-  verifier/          # 内置判分的产物（test-stdout.txt、reward.txt 或 reward.json）
+  actor/<Actor>/     # the harness's own files; it decides
+  artifacts/         # evidence collected; manifest.json lists each entry
+  verifier/          # built-in grading output (test-stdout.txt, reward.txt or reward.json)
 ```
 
-### 1.6 不做什么
+### 1.6 What it does not do
 
-- 不构建镜像。镜像必须已发布；`build:` 与 Dockerfile 构建不支持。
-- 不调度、不排队。重试只给出 `retryable` 标记，重不重试由调用方决定。
-- 不做跨运行的统计（pass@k、Elo 等），不做训练。
-- 多步任务（`[[steps]]`、`steps/`、`multi_step_reward_strategy`）暂不支持。
-- 不支持破坏服务之间隔离的 Compose 语义（共享 pid / ipc 命名空间、`network_mode: service:*` 等），
-  也不支持跨运行共享状态的写法（`external` 网络与卷）（第 5 章）。
-- 除此之外，Harbor 与 Compose 的字段原则上都应该能表达；平台不具备的，按
-  "平台能力缺口"报出，不当成任务错误。
+- It does not build images. An image must already be published; `build:` and Dockerfile builds are not supported.
+- It does not schedule or queue. A retry is only a `retryable` mark; whether to retry is the caller's decision.
+- It does no cross-trial statistics (pass@k, Elo and the like) and no training.
+- Multi-step tasks (`[[steps]]`, `steps/`, `multi_step_reward_strategy`) are not supported yet.
+- It does not support Compose semantics that break isolation between services (a shared pid / ipc namespace,
+  `network_mode: service:*` and the like), nor constructs that share state across trials (`external` networks and
+  volumes) (Chapter 5).
+- Beyond that, Harbor and Compose fields should in principle all be expressible; where the platform lacks something it
+  is reported as a "platform capability gap", not treated as a task error.
 
-## 第 2 章 任务协议
+## Chapter 2 The task protocol
 
-### 2.1 任务包
+### 2.1 The task package
 
-以 Harbor 的任务目录为底：
+On the basis of Harbor's task directory:
 
 ```text
 task/
   task.toml
   instruction.md
-  environment/        # docker-compose.yaml 与所需文件
-  tests/              # test.sh 等，Harbor 判分入口
-  solution/           # 参考解
-  trajectory.json     # 可选：轨迹回放
+  environment/        # docker-compose.yaml and the files it needs
+  tests/              # test.sh etc.; Harbor's grading entry
+  solution/           # reference solution
+  trajectory.json     # optional: a replayed trajectory
 ```
 
-扩展不改变这棵树的形状，只增加可选文件与字段（2.3）。
+The extensions do not change the shape of this tree; they only add optional files and fields (2.3).
 
-### 2.2 Harbor 字段支持枚举
+### 2.2 Harbor field support enumeration
 
-分类：**支持** = 实现并生效；**按平台能力** = 平台能表达就生效，表达不了按平台缺口报出；
-**不支持** = 明确拒绝。
+Categories: **Supported** = implemented and in effect; **Platform-dependent** = in effect if the platform can express
+it, otherwise reported as a platform gap; **Unsupported** = explicitly refused.
 
-#### 顶层 `task.toml`
+#### Top-level `task.toml`
 
-| 字段 | 支持情况 | 说明 |
+| Field | Support | Notes |
 |---|---|---|
-| `schema_version` | 支持（不校验） | 读取，不据此拒绝 |
-| `task`（name/version/description/authors/keywords） | 支持 | 元数据 |
-| `metadata`、`source` | 支持 | 透传 |
-| `artifacts` | 支持 | 与 `tests/collect.py` 互斥 |
-| `[[steps]]`、`multi_step_reward_strategy`、`steps/` | 不支持 | 多步任务，暂不支持 |
-| `trajectory.json` | 支持 | 轨迹回放：作为 Actor 的初始对话上下文交给 harness。harness 声明能否接受；不做规划期匹配校验，不匹配时在启动处自然报错 |
-| `solution/` | 支持 | 由内置的 Oracle harness 运行（2.7） |
+| `schema_version` | Supported (not validated) | Read; nothing is refused on its basis |
+| `task` (name/version/description/authors/keywords) | Supported | Metadata |
+| `metadata`, `source` | Supported | Passed through |
+| `artifacts` | Supported | Mutually exclusive with `tests/collect.py` |
+| `[[steps]]`, `multi_step_reward_strategy`, `steps/` | Unsupported | Multi-step tasks, not supported yet |
+| `trajectory.json` | Supported | Trajectory replay: handed to the harness as an Actor's initial conversation context. The harness declares whether it accepts one; there is no planning-time check that it matches, and a mismatch fails naturally where the Actor is started |
+| `solution/` | Supported | Run by the built-in Oracle harness (2.7) |
 
 #### `[environment]`
 
-| 字段 | 支持情况 | 说明 |
+| Field | Support | Notes |
 |---|---|---|
-| `docker_image` | 支持 | 已发布的镜像，规划时固定为 digest |
-| `build_timeout_sec` | 支持 | 环境启动预算 |
-| `cpus`、`memory_mb` | 支持 | 主服务资源 |
-| `storage_mb` | 按平台能力 | |
-| `gpus`、`gpu_types`、`tpu` | 按平台能力 | |
-| `os` | 按平台能力 | |
-| `env`、`workdir`、`healthcheck` | 支持 | `env` 支持 `${VAR}` 插值 |
-| `mcp_servers` | 支持 | 由 harness 兑现；harness 声明不支持时规划阶段拒绝 |
-| `skills_dir` | 支持 | 与扩展字段 `skills` 配合 |
-| `allow_internet`、`network_mode`、`allowed_hosts` | 按平台能力 | `allowlist` 需要平台的目标放行能力 |
+| `docker_image` | Supported | A published image, pinned to its digest at planning |
+| `build_timeout_sec` | Supported | The environment's startup budget |
+| `cpus`, `memory_mb` | Supported | The main service's resources |
+| `storage_mb` | Platform-dependent | |
+| `gpus`, `gpu_types`, `tpu` | Platform-dependent | |
+| `os` | Platform-dependent | |
+| `env`, `workdir`, `healthcheck` | Supported | `env` supports `${VAR}` interpolation |
+| `mcp_servers` | Supported | Delivered by the harness; planning refuses when the harness declares it does not support them |
+| `skills_dir` | Supported | Works together with the extension field `skills` |
+| `allow_internet`, `network_mode`, `allowed_hosts` | Platform-dependent | `allowlist` needs the platform's per-destination allow capability |
 
 #### `[agent]`
 
-| 字段 | 支持情况 | 说明 |
+| Field | Support | Notes |
 |---|---|---|
-| `timeout_sec` | 支持 | 由 flow 执行；超时照常判分（6.8） |
-| `user` | 支持 | 在服务内解析成 uid:gid |
-| `network_mode`、`allowed_hosts` | 按平台能力 | 执行阶段的网络策略 |
+| `timeout_sec` | Supported | Enforced by the flow; a timeout is graded as usual (6.8) |
+| `user` | Supported | Resolved inside the service to uid:gid |
+| `network_mode`, `allowed_hosts` | Platform-dependent | The network policy of the execution phase |
 
 #### `[verifier]`
 
-| 字段 | 支持情况 | 说明 |
+| Field | Support | Notes |
 |---|---|---|
-| `timeout_sec` | 支持 | 未单独设置的阶段沿用这个预算 |
-| `env`、`user` | 支持 | |
-| `environment_mode`（`shared`/`separate`） | 支持 | |
-| `environment` | 支持 | 单独一组判分环境 |
-| `collect` | 支持 | Harbor 的取证钩子 |
-| `network_mode`、`allowed_hosts` | 按平台能力 | 判分阶段的网络策略 |
+| `timeout_sec` | Supported | A phase without its own setting uses this budget |
+| `env`, `user` | Supported | |
+| `environment_mode` (`shared`/`separate`) | Supported | |
+| `environment` | Supported | A separate grading environment |
+| `collect` | Supported | Harbor's collect hook |
+| `network_mode`, `allowed_hosts` | Platform-dependent | The network policy of the grading phase |
 
-### 2.3 本协议的扩展
+### 2.3 This protocol's extensions
 
-| 扩展 | 内容 |
+| Extension | Contents |
 |---|---|
-| `[[actors]]` | 每个 Actor 声明 `name`、`service`、`instruction`、`env`、`user`、`workdir`、`mcp_servers`、`skills_dir`、`skills`、`timeout_sec`。一个服务最多一个 Actor |
-| `skills` | 随任务包交付的 Skill 目录，Actor 启动前上传到它的 `skills_dir` |
-| `[verifier].setup_timeout_sec`、`[verifier].collect_timeout_sec` | `setup.py` 与取证各自的预算，缺省等于 `[verifier].timeout_sec`；判分本身仍用 `[verifier].timeout_sec` |
-| `[environment.services.<name>]` | 按服务的资源，字段与 `[environment]` 同名（`cpus`、`memory_mb`，以及按平台能力的 `storage_mb`、`gpus` 等） |
-| `tests/setup.py` | Actor 启动前在宿主运行，准备本次输入 |
-| `tests/collect.py` | Actor 全部停止后在宿主运行，从各服务取证到 `artifacts/` |
-| `tests/verify.py` | 在宿主运行，读证据、给 reward；存在时不跑 `test.sh` |
+| `[[actors]]` | Each Actor declares `name`, `service`, `instruction`, `env`, `user`, `workdir`, `mcp_servers`, `skills_dir`, `skills`, `timeout_sec`. At most one Actor per service |
+| `skills` | Skill directories delivered with the task package, uploaded to the Actor's `skills_dir` before it starts |
+| `[verifier].setup_timeout_sec`, `[verifier].collect_timeout_sec` | The budgets for `setup.py` and for collection respectively, each defaulting to `[verifier].timeout_sec`; grading itself still uses `[verifier].timeout_sec` |
+| `[environment.services.<name>]` | Per-service resources; the fields have the same names as in `[environment]` (`cpus`, `memory_mb`, and the platform-dependent `storage_mb`, `gpus` and so on) |
+| `tests/setup.py` | Runs on the host before the Actors start, preparing this trial's input |
+| `tests/collect.py` | Runs on the host after every Actor has stopped, collecting evidence from each service into `artifacts/` |
+| `tests/verify.py` | Runs on the host, reads the evidence and gives a reward; when present, `test.sh` does not run |
 
-扩展是"用了才写"：只用 Harbor 字段的任务是合法的任务。
+Extensions are written only when used: a task that uses nothing but Harbor fields is a valid task.
 
-### 2.4 归一
+### 2.4 Normalization
 
-不写 `[[actors]]` 的 Harbor 写法，规划时归一成一个名为 `main`、位于 `main` 服务的 Actor，
-`[agent]` 和 `[environment]` 的 Actor 字段归到它名下。之后内部只有一种模型。
+A Harbor task that writes no `[[actors]]` is normalized at planning into one Actor named `main` in the `main`
+service, and the Actor fields of `[agent]` and `[environment]` are folded into it. From then on there is only one
+model internally.
 
-### 2.5 运行配置：统一的配置接口
+### 2.5 The run config: one configuration interface
 
-运行配置与 `task.toml` 用**同一套字段形状**。运行配置里写了的字段覆写任务里的同名字段，
-没写的沿用任务。它是"同一份配置的另一个来源"，不是一组特例式的 override。
+The run config and `task.toml` use **the same field shape**. A field the run config writes overrides the task's field
+of the same name; a field it does not write leaves the task's in place. It is "another source of the same
+configuration", not a set of one-off overrides.
 
-- 用途之一是统一兜底：题目配置不靠谱、或平台有特殊规则时，在这一处写统一配置。
-- 运行级字段（任务路径、运行标识、输出目录、harness 绑定、`params`）与任务字段
-  并列，不在 `task.toml` 的形状里。
-- 按服务的资源通过 `[environment.services.<name>]` 覆写（2.3）。
-- `${VAR}` 插值、时限倍率也从这一接口进入；在哪些字段上生效写在字段说明里。
+- One purpose is a single fallback: when a task's configuration is unreliable, or the platform has special rules,
+  the uniform configuration is written in this one place.
+- Run-level fields (the task path, the run identity, the output directory, the harness bindings, `params`) sit
+  alongside the task fields and are not part of `task.toml`'s shape.
+- Per-service resources are overridden through `[environment.services.<name>]` (2.3).
+- `${VAR}` interpolation and the timeout multiplier also enter through this interface; which fields they apply to is
+  written in each field's description.
 
-### 2.6 脚本的信任边界
+### 2.6 The scripts' trust boundary
 
-`setup.py`、`collect.py`、`verify.py` 在调用方进程内以 Python 执行，权限就是调用方进程的
-权限。这是接受的边界：任务包来源可信，运行器不为其做进程隔离。
+`setup.py`, `collect.py` and `verify.py` execute as Python inside the caller's process, with the caller process's own
+privileges. That is the accepted boundary: task packages are trusted, and the runner does not isolate them in a
+process.
 
 ### 2.7 Oracle
 
-`solution/` 由一个内置的 Oracle harness 运行：把 `solve.sh` 当成一个不说话的 Actor，在它
-对应的服务里执行；之后取证与判分完全复用。不另开执行路径。
+`solution/` is run by a built-in Oracle harness: `solve.sh` is treated as a silent Actor and executed in the service it
+corresponds to; collection and grading are then reused unchanged. No separate execution path is opened.
 
-## 第 3 章 平台契约
+## Chapter 3 The platform contract
 
-### 3.1 原则
+### 3.1 Principles
 
-1. **平台契约按语义定义，由后端保证。** core 说"要什么"，不说"在某个平台上怎么做到"。
-   判断标准：Docker 用原生能力就能实现的语义，core 不应自己用更低的原语拼。
-2. **core 不补偿任何具体平台的缺陷。** 重试窗口、通道抖动、权限怪癖、资源下限都在后端里。
-   core 里出现某个平台的名字、路径或数字，即为泄漏。
-3. **同类后端共用的实现放后端工具包，不放 core。** OpenSandbox 与 e2b 都是"执行 + 文件"型
-   平台，可以共用一套用命令实现文件树、属主、权限的工具包；Docker 后端不用它。
-4. **能力由后端声明，不测量。** `Capabilities` 只描述后端的请求面能不能表达某个写法（第 8 章）。
-5. **一个服务一个实例。** 后端提供的是单个实例的语义；服务之间的编排在 core。
-6. **故障域是一次运行。** 没有跨运行共享的常驻实例（例如整个训练共用的管理沙盒）：
-   任何一个实例出问题，最多让它所属的那次运行失败。
+1. **The platform contract is defined by semantics and guaranteed by the backend.** core says "what is needed", not
+   "how to do it on some platform". The criterion: a semantic that Docker can implement with a native facility
+   should not be assembled by core out of lower-level primitives.
+2. **core compensates for no specific platform's defects.** Retry windows, channel flakiness, privilege quirks and
+   resource floors all live in the backend. A platform's name, path or number appearing in core is a leak.
+3. **Implementation shared by like backends goes in the backend toolkit, not in core.** OpenSandbox and e2b are both
+   execution-and-file platforms and can share one toolkit that implements file trees, owners and permissions with
+   commands; the Docker backend does not use it.
+4. **Capabilities are declared by the backend, not measured.** `Capabilities` only describes whether the backend's
+   request surface can express a given construct (Chapter 8).
+5. **One service, one instance.** The backend provides the semantics of a single instance; orchestration between
+   services is in core.
+6. **The failure domain is one trial.** There is no long-lived instance shared across trials (a management sandbox
+   shared by a whole training run, say): an instance going wrong can at most fail the trial it belongs to.
 
-### 3.2 core 与后端的分工
+### 3.2 How core and the backend divide the work
 
-| core 负责 | 后端负责 |
+| core is responsible for | The backend is responsible for |
 |---|---|
-| `depends_on` 的顺序与条件、healthcheck 的判定 | 单个实例的建、启动、停、删 |
-| 依据计划决定每个挂载给谁可写 | 让挂载对声明的身份可写 |
-| 决定哪些文件进哪个实例 | 把文件树带属主放进实例、取出来 |
-| 决定哪些服务在同一网络、叫什么名字 | 让同网络的实例按名字互相可达 |
-| 标签、对账、续租时机、GC | 平台自身的重试、限流、抖动吸收 |
-| 安全选项、资源的语义 | 把它们翻译成平台字段 |
+| The order and conditions of `depends_on`, and judging a healthcheck | Creating, starting, stopping and deleting one instance |
+| Deciding from the plan who may write each mount | Making a mount writable for the declared identities |
+| Deciding which files go into which instance | Putting a file tree into an instance with its owners, and taking it out |
+| Deciding which services are on one network and what they are called | Making instances on one network reachable by name |
+| Labels, reconciliation, when to renew, GC | The platform's own retries, rate limiting and flakiness absorption |
+| The semantics of security options and resources | Translating them into platform fields |
 
-### 3.3 协议
+### 3.3 Protocols
 
-四个协议：文件、实例生命周期、执行、网络；挂载描述随 `create` 交给后端。共同约定：
+Four protocols: files, instance lifecycle, execution and network; mount descriptions go to the backend with
+`create`. Shared conventions:
 
-- **`handle` 必须能只由实例标识重建。** create 响应丢失时，core 按标签 `list` 拿到标识，之后
-  照样要能寻址、互连、执行。
-- **标签是对账的唯一凭据**：launch、组、服务、任务、角色。
-- **就绪的语义由后端保证。** 协议里没有单独的"通道探活"：实例处于 `created` 时文件通道可用，
-  处于 `running` 时执行通道也可用。执行超时必须表示"命令没在预算内完成"，不能是"通道暂时
-  连不上"。
+- **A `handle` must be reconstructible from the instance identity alone.** When a create response is lost, core gets
+  the identity by `list`ing by label, and must afterwards still be able to address, interconnect and execute.
+- **Labels are the only means of reconciliation**: launch, group, service, task, role.
+- **The semantics of readiness are guaranteed by the backend.** The protocol has no separate "channel liveness
+  probe": while an instance is `created` the file channel works, and while it is `running` the execution channel
+  works too. An execution timeout must mean "the command did not finish within its budget", never "the channel is
+  briefly unreachable".
 
-#### 3.3.1 文件
+#### 3.3.1 Files
 
-实例的文件系统与存储（第 4 章）用**同一个接口** `FileRoot`：后端为每个实例给出一个以 `/`
-为根的 `FileRoot`，存储 driver 给出以存储根为根的 `FileRoot`。core、flow、grading SDK 只用它。
+An instance's filesystem and storage (Chapter 4) use **one interface**, `FileRoot`: the backend gives each instance a
+`FileRoot` rooted at `/`, and a storage driver gives a `FileRoot` rooted at the storage root. core, flow and the
+grading SDK use nothing else.
 
-| 操作 | 语义 |
+| Operation | Semantics |
 |---|---|
-| `stat(path)` | 种类（文件/目录/链接/不存在）、权限位、属主、大小 |
-| `read(path)` / `write(path, data, mode, owner)` | 读写一个文件 |
-| `mkdir(path, mode, owner)` | 建目录，连同缺的父目录 |
-| `put_tree(source, path, owner)` | 把本机的一个文件或目录树放到 `path`，保留权限位，属主为 `owner` |
-| `get_tree(path, target, exclude)` | 把 `path` 下的树取到本机 `target`；`exclude` 是相对路径的 glob |
-| `remove(path)`、`list(path)` | 删除；列直接子项 |
+| `stat(path)` | Kind (file/directory/link/absent), permission bits, owner, size |
+| `read(path)` / `write(path, data, mode, owner)` | Read or write one file |
+| `mkdir(path, mode, owner)` | Create a directory, with any missing parents |
+| `put_tree(source, path, owner)` | Put one local file or directory tree at `path`, keeping permission bits, owned by `owner` |
+| `get_tree(path, target, exclude)` | Fetch the tree under `path` to the local `target`; `exclude` is a glob over relative paths |
+| `remove(path)`, `list(path)` | Remove; list the direct children |
 
-后端必须保证：
+The backend must guarantee:
 
-1. **docker cp 语义。** 操作以 root 权限执行，产物属主是调用方给的 `owner`；不依赖实例进程的
-   身份与能力（`cap_drop` 不影响文件操作）。
-2. **不依赖镜像里的工具。** distroless 镜像上同样成立。
-3. **主进程启动前可用。** 实例建好、主进程未启动时就能放文件。
-4. **看到的是实例的完整视图。** 写进挂载点即写进卷。
-5. **"不存在"与"取不到"可区分。** 路径不存在是一个确定的结果，通道失败是另一种错误；前者
-   可以判 0 分，后者无法判分。
-6. **树的规则。** 放入：只接受普通文件与目录（任务目录里的链接与特殊文件在规划时拒绝）。
-   取出：沿用 Harbor 的规则——树内的符号链接保留为链接，指向树外的链接与特殊文件逐个跳过并
-   记录，清除 setuid/setgid 位；一个坏条目不让整棵树失败。
-7. **大小上限是能力。** 单个文件与单次传输的上限由后端在 `Capabilities` 里声明，core 不写死。
-8. 写操作失败后目标状态不确定，调用方按 `infra` 处理；成功即完整。
+1. **docker cp semantics.** Operations run with root privileges and what they produce is owned by the `owner` the
+   caller gave; they do not depend on the instance process's identity or capabilities (`cap_drop` does not affect
+   file operations).
+2. **No dependency on tools in the image.** It holds on distroless images too.
+3. **Available before the main process starts.** Files can be placed as soon as the instance exists, with the main
+   process not yet started.
+4. **The view is the instance's complete view.** Writing into a mount point writes into the volume.
+5. **"Absent" and "unreachable" are distinguishable.** A path that does not exist is a definite result; a channel
+   failure is a different error. The first can be graded 0; the second cannot be graded.
+6. **Tree rules.** Putting in: only regular files and directories are accepted (links and special files in the task
+   directory are refused at planning). Taking out: Harbor's rules apply — a symlink inside the tree stays a link,
+   links pointing outside the tree and special files are skipped one by one and recorded, and setuid/setgid bits are
+   cleared; one bad entry does not fail the whole tree.
+7. **Size limits are a capability.** The limit on a single file and on one transfer is declared by the backend in
+   `Capabilities`; core hard-codes none.
+8. After a failed write the target's state is uncertain and the caller treats it as `infra`; a success is complete.
 
-身份解析不需要协议方法：core 通过 `read` 读实例的 `/etc/passwd`、`/etc/group`，按 Docker 的规则
-把 `user`（名字或数字、可带组）解析成 `uid:gid`。Compose `user` 与 Actor `user` 都这样解析。
+Identity resolution needs no protocol method: core `read`s the instance's `/etc/passwd` and `/etc/group` and
+resolves `user` (a name or a number, optionally with a group) to `uid:gid` by Docker's rules. Both the Compose
+`user` and the Actor `user` are resolved this way.
 
-#### 3.3.2 实例生命周期
+#### 3.3.2 Instance lifecycle
 
-一个实例就是一个服务的容器，生命周期与 Docker 的容器一致：
+An instance is one service's container, with Docker's container lifecycle:
 
 ```text
-create ──► created ──start──► running ──(主进程退出)──► exited(code)
+create ──► created ──start──► running ──(main process exits)──► exited(code)
               │                  │                          │
               └──────────────────┴──────── delete ──────────┴──► gone
 ```
 
-| 操作 | 语义 |
+| Operation | Semantics |
 |---|---|
-| `create(spec) -> handle` | 实例存在、文件系统可读写，**主进程未运行**。`spec` 含镜像、资源、挂载（含可写身份）、所在网络、安全选项、设备、标签、TTL，以及主进程的定义（argv、env、user、cwd、`stop_signal`、`stop_grace_period`、restart 策略） |
-| `start(handle)` | 启动主进程 |
-| `state(handle)` / `list(labels)` | `created`、`running`、`exited(code)`、`gone`，附平台给的原因 |
-| `logs(handle, nbytes)` | 主进程的合并输出末尾 |
-| `stop(handle)` | 按 `stop_signal` 停主进程，超过 `stop_grace_period` 强杀 |
-| `delete(handle)` | 删实例 |
-| `renew(handle, until)` | 续租；没有 TTL 的后端是空操作 |
+| `create(spec) -> handle` | The instance exists and its filesystem is readable and writable, **with the main process not running**. `spec` holds the image, resources, mounts (with their writable identities), the network it is on, security options, devices, labels, TTL, and the main process's definition (argv, env, user, cwd, `stop_signal`, `stop_grace_period`, restart policy) |
+| `start(handle)` | Start the main process |
+| `state(handle)` / `list(labels)` | `created`, `running`, `exited(code)`, `gone`, with the reason the platform gives |
+| `logs(handle, nbytes)` | The end of the main process's combined output |
+| `stop(handle)` | Stop the main process with `stop_signal`, killing it after `stop_grace_period` |
+| `delete(handle)` | Delete the instance |
+| `renew(handle, until)` | Renew; a no-op on a backend without TTL |
 
-后端必须保证：
+The backend must guarantee:
 
-1. **`created` 时文件操作可用**（3.3.1 第 3 条）。core 的顺序是 create → 放文件 → 互连 → 按依赖
-   start（3.5）。
-2. **主进程就是服务的主进程。** 它的退出码、输出、停止信号都是 Docker 意义上的；后端怎样实现
-   （原生容器进程，或沙盒里的一个后台进程）是后端内部的事。
-3. **`state` 如实反映主进程。** 主进程丢了（例如平台的执行守护进程重启）报 `gone` 或带原因的
-   `exited`，不让 core 自己去推断。
-4. **主进程的 env 不经平台查询接口回显。** 平台的查询接口会原样回显创建参数时，后端自己决定
-   env 什么时候、以什么方式交给平台。
-5. **restart 策略是能力。** 声明支持的后端按 Compose 规则重启主进程；不支持的，core 接受任务，
-   主进程按 Docker 会重启的方式退出时本次作废（`infra`、`origin = platform`）。
+1. **File operations work at `created`** (3.3.1, item 3). core's order is create → place files → interconnect →
+   start in dependency order (3.5).
+2. **The main process is the service's main process.** Its exit code, output and stop signals mean what they mean in
+   Docker; how the backend implements it (a native container process, or a background process inside a sandbox) is
+   the backend's internal business.
+3. **`state` reflects the main process truthfully.** When the main process is lost (the platform's exec daemon
+   restarts, say), report `gone` or an `exited` with a reason; do not leave core to infer it.
+4. **The main process's env is not echoed back by the platform's query interface.** Where the platform's query
+   interface echoes its create arguments verbatim, the backend itself decides when and how env is given to the
+   platform.
+5. **The restart policy is a capability.** A backend that declares it restarts the main process by Compose's rules;
+   where it is not supported, core still accepts the task, and if the main process exits in a way Docker would
+   restart, the trial is voided (`infra`, `origin = platform`).
 
-每个实例都有主进程：镜像与 Compose 都没给命令时，主进程是一个保持运行的空进程。
+Every instance has a main process: when neither the image nor Compose gives a command, the main process is an empty
+process that stays running.
 
-在运行中的实例里执行其他命令（healthcheck、任务脚本、Actor 的 agent 进程）属于 `Execution`，
-不属于生命周期。
+Executing other commands inside a running instance (a healthcheck, a task script, an Actor's agent process) belongs
+to `Execution`, not to the lifecycle.
 
-#### 3.3.3 执行
+#### 3.3.3 Execution
 
-在运行中的实例里执行主进程以外的命令：healthcheck、collect 钩子、任务脚本的命令、Actor 的
-agent 进程。
+Executing commands other than the main process inside a running instance: healthchecks, `collect` hooks, a task
+script's commands, an Actor's agent process.
 
-| 操作 | 语义 |
+| Operation | Semantics |
 |---|---|
-| `exec(handle, spec) -> Result` | 前台执行，等它结束；`Result` 是退出码、stdout、stderr、是否超时 |
-| `spawn(handle, spec) -> pid` | 后台启动，立即返回 |
-| `status(handle, pid)` | `running`、`exited(code, reason)`、`lost` |
-| `output(handle, pid, nbytes)` | 后台进程合并输出的末尾，只用于诊断 |
-| `stop(handle, pid, timeout)` | 停掉它，直到确认停了才返回 |
+| `exec(handle, spec) -> Result` | Foreground execution, waiting for it to end; `Result` is the exit code, stdout, stderr and whether it timed out |
+| `spawn(handle, spec) -> pid` | Start in the background, returning at once |
+| `status(handle, pid)` | `running`, `exited(code, reason)`, `lost` |
+| `output(handle, pid, nbytes)` | The end of a background process's combined output, for diagnostics only |
+| `stop(handle, pid, timeout)` | Stop it, returning only once the stop is confirmed |
 
-`spec` 是 argv、完整的 env、uid:gid、cwd，前台还有 timeout。
+`spec` is argv, the complete env, uid:gid and cwd, plus a timeout for foreground calls.
 
-后端必须保证：
+The backend must guarantee:
 
-1. **env 就是给定的那份。** core 传完整 env（镜像 ENV、Compose、本次运行的变量合并后的结果），
-   后端不掺入平台自己的变量。
-2. **超时是命令的结果。** 前台超过 timeout，后端杀掉它并返回 `timed_out`；这不是通道失败，
-   healthcheck 把它记为一次失败。
-3. **每次失败只归三类之一：**
-   - *发出前被拒*：确定什么都没执行（繁忙、限流、配额），core 可以再发；
-   - *结果未知*：可能已经执行了。core 不重放、不据此给分，这个环境作废；
-   - *结果已知*：返回 `Result`。
-4. **停是确认过的。** `stop` 返回即表示进程已经退出；确认不了就报错，core 把环境作废。
-   取消一个前台调用时同样先确认停了再返回。
-5. **停的范围是整棵进程树。** 超时、`stop`、取消都作用于命令及它派生的全部进程。脱离进程组的
-   后台进程不在此列：`shared` 判分本来就容忍 Actor 留下的进程影响现场，需要干净现场的任务用
-   `separate`，那里 Actor 的服务在取证前整个删除。
-6. **找不到记录报 `lost`。** 后端丢了进程记录时如实报告，core 把环境判为丢失。
-7. 单条命令的长度、输出大小等平台限制由后端吸收（分块、截断并标记）或在 `Capabilities` 里声明。
+1. **env is exactly the one given.** core passes the complete env (the image's ENV, Compose's and this trial's
+   variables merged), and the backend mixes in none of the platform's own variables.
+2. **A timeout is the command's result.** When a foreground call passes its timeout, the backend kills it and returns
+   `timed_out`; this is not a channel failure, and a healthcheck records it as one failed attempt.
+3. **Every failure falls into exactly one of three classes:**
+   - *refused before sending*: definitely nothing ran (busy, rate limited, quota), so core may send again;
+   - *outcome unknown*: it may already have run. core does not replay it and does not grade from it; the environment
+     is voided;
+   - *outcome known*: a `Result` comes back.
+4. **A stop is confirmed.** `stop` returning means the process has exited; when that cannot be confirmed it raises,
+   and core voids the environment. Cancelling a foreground call likewise confirms the stop before returning.
+5. **A stop covers the whole process tree.** Timeout, `stop` and cancellation act on the command and every process it
+   forked. A background process that escaped the process group is not covered: `shared` grading already tolerates
+   what an Actor's leftover processes do to the scene, and a task that needs a clean scene uses `separate`, where the
+   Actor's services are deleted entirely before collection.
+6. **A missing record reports `lost`.** When the backend has lost a process record it says so, and core declares the
+   environment lost.
+7. Platform limits on one command's length, on output size and the like are absorbed by the backend (chunking,
+   truncating with a mark) or declared in `Capabilities`.
 
-#### 3.3.4 网络
+#### 3.3.4 Network
 
-网络分成两件独立的事：服务之间怎么连（组内），实例怎么出网（组外）。
+The network splits into two independent matters: how services reach each other (inside the group), and how an
+instance reaches the outside (outside the group).
 
-| 操作 | 语义 |
+| Operation | Semantics |
 |---|---|
-| `connect(members, networks)` | `networks` 是 Compose 网络：每个网络的成员，以及名字到服务的映射（服务名、别名、`hostname`、`container_name`），外加每个成员的 `extra_hosts` |
-| `set_egress(handle, policy)` | `policy` 是 `none`、`any`，或 `allowlist(主机名, CIDR)` |
+| `connect(members, networks)` | `networks` are the Compose networks: each network's members, and the name-to-service mapping (service name, aliases, `hostname`, `container_name`), plus each member's `extra_hosts` |
+| `set_egress(handle, policy)` | `policy` is `none`, `any`, or `allowlist(hosts, CIDRs)` |
 
-`connect` 之后，后端必须保证：
+After `connect`, the backend must guarantee:
 
-1. **同一网络上的成员互相可达**，TCP 所有端口；UDP 按能力。
-2. **按名字互相解析**：成员能用网络里声明的名字解析到对方，只解析到与自己共享网络的服务；
-   `extra_hosts` 按声明生效。用 `/etc/hosts`、DNS 还是别的办法是后端内部的事。
-3. **不同网络之间不可达**；不在任何网络里的成员（`network_mode: none`）既无入站也无出站。
-4. 在主进程启动前完成（3.3.2 的顺序）。
+1. **Members on one network reach each other**, on every TCP port; UDP by capability.
+2. **Names resolve between them**: a member resolves the names declared on the network to the others, and only to
+   services it shares a network with; `extra_hosts` take effect as declared. Whether `/etc/hosts`, DNS or something
+   else is used is the backend's internal business.
+3. **Different networks do not reach each other**; a member on no network (`network_mode: none`) has neither inbound
+   nor outbound.
+4. All of it is done before the main process starts (3.3.2's order).
 
-`set_egress` 的语义：
+The semantics of `set_egress`:
 
-5. **对单个实例生效，返回即生效。**
-6. **可以双向切换**：收窄和放开都要支持，因为 agent 阶段与判分阶段的策略可以不同（5.6）。
-   只能收窄不能放开的后端在 `Capabilities` 里声明，任务需要放开时在准入阶段拒绝，不悄悄不生效。
-7. `none` 的隔离强度（是否仍能访问集群 DNS 等）由平台负责，Flotilla 不核实（第 8 章）。
+5. **It applies to one instance, and applies when it returns.**
+6. **It switches both ways**: narrowing and widening must both be supported, because the agent phase's and the
+   grading phase's policies can differ (5.6). A backend that can narrow but not widen declares it in `Capabilities`;
+   a task that needs widening is refused at admission rather than silently taking no effect.
+7. How strong `none` isolation is (whether the cluster DNS is still reachable, say) is the platform's responsibility;
+   Flotilla does not verify it (Chapter 8).
 
-core 决定每个实例在每个阶段用什么策略：只在 `internal` 网络上的、或 `network_mode: none` 的
-服务始终是 `none`，其余用该阶段的任务策略。
+core decides each instance's policy in each phase: a service only on `internal` networks, or with
+`network_mode: none`, is always `none`; every other uses that phase's task policy.
 
-#### 3.3.5 挂载
+#### 3.3.5 Mounts
 
-挂载描述（`MountSpec`）随 `create` 交给后端：
+A mount description (`MountSpec`) goes to the backend with `create`:
 
-| 字段 | 含义 |
+| Field | Meaning |
 |---|---|
-| `storage`、`key` | 哪个存储里的哪个目录（第 4 章） |
-| `target` | 实例里的挂载点 |
-| `read_only` | 只读 |
-| `writers` | 会写这个卷的全部身份（`uid:gid` 的集合），跨所有挂载它的服务算 |
+| `storage`, `key` | Which directory in which storage (Chapter 4) |
+| `target` | The mount point in the instance |
+| `read_only` | Read-only |
+| `writers` | Every identity that writes this volume (a set of `uid:gid`), counted across all the services that mount it |
 
-后端必须保证：主进程启动时，`writers` 里的每个身份都能读写卷里已有的全部内容、并能在里面
-新建。挂载点属主、特权运行时的用户命名空间映射、平台自动建目录的默认属主，都由后端处理。
+The backend must guarantee that when the main process starts, every identity in `writers` can read and write all the
+content already in the volume and can create entries in it. The mount point's owner, the privileged runtime's
+user-namespace mapping and the default owner of a directory the platform creates automatically are all the backend's
+to handle.
 
-卷的内容：需要从任务目录播种的卷，core 在建实例前经 `Storage.files.put_tree` 写好；空卷不播种。
-core 不处理属主：上面的保证覆盖播种进去的内容。
+The volume's content: a volume that must be seeded from the task directory is written by core through
+`Storage.files.put_tree` before any instance is created; an empty volume is not seeded. core does not deal with
+ownership: the guarantee above covers what was seeded in.
 
-tmpfs 挂载保持现在的形状（大小、权限位、属主），按能力。
+A tmpfs mount keeps its present shape (size, permission bits, owner), by capability.
 
-### 3.4 能力表
+### 3.4 The capability table
 
-规划和准入只按 `Capabilities` 判断，不按后端名字分支；判断集中在一处，`run` 与 `inspect` 共用
-（9.1 的 `plan`）；能力不足是平台缺口（`origin = platform`），破坏隔离是任务错误（`origin = task`）。
-构造请求要用的数字（label 长度、TTL 上限、list 可见性延迟、单组成员上限）不是能力，在部署配置
-里（8.2）。
+Planning and admission judge by `Capabilities` alone and never branch on a backend's name; the judgement sits in one
+place, shared by `run` and `inspect` (9.1's `plan`). A missing capability is a platform gap (`origin = platform`); a
+break in isolation is a task error (`origin = task`). The numbers a request needs (label length, TTL cap, list
+visibility delay, the member limit of one group) are not capabilities; they are in the deployment file (8.2).
 
-能力按语义分组，每项都是"后端能不能兑现某个任务写法"：
+Capabilities are grouped by semantics, and each one asks whether the backend can honor a given task construct:
 
-| 组 | 能力 |
+| Group | Capabilities |
 |---|---|
-| 生命周期 | restart 策略 |
-| 文件 | 单个文件与单次传输的上限 |
-| 网络 | 多实例互连；UDP；按网络隔离；出网形态（`none`/`any`/`allowlist`）；出网能否放开 |
-| 挂载 | 共享卷；命名卷从镜像拷初始内容；tmpfs；只读根；`shm_size` |
-| 安全 | `cap_add`/`cap_drop`；`no-new-privileges`、`seccomp`；`group_add`；`ulimits`；`pids_limit`；`privileged`；各设备（`fuse`、`kvm`、`tun`）分别声明 |
-| 进程与身份 | 镜像 `USER` 非 root；`hostname` 改 `gethostname()`；`tty`/`stdin_open` |
-| 资源 | GPU；`storage_mb`；`os` |
-| 其余 Compose | 命名空间内的 `sysctls`；`dns*`；静态 IP；`memswap_limit` |
+| Lifecycle | The restart policy |
+| Files | The limits on a single file and on one transfer |
+| Network | Interconnecting instances; UDP; per-network isolation; the egress forms (`none`/`any`/`allowlist`); whether egress can be widened |
+| Mounts | Shared volumes; copying a named volume's initial content from the image; tmpfs; read-only root; `shm_size` |
+| Security | `cap_add`/`cap_drop`; `no-new-privileges`, `seccomp`; `group_add`; `ulimits`; `pids_limit`; `privileged`; each device (`fuse`, `kvm`, `tun`) declared separately |
+| Process and identity | A non-root image `USER`; `hostname` changing `gethostname()`; `tty`/`stdin_open` |
+| Resources | GPU; `storage_mb`; `os` |
+| The rest of Compose | Namespaced `sysctls`; `dns*`; static IPs; `memswap_limit` |
 
-能力之间的组合限制（例如某个后端的特权运行时上不能用只读根）也由后端声明，不写进 core。
-能力只用来拒绝后端**确定**表达不了的写法；拿不准的一律去试（第 8 章）。
+Combination limits between capabilities (no read-only root on some backend's privileged runtime, say) are declared by
+the backend too, not written into core. Capabilities serve only to refuse a construct the backend **definitely**
+cannot express; anything uncertain is simply tried (Chapter 8).
 
-### 3.5 一组服务的搭建顺序
+### 3.5 The order in which one group of services is built
 
-| 步 | 做什么 | 调用 |
+| Step | What it does | Call |
 |---|---|---|
-| 0 准入 | 对照 `Capabilities` 检查整份计划（规划的一部分） | 无 |
-| 1 播种 | 需要内容的共享卷从任务目录写入存储 | `Storage.files.put_tree` |
-| 2 建实例 | 所有服务并行 `create`；带挂载（含 `writers`）、初始出网策略、主进程定义 | `create` |
-| 3 放文件 | 任务文件上传到各实例 | 实例 `FileRoot.put_tree` / `write` |
-| 4 互连 | 多实例时建网络与名字解析 | `connect` |
-| 5 启动 | 按 `depends_on` 的条件逐个 `start`；healthcheck 用 `exec` 判；`service_completed_successfully` 看 `state` | `start`、`exec`、`state` |
-| 6 运行中 | 续租；用 `state` 监控主进程；阶段切换时改出网 | `renew`、`state`、`set_egress` |
+| 0 Admission | Check the whole plan against `Capabilities` (part of planning) | none |
+| 1 Seeding | Shared volumes that need content are written from the task directory into storage | `Storage.files.put_tree` |
+| 2 Create instances | Every service is `create`d in parallel, with mounts (including `writers`), the initial egress policy and the main process's definition | `create` |
+| 3 Place files | Task files are uploaded into each instance | The instance's `FileRoot.put_tree` / `write` |
+| 4 Interconnect | With several instances, networks and name resolution are established | `connect` |
+| 5 Start | `start` one by one under `depends_on`'s conditions; a healthcheck is judged with `exec`; `service_completed_successfully` looks at `state` | `start`, `exec`, `state` |
+| 6 Running | Renew; monitor the main process with `state`; change egress at a phase switch | `renew`, `state`, `set_egress` |
 
-第 1–5 步共用一个预算：任务的 `build_timeout_sec`（6.5）；超时记 `infra`、`origin = platform`、可重试。
-create 失败的重建策略是后端的事。
+Steps 1–5 share one budget, the task's `build_timeout_sec` (6.5); exceeding it is `infra`, `origin = platform`,
+retryable. The policy for recreating after a failed create is the backend's.
 
-### 3.6 拆除与回收
+### 3.6 Teardown and collection
 
-- **release**：先停进程，再删实例，按标签确认删除；确认不了是 `CleanupError`。
-- **GC**：两次 list 间隔 `gc_window`；任一次看到该 launch 的实例就视为活着；list 失败则放弃
-  本轮。两次都看不到，才收集它的目录。
-- **对账**：create 响应超时不等于创建失败；按标签找回。
+- **release**: stop processes first, then delete instances, confirming each deletion by label; an unconfirmed
+  deletion is a `CleanupError`.
+- **GC**: two lists `gc_window` apart; seeing a launch's instance in either one means it is alive; a failed list
+  abandons that round. Only when both are empty is its directory collected.
+- **Reconciliation**: a timed-out create response is not a failed create; the instance is found again by its labels.
 
-## 第 4 章 存储
+## Chapter 4 Storage
 
-### 4.1 问题
+### 4.1 The problem
 
-存储可能在本机，可能是平台才能挂载、主机访问不到的共享存储，将来还可能是对象存储。
-框架对它做两类事：
+Storage may be local, may be shared storage only the platform can mount and the host cannot reach, and may someday be
+object storage. The framework does two kinds of thing with it:
 
-- **挂载**：把存储里的一个目录挂进实例（共享卷、只读输入）。
-- **文件操作**：建目录、带属主写入、读、列目录、删（播种共享卷、GC 收集 launch 目录）。
+- **Mounting**: mounting a directory in storage into an instance (a shared volume, a read-only input).
+- **File operations**: creating directories, writing with an owner, reading, listing, removing (seeding a shared
+  volume, GC collecting a launch directory).
 
-"主机能不能直接访问"只是某一种存储的事实，不是框架里的概念。
+"Whether the host can reach it directly" is a fact about one kind of storage, not a concept in the framework.
 
-### 4.2 抽象
+### 4.2 The abstraction
 
 ```text
 Storage
   name
-  mountable: bool            # 能否挂进实例
-  files: FileRoot            # 文件操作；键相对存储的根
+  mountable: bool            # whether it can be mounted into an instance
+  files: FileRoot            # file operations; keys relative to the storage root
   mount(key, target, read_only, writers) -> MountSpec
 ```
 
-- `FileRoot` 与实例用的是同一个接口（3.3.1）。键相对存储的根，`""` 是根本身。
-- `MountSpec` 是交给平台 `create` 的挂载描述；后端把它翻译成平台的挂载字段。
-- 文件操作怎么执行是 driver 的内部实现，core 看不到。
-- "主机能否访问"不暴露给调用方。collect 取证据走实例的文件通道。
+- `FileRoot` is the same interface instances use (3.3.1). A key is relative to the storage's root, and `""` is the
+  root itself.
+- `MountSpec` is the mount description handed to the platform's `create`; the backend translates it into the
+  platform's mount fields.
+- How file operations are carried out is the driver's internal implementation, invisible to core.
+- "Whether the host can reach it" is not exposed to callers. collect fetches evidence through the instance's file
+  channel.
 
-本版只做文件系统类：
+This version does filesystem kinds only:
 
-| driver | 挂载 | 文件操作 |
+| driver | Mount | File operations |
 |---|---|---|
-| 本地目录 | 后端支持 bind 时可挂 | 主机直接读写 |
-| 平台共享存储（OpenSandbox 的 host 路径 / PVC） | 可挂 | driver 内部实现（主机访问不到） |
+| A local directory | Mountable when the backend supports binds | The host reads and writes directly |
+| Platform shared storage (OpenSandbox's host path / PVC) | Mountable | The driver's internal implementation (the host cannot reach it) |
 
-对象存储只在 `mountable` 上留位，本版不实现。
+Object storage has a place reserved in `mountable` only; it is not implemented in this version.
 
-### 4.3 配置
+### 4.3 Configuration
 
-- 一个可写的**工作存储**：每个 launch 一个目录，共享卷在它下面；GC 只收集这里。
-- 若干**只读输入存储**：外部提供的只读内容（例如 Agent runtime 层），只挂载，不写、不清理、
-  不收集。
-- 每个存储的配置只描述它自己；driver 执行文件操作需要的东西（镜像、资源、TTL）属于该
-  driver 的配置。
+- One writable **work storage**: one directory per launch, with shared volumes under it; GC collects only here.
+- Some number of **read-only input storages**: read-only content someone else provides (an Agent runtime layer,
+  say); mounted only, never written, cleaned or collected.
+- Each storage's configuration describes itself only; what a driver needs to perform file operations (image,
+  resources, TTL) belongs to that driver's configuration.
 
-### 4.4 共享卷
+### 4.4 Shared volumes
 
-- 需要内容的卷在建实例前经 `Storage.files` 播种（3.3.5）；core 根据计划算出每个卷的 `writers`，
-  写进挂载描述，让它们都能读写由后端与存储 driver 保证。
+- A volume that needs content is seeded through `Storage.files` before any instance is created (3.3.5); core works
+  each volume's `writers` out from the plan and writes them into the mount description, and the backend and the
+  storage driver guarantee they can all read and write it.
 
-### 4.5 存储操作由谁执行
+### 4.5 Who performs storage operations
 
-| 操作 | 何时 | 经由 |
+| Operation | When | Through |
 |---|---|---|
-| 卷挂载点的属主与可写 | 每个组建实例时 | 后端（3.3.5） |
-| 播种卷内容 | 建实例前 | 存储 driver |
-| GC 的文件操作 | 低频，不在运行路径上 | 存储 driver |
+| A volume mount point's owner and writability | When each group's instances are created | The backend (3.3.5) |
+| Seeding a volume's content | Before instances are created | The storage driver |
+| GC's file operations | Infrequent, off the run path | The storage driver |
 
-driver 怎么完成这些操作（主机直接读写，或借平台实例）是 driver 的实现选择，受 3.1 第 6 条约束：
-不能依赖跨运行共享的常驻实例。
+How the driver completes these operations (reading and writing from the host directly, or borrowing a platform
+instance) is its implementation choice, bound by 3.1 item 6: it may not depend on a long-lived instance shared
+across trials.
 
-## 第 5 章 任务解析与规划
+## Chapter 5 Task parsing and planning
 
-### 5.1 原则
+### 5.1 Principles
 
-- **离线、无状态、确定。** 规划只读任务目录、运行配置和镜像在 registry 里的 config，不建
-  实例、不写东西、不读宿主进程环境。同一份输入在任何主机上得到同一个计划。
-- **语义对齐 Docker Compose。** 每个字段要么与 Docker 行为一致，要么明确拒绝，要么记为
-  "等价"并写明差异；不悄悄近似。
-- **平台无关。** 解析不知道是哪个后端。后端的限制一律通过 `Capabilities` 在准入阶段判断。
+- **Offline, stateless, deterministic.** Planning reads only the task directory, the run config and each image's
+  config in the registry. It creates no instance, writes nothing and reads no host process environment. One input
+  yields one plan on any host.
+- **Semantics aligned with Docker Compose.** Each field either behaves as Docker does, or is explicitly refused, or
+  is recorded as "equivalent" with the difference written down; nothing is approximated quietly.
+- **Platform-agnostic.** Parsing does not know which backend there is. Backend limits are judged only through
+  `Capabilities`, at admission.
 
-### 5.2 字段分类
+### 5.2 Field categories
 
-| 分类 | 含义 | 何时报 | origin |
+| Category | Meaning | Reported when | origin |
 |---|---|---|---|
-| 支持 | 与 Docker 一致 | — | — |
-| 等价 | 接受；无效果或有写明的近似 | 记 note | — |
-| 按平台能力 | 语义成立，看平台有没有对应能力 | 准入 | `platform` |
-| 未实现 | Flotilla 自己的活，还没做；是待办，不是设计拒绝 | 解析 | `flow` |
-| 不支持 | 职责外（构建镜像），或破坏隔离（共享 pid/ipc 等），或跨运行共享状态（`external` 网络/卷） | 解析 | `task` |
+| Supported | Agrees with Docker | — | — |
+| Equivalent | Accepted; no effect, or a written-down approximation | Records a note | — |
+| Platform-dependent | The semantics hold; it depends on whether the platform has the capability | Admission | `platform` |
+| Unimplemented | Flotilla's own work, not done yet; a to-do, not a design refusal | Parsing | `flow` |
+| Unsupported | Out of scope (building images), breaking isolation (shared pid/ipc and the like), or sharing state across trials (`external` networks/volumes) | Parsing | `task` |
 
-"不支持"只有这三个理由。其余字段的终态都是"支持 / 等价 / 按平台能力"。
+Those three are the only reasons for "unsupported". Every other field's end state is
+"supported / equivalent / platform-dependent".
 
-### 5.3 读取任务
+### 5.3 Reading a task
 
-- 读 `task.toml`、`environment/docker-compose.yaml`、`environment/.env`、服务声明的
-  `env_file`；只读这几类，且都限制在任务目录内。
-- 没有 Compose 文件时合成一个只有 `main` 的项目，镜像取 `[environment].docker_image`。有
-  Compose 时 `main` 默认保持运行，任务的 Compose 合并在上面。
-- 插值：`${VAR}`、`${VAR:-d}`、`${VAR-d}`、`${VAR:+a}`、`${VAR+a}`、`$$`。值来源依次为
-  `.env`、`CONTEXT_DIR`、运行配置的 `params`。比 Compose 严格的三条：
-  未定义且无默认值的引用拒绝；裸 `$VAR` 拒绝；env 文件值里的 `$` 拒绝。
-- 镜像 tag 经 registry 固定为 digest，并从镜像 config 读 entrypoint、cmd、workdir、
-  healthcheck、user。
+- Read `task.toml`, `environment/docker-compose.yaml`, `environment/.env` and the `env_file`s a service declares;
+  only these kinds, and all confined to the task directory.
+- Without a Compose file, a project with only `main` is synthesized, its image taken from `[environment].docker_image`.
+  With one, `main` stays running by default and the task's Compose is merged on top.
+- Interpolation: `${VAR}`, `${VAR:-d}`, `${VAR-d}`, `${VAR:+a}`, `${VAR+a}` and `$$`. Values come, in order, from
+  `.env`, from `CONTEXT_DIR` and from the run config's `params`. Three rules are stricter than Compose: a reference
+  that nothing defines and that has no default is refused; a bare `$VAR` is refused; a `$` in an env file value is
+  refused.
+- An image tag is pinned to its digest through the registry, and entrypoint, cmd, workdir, healthcheck and user are
+  read from the image config.
 
-### 5.4 服务字段
+### 5.4 Service fields
 
-下表是分类总表；每个字段的具体行为、接受的写法以及与 Docker 的已知差异见
-[REFERENCE](REFERENCE.md#compose-support)。
+The table below is the summary of categories; each field's actual behavior, accepted forms and known differences from
+Docker are in [REFERENCE](REFERENCE.md#compose-support).
 
-
-| 字段 | 分类 | 说明 |
+| Field | Category | Notes |
 |---|---|---|
-| `image`、`command`、`entrypoint`、`environment`、`env_file`、`working_dir`、`user`、`stop_signal`、`stop_grace_period`、`depends_on`、`healthcheck`、`volumes`、`secrets`、`configs`、`networks`、`links`、`volumes_from`、`extra_hosts`、`cpus`/`mem_limit`/`deploy.resources.limits` | 支持 | |
-| `ports`、`expose`、`init`、`labels`、`logging`、`pull_policy`、`domainname` | 等价 | 同网络互通所有端口 |
-| `platform` | 等价 | 只核对它与镜像 digest 的平台一致 |
-| `tmpfs`、`shm_size`、`read_only`、`cap_*`、`security_opt`、`group_add`、`ulimits`、`pids_limit`、`devices`、`privileged`、UDP 端口、`restart`、`hostname`、`tty`、`stdin_open`、`dns`、`dns_search`、`dns_opt`、`memswap_limit`、静态 IP、顶层卷的 driver 选项、非默认 `ipam`、命名卷从镜像拷初始内容 | 按平台能力 | |
-| `sysctls` 中命名空间内的键（`net.*`、`kernel.shm*`、`fs.mqueue.*`） | 按平台能力 | |
-| `sysctls` 中其余的键 | 不支持 | 破坏隔离：影响宿主 |
-| `scale`、`profiles`、`extends`、顶层 `include`、`!reset`/`!override`、只改 healthcheck 时间参数而沿用镜像的 test | 未实现 | 待办 |
-| `build` | 不支持 | 职责外 |
-| `pid`、`ipc`、`userns_mode`、`cgroup`、`network_mode: service:*/container:*/host` | 不支持 | 破坏隔离 |
-| 顶层 `external` 网络与卷、`volumes_from: container:` | 不支持 | 跨运行共享 |
+| `image`, `command`, `entrypoint`, `environment`, `env_file`, `working_dir`, `user`, `stop_signal`, `stop_grace_period`, `depends_on`, `healthcheck`, `volumes`, `secrets`, `configs`, `networks`, `links`, `volumes_from`, `extra_hosts`, `cpus`/`mem_limit`/`deploy.resources.limits` | Supported | |
+| `ports`, `expose`, `init`, `labels`, `logging`, `pull_policy`, `domainname` | Equivalent | Services on one network reach each other on every port |
+| `platform` | Equivalent | Only checked for platform agreement with the image digest |
+| `tmpfs`, `shm_size`, `read_only`, `cap_*`, `security_opt`, `group_add`, `ulimits`, `pids_limit`, `devices`, `privileged`, UDP ports, `restart`, `hostname`, `tty`, `stdin_open`, `dns`, `dns_search`, `dns_opt`, `memswap_limit`, static IPs, a top-level volume's driver options, a non-default `ipam`, copying a named volume's initial content from the image | Platform-dependent | |
+| The namespaced keys among `sysctls` (`net.*`, `kernel.shm*`, `fs.mqueue.*`) | Platform-dependent | |
+| The remaining `sysctls` keys | Unsupported | Breaks isolation: they affect the host |
+| `scale`, `profiles`, `extends`, top-level `include`, `!reset`/`!override`, changing only a healthcheck's timing parameters while keeping the image's test | Unimplemented | To do |
+| `build` | Unsupported | Out of scope |
+| `pid`, `ipc`, `userns_mode`, `cgroup`, `network_mode: service:*/container:*/host` | Unsupported | Breaks isolation |
+| Top-level `external` networks and volumes, `volumes_from: container:` | Unsupported | Shared across trials |
 
-### 5.5 文件：上传还是共享存储
+### 5.5 Files: upload or shared storage
 
-任务里的文件在客户端读；能上传就上传，只有需要"活的共享"时才用共享卷：
+Files in a task are read on the client; wherever an upload will do, upload, and use a shared volume only when live
+sharing is needed:
 
-| 情形 | 走法 |
+| Case | Route |
 |---|---|
-| 单文件源（含 secret、config） | 每个引用它的实例各上传一份 |
-| bind 只有一个引用，或所有引用都只读 | 每个实例各上传一份 |
-| 可写 bind 被多个服务引用 | 共享卷，从任务目录播种，挂进每个引用者 |
-| 只读根文件系统的服务引用的卷 | 共享卷（根不可写，收不了上传） |
-| 命名卷只有一个可写根引用 | 在实例里建空目录，不用共享卷 |
-| 命名卷多个引用，或有只读根引用 | 共享卷，空 |
+| A single-file source (secrets and configs included) | One upload into each instance that references it |
+| A bind with exactly one reference, or whose references are all read-only | One upload per instance |
+| A writable bind referenced by several services | A shared volume, seeded from the task directory and mounted into each referencing service |
+| A volume referenced by a read-only-root service | A shared volume (the root cannot be written, so it cannot take an upload) |
+| A named volume with a single writable-root reference | An empty directory inside the instance; no shared volume |
+| A named volume with several references, or a read-only-root reference | A shared volume, empty |
 
-隐藏测试不进 agent 环境；判分阶段才带到判分环境。
+Hidden tests do not enter the agent environment; they are brought into the grading environment only at the grading
+phase.
 
-### 5.6 网络
+### 5.6 Network
 
-- Compose 网络原样交给 `connect`（3.3.4）：同一网络上的服务按服务名、别名、`hostname`、
-  `container_name` 互相可达。
-- 出网：在任一非 `internal` 网络上的服务按阶段策略出网；只在 `internal` 网络上的、或
-  `network_mode: none` 的服务不出网。
-- 阶段策略：agent 阶段用 `[agent].network_mode`（缺省 `[environment]`），判分阶段用
-  `[verifier].network_mode`；取值 `public`、`no-network`、`allowlist`，分别对应 `set_egress` 的
-  `any`、`none`、`allowlist`。阶段之间由 flow 切换。
-- 后端表达不了 `allowlist` 时在准入阶段按平台缺口拒绝。
+- A Compose network goes to `connect` as it is (3.3.4): services on one network reach each other by service name,
+  aliases, `hostname` and `container_name`.
+- Egress: a service on any non-`internal` network egresses under its phase's policy; a service only on `internal`
+  networks, or with `network_mode: none`, does not egress.
+- The phase policy: the agent phase uses `[agent].network_mode` (defaulting to `[environment]`), the grading phase
+  `[verifier].network_mode`; the values `public`, `no-network` and `allowlist` correspond to `set_egress`'s `any`,
+  `none` and `allowlist`. The flow switches between phases.
+- When the backend cannot express `allowlist`, the task is refused at admission as a platform gap.
 
-### 5.7 计划的形状
+### 5.7 The shape of a plan
 
 ```text
-计划
+Plan
   task, task_dir
-  units: 服务名 -> Unit
-    image(digest), resources, mounts(含可写身份), tmpfs, security, devices, privileged, readonly_rootfs
+  units: service name -> Unit
+    image(digest), resources, mounts (with the writable identities), tmpfs, security, devices, privileged, readonly_rootfs
     context(env, uid, gid, cwd), command, healthcheck, restart
     uploads, udp_ports, extra_hosts
   agent_service
-  networks: 名字 -> (internal, members, 别名)
-  depends_on: 服务 -> 依赖 -> (condition, required)
-  volumes: 共享卷（key, 播种源, writers）
-  external_units          有出网的服务
-  external_mounts         harness 要求的只读输入挂载
+  networks: name -> (internal, members, aliases)
+  depends_on: service -> dependency -> (condition, required)
+  volumes: shared volumes (key, seed source, writers)
+  external_units          services with egress
+  external_mounts         read-only input mounts a harness asks for
 ```
 
-`separate` 判分的任务是两份计划，先后打开，从不同时存在。
+A task graded `separate` has two plans, opened one after the other and never existing at the same time.
 
-## 第 6 章 一次运行
+## Chapter 6 A trial
 
-### 6.1 一次运行做什么
+### 6.1 What a trial does
 
-`run(任务目录, 运行配置) -> Reward`。四个阶段，顺序固定：
+`run(task_dir, run_config) -> Reward`. Four phases, in a fixed order:
 
-| 阶段 | 步骤 |
+| Phase | Steps |
 |---|---|
-| 准备 | 规划 → 打开运行组 → 上传 Skill → `setup.py` |
-| 做题 | 启动所有 Actor → 等它们全部结束 |
-| 判分 | 取证（`collect`）→ 判分（`verify`）；`separate` 时两步之间换组 |
-| 收尾 | 写 `Reward`（落盘为 `verdict.json`）→ 释放 |
+| Preparation | Plan → open the run group → upload Skills → `setup.py` |
+| Solving | Start every Actor → wait for all of them to end |
+| Grading | Collect (`collect`) → grade (`verify`); in `separate` mode the group is swapped between the two |
+| Winding up | Write the `Reward` (to disk as `verdict.json`) → release |
 
-**运行组**是装任务服务的那组实例；`separate` 模式下判分在**判分组**里进行，它在运行组释放之后
-才打开。
+The **run group** is the group of instances holding the task's services; in `separate` mode grading happens in the
+**grading group**, which opens only after the run group has been released.
 
-| 阶段 | 步 | 做什么 | 被谁约束 |
+| Phase | Step | What happens | Constrained by |
 |---|---|---|---|
-| 准备 | 1 规划 | 6.3 | — |
-| | 2 打开运行组 | 运行时按 3.5 搭建，`request_id` 是本次运行的标识 | 整个打开用一份预算：任务的 `build_timeout_sec` |
-| | 3 上传 Skill | 每个 Actor 的 Skill 以 root 解到它的 `skills_dir`，在 agent 启动前 | 每条命令自己的超时 |
-| | 4 setup | 任务的 `tests/setup.py(ctx)` | `[verifier].setup_timeout_sec`，缺省 `[verifier].timeout_sec` |
-| 做题 | 5 启动 Actor | 绑定 Actor（`user` 解析成 `uid:gid`、`${VAR}` 填进 env 与 MCP），需要时切换出网到 agent 阶段，各 harness 启动 | 每条命令自己的超时 |
-| | 6 等 Actor 结束 | harness 并行跑；第一个抛错取消其余。到 Actor 的 `timeout_sec` 时 flow 取消它、确认停掉它在服务里起的进程，结束原因记 `timeout`，照常判分 | Actor 的 `timeout_sec`，由 flow 执行 |
-| 判分 | 7 取证 | 切到判分阶段的出网；`tests/collect.py(ctx)`，或内置取证的钩子与 artifacts | `[verifier].collect_timeout_sec`，缺省 `[verifier].timeout_sec` |
-| | 8 判分 | `separate` 时先释放运行组、按判分策略打开判分组；`tests/verify.py(ctx)`，或内置判分（`separate` 时先把 `artifacts/` 放回取证时的位置） | `[verifier].timeout_sec`；判分组的 `build_timeout_sec` |
-| | 9 写结果并释放 | 写 `verdict.json`，再释放各组 | `runtime.close_timeout_s` |
+| Preparation | 1 Plan | 6.3 | — |
+| | 2 Open the run group | The runtime builds it as 3.5 says; `request_id` is this trial's identity | Opening it all shares one budget: the task's `build_timeout_sec` |
+| | 3 Upload Skills | Each Actor's Skills are unpacked as root into its `skills_dir`, before the agent starts | Each command's own timeout |
+| | 4 setup | The task's `tests/setup.py(ctx)` | `[verifier].setup_timeout_sec`, defaulting to `[verifier].timeout_sec` |
+| Solving | 5 Start the Actors | Bind each Actor (`user` resolved to `uid:gid`, `${VAR}` filled into env and MCP), switch egress to the agent phase where needed, and start each harness | Each command's own timeout |
+| | 6 Wait for the Actors to end | The harnesses run in parallel; the first to raise cancels the rest. At an Actor's `timeout_sec` the flow cancels it and confirms that the processes it started in the service are stopped, records the ending as `timeout`, and grading proceeds as usual | The Actor's `timeout_sec`, enforced by the flow |
+| Grading | 7 Collect | Switch egress to the grading phase; `tests/collect.py(ctx)`, or the built-in collection's hooks and artifacts | `[verifier].collect_timeout_sec`, defaulting to `[verifier].timeout_sec` |
+| | 8 Grade | In `separate` mode, release the run group first and open the grading group under the grading policy; `tests/verify.py(ctx)`, or built-in grading (in `separate` mode, first put `artifacts/` back where collection left it) | `[verifier].timeout_sec`; the grading group's `build_timeout_sec` |
+| | 9 Write the result and release | Write `verdict.json`, then release each group | `runtime.close_timeout_s` |
 
-### 6.2 三条保证
+### 6.2 Three guarantees
 
-1. **先停后取。** 所有 Actor 确认停止后才取证；停止无法确认，本次不判分。
-2. **没有分不是零分。** 无法判分的结果没有 `rewards`，只有状态与原因。
-3. **两组不同时存在。** 运行组与判分组之间只有 `artifacts/` 传过去。
+1. **Stop first, then collect.** Collection begins only after every Actor is confirmed stopped; if a stop cannot be
+   confirmed, this trial is not graded.
+2. **No score is not a zero.** An ungradable result has no `rewards`, only a status and a reason.
+3. **The two groups never exist at once.** Only `artifacts/` passes between the run group and the grading group.
 
-### 6.3 规划
+### 6.3 Planning
 
-规划是同步的，不建任何实例。能从任务目录、运行配置和 harness 判断出来的错误都在这里报出，
-作为异常抛给调用方，不产生 `Reward`：
+Planning is synchronous and creates no instance. Every error distinguishable from the task directory, the run config
+and the harnesses is reported here, raised to the caller as an exception, with no `Reward`:
 
-- 任务本身的错误（读取、字段、插值、Compose 解析、计划）：`origin = task`。
-- harness 绑定：每个 Actor 恰好一个 harness；Actor 要的 Skill、MCP 传输、MCP header 在 harness
-  的能力内：`origin = harness`。
-- 运行配置本身不合法：`origin = flow`。
-- 平台能力不足（准入）：`origin = platform`。
+- An error in the task itself (reading, fields, interpolation, Compose parsing, the plan): `origin = task`.
+- A harness binding: exactly one harness per Actor, and the Skills, MCP transports and MCP headers an Actor needs are
+  within the harness's capabilities: `origin = harness`.
+- A run config that is itself invalid: `origin = flow`.
+- A missing platform capability (admission): `origin = platform`.
 
-规划读这些输入：
+Planning reads these inputs:
 
-| 输入 | 形状 | 作用 |
+| Input | Shape | Role |
 |---|---|---|
-| 任务目录 | `task.toml`、`instruction.md`、`environment/`、`tests/` | 任务本身 |
-| `params` | 名字 → 字符串 | 填 Compose 文件与 `env` 表里的 `${VAR}`/`${VAR:-默认}`，以及每个 Actor 的 env 与 MCP |
-| `config` | 与 `task.toml` 同形的表 | 覆写任务：写的字段替换同名字段，没写的沿用任务。表按键合并（`environment.services` 逐服务逐字段），具名表列表按名字合并，其余整体替换；`actors` 按 Actor 名合并，不增不减 Actor |
-| `timeout_multiplier` | 正数 | 乘 `[agent].timeout_sec`、各 Actor 的、`[verifier].timeout_sec`/`setup_timeout_sec`/`collect_timeout_sec`、各取证钩子的超时与 `build_timeout_sec`；没有上限的仍没有 |
-| `default_resources` | `cpus`、`memory_mb` | 任务与 Compose 都没给大小的服务的尺寸 |
-| `harnesses` | Actor 名 → harness | 每个 Actor 一个；它的 `mounts` 挂进 Actor 所在服务（以及 `separate` 判分组里同名的服务） |
+| The task directory | `task.toml`, `instruction.md`, `environment/`, `tests/` | The task itself |
+| `params` | name → string | Fill `${VAR}`/`${VAR:-default}` in the Compose files and `env` tables, and each Actor's env and MCP |
+| `config` | A `task.toml`-shaped table | Overrides the task: the fields it writes replace the fields of the same name, the fields it does not write leave the task's. Tables merge by key (`environment.services` service by service, field by field), lists of named tables merge by name, everything else is replaced whole; `actors` merge by Actor name and add or remove no Actor |
+| `timeout_multiplier` | A positive number | Multiplies `[agent].timeout_sec`, each Actor's, `[verifier].timeout_sec`/`setup_timeout_sec`/`collect_timeout_sec`, each collection hook's timeout and `build_timeout_sec`; what had no cap still has none |
+| `default_resources` | `cpus`, `memory_mb` | The size of a service that neither the task nor Compose sized |
+| `harnesses` | Actor name → harness | One per Actor; its `mounts` are mounted into the Actor's service (and into the service of the same name in the `separate` grading group) |
 
-规划拒绝（除 `[[steps]]` 这类任务错误外）：未知字段；`network_mode = "allowlist"` 而部署表达不了；多步任务；
-既没有 `tests/verify.py`、也没有 `tests/test.sh`、也没有带测试的独立判分环境；从 `tests/Dockerfile` 构建判分
-镜像；`tests/collect.py` 与 `artifacts` 或 `verifier.collect` 同时出现；Actor 没有 `main` 服务却依赖内置的
-取证/判分（它们只认 `main`）；harness 缺 Actor 要的 Skill、MCP 传输或 header 能力。
+Planning refuses (over and above task errors such as `[[steps]]`): unknown fields; `network_mode = "allowlist"` while
+the deployment cannot express it; multi-step tasks; a task with neither `tests/verify.py`, nor `tests/test.sh`, nor a
+separate grading environment carrying tests; building a grading image from `tests/Dockerfile`; `tests/collect.py`
+together with `artifacts` or `verifier.collect`; an Actor with no `main` service that relies on the built-in
+collection/grading (they know only `main`); a harness lacking a Skill, an MCP transport or an MCP header capability
+an Actor needs.
 
-规划的结果是 `TaskDefinition`：Harbor 的 `TaskConfig` 加上运行配置与时限倍率、每个 Actor 的 `ActorSpec`、
-`environment_mode`、三个脚本路径（`None` 表示用内置），以及 `task_hash`——当前配置、Actor 与目录里每个文件
-的摘要，所以运行配置写了什么也在哈希里。`verdict.json` 带上它，说明判的是哪一版任务。
+Planning's result is a `TaskDefinition`: Harbor's `TaskConfig` plus the run config and the timeout multiplier, each
+Actor's `ActorSpec`, `environment_mode`, the three script paths (`None` meaning built-in), and `task_hash` — a digest
+of the current configuration, the Actors and every file in the directory, so what the run config wrote is in the hash
+too. `verdict.json` carries it, saying which version of the task was graded.
 
-### 6.4 harness 契约
+### 6.4 The harness contract
 
-harness 是调用方的对象，负责一个 Actor 的 agent 进程。
+A harness is the caller's object and is responsible for one Actor's agent process.
 
 ```text
 Harness
-  capabilities     skills、mcp_transports、mcp_headers、trajectory
-  mounts           要只读挂进它所在服务的输入存储目录（例如 agent runtime 层）
+  capabilities     skills, mcp_transports, mcp_headers, trajectory
+  mounts           read-only input storage dirs to mount into its service (such as the agent runtime layer)
   run(actor, service, out) -> ActorReport
 ```
 
-- flow 交给它：绑定好的 Actor（题面、env、解析成 `uid:gid` 的 user、workdir、MCP、`skills_dir`、
-  轨迹），它所在服务的句柄（执行与文件，第 3 章），以及它自己的输出目录 `out`。
-- 它返回 `ActorReport`：结束原因（`completed`、`max_turns`、`failed`）与耗时；`timeout` 由 flow 记。
-- agent 进程没起来、停止确认不了、平台错误：抛出，不报成 `failed`。
-- Oracle（2.7）是一个内置 harness。
+- The flow gives it: the bound Actor (its instruction, env, user resolved to `uid:gid`, workdir, MCP, `skills_dir`,
+  trajectory), the handle of the service it is in (execution and files, Chapter 3), and its own output directory
+  `out`.
+- It returns an `ActorReport`: the ending (`completed`, `max_turns`, `failed`) and the duration; `timeout` is
+  recorded by the flow.
+- An agent process that never started, a stop that cannot be confirmed, a platform error: raise; do not report it as
+  `failed`.
+- Oracle (2.7) is a built-in harness.
 
-### 6.5 预算
+### 6.5 Budgets
 
-| 预算 | 约束什么 | 来源 |
+| Budget | What it bounds | Source |
 |---|---|---|
-| 打开一个组 | 3.5 的第 1–5 步 | 任务的 `build_timeout_sec` |
-| Actor | 每个 Actor 的进程，由 flow 执行 | Actor 的 `timeout_sec` |
-| setup | `setup.py` | `[verifier].setup_timeout_sec`，缺省 `[verifier].timeout_sec` |
-| collect | `collect.py`，或内置取证的全部钩子与 artifacts | `[verifier].collect_timeout_sec`，缺省 `[verifier].timeout_sec` |
-| verify | `verify.py`，或 `test.sh` | `[verifier].timeout_sec` |
+| Opening one group | Steps 1–5 of 3.5 | The task's `build_timeout_sec` |
+| Actor | Each Actor's process, enforced by the flow | The Actor's `timeout_sec` |
+| setup | `setup.py` | `[verifier].setup_timeout_sec`, defaulting to `[verifier].timeout_sec` |
+| collect | `collect.py`, or every hook and artifact of the built-in collection | `[verifier].collect_timeout_sec`, defaulting to `[verifier].timeout_sec` |
+| verify | `verify.py`, or `test.sh` | `[verifier].timeout_sec` |
 
-三项都是 `task.toml` 字段，运行配置按同名字段覆写（2.5）。
+The last three are `task.toml` fields, and the run config overrides them by the same names (2.5).
 
-### 6.6 结局与归因
+### 6.6 Outcomes and attribution
 
-| status | 含义 | 带什么 |
+| status | Meaning | Carries |
 |---|---|---|
-| `scored` | 判分完成，可以是 0 分 | `rewards`、`by_actor`、`evidence` |
-| `infra` | 本次无法判分 | `phase`、`origin`、`reason`、`retryable` |
-| `invalid` | 任务错误，只有在实例里才暴露（脚本导入失败、服务名不存在、Actor 的 user 解析不了、`verify.py` 返回值不对） | `phase`、`origin`、`reason` |
+| `scored` | Grading finished; the score may be 0 | `rewards`, `by_actor`, `evidence` |
+| `infra` | This trial could not be graded | `phase`, `origin`, `reason`, `retryable` |
+| `invalid` | A task error that only surfaces inside an instance (a script that fails to import, a service name that does not exist, an Actor user that cannot be resolved, a `verify.py` that returns the wrong thing) | `phase`, `origin`, `reason` |
 
-`origin` 是谁的代码出了问题：`task`（任务的定义、脚本、测试、服务）、`harness`、`platform`
-（运行时与沙盒平台）、`flow`（flow 自己与它拒绝的运行配置）。
+`origin` is whose code went wrong: `task` (the task's definition, scripts, tests, services), `harness`, `platform`
+(the runtime and the sandbox platform), `flow` (the flow itself and the run configs it refuses).
 
-| 情形 | status | origin | retryable |
+| Situation | status | origin | retryable |
 |---|---|---|---|
-| 任务脚本或内置取证/判分超出预算 | `infra` | `task` | 是 |
-| Actor 超出时限 | 不是失败：结束原因记 `timeout`，照常判分 | | |
-| 一个组没能在时限内打开 | `infra` | `platform` | 是 |
-| 执行或文件通道失败（grading SDK 看到） | `infra` | `platform` | 是 |
-| 服务没起来：healthcheck 失败、一次性服务非零退出、主进程启动后退出 | `infra` | `task` | 是 |
-| 主进程按 Docker 会重启的方式退出，而后端不支持 restart | `infra` | `platform` | 是 |
-| 平台明确拒绝请求为"不支持"（8.3） | `infra` | `platform` | 否 |
-| 平台配额不够、限流（7.2） | `infra` | `platform` | 是 |
-| 其他运行时错误 | `infra` | `platform` | 是 |
-| 任务脚本主动抛 `Infra`（未标可重试） | `infra` | `task` | 否 |
-| 其他未预期的异常 | `infra` | 当时在执行谁的代码 | 否 |
+| A task script, or built-in collection/grading, exceeds its budget | `infra` | `task` | Yes |
+| An Actor exceeds its limit | Not a failure: the ending is recorded as `timeout` and grading proceeds as usual | | |
+| A group does not open within its limit | `infra` | `platform` | Yes |
+| The execution or file channel fails (as the grading SDK sees it) | `infra` | `platform` | Yes |
+| A service does not come up: a failed healthcheck, a one-shot service exiting nonzero, the main process exiting after it started | `infra` | `task` | Yes |
+| The main process exits in a way Docker would restart, and the backend does not support restart | `infra` | `platform` | Yes |
+| The platform explicitly refuses the request as "unsupported" (8.3) | `infra` | `platform` | No |
+| The platform is out of quota, or rate limits (7.2) | `infra` | `platform` | Yes |
+| Any other runtime error | `infra` | `platform` | Yes |
+| A task script raises `Infra` itself (not marked retryable) | `infra` | `task` | No |
+| Any other unexpected exception | `infra` | Whichever code was running at the time | No |
 
-### 6.7 取消
+### 6.7 Cancellation
 
-取消 `run` 会释放所有还开着的组、等确认后再抛出取消。做题或判分中途被取消的运行不写 `Reward`；
-运行开始时先删掉同一输出目录里旧的 `verdict.json`。
+Cancelling `run` releases every group still open and raises the cancellation once that is confirmed. A trial
+cancelled during solving or grading writes no `Reward`; a trial deletes a stale `verdict.json` in the same output
+directory when it starts.
 
-### 6.8 Actor 的结束
+### 6.8 How an Actor ends
 
-- **时限由 flow 执行。** 到 Actor 的 `timeout_sec`，flow 取消它的 harness，确认停掉 harness 在服务里
-  起的进程（3.3.3），结束原因记 `timeout`，照常取证判分。与 Harbor 一致：agent 超时、非零退出、
-  上下文超长都照常判分。harness 不实现时限。
-- **一个 harness 抛错，取消其他 Actor。** 抛错说明这次运行不可信，整次记 `infra`，
-  `origin = harness`。
-- 停止确认不了时本次不判分（6.2 第 1 条）。
+- **The limit is enforced by the flow.** At an Actor's `timeout_sec` the flow cancels its harness, confirms that the
+  processes the harness started in the service are stopped (3.3.3), records the ending as `timeout`, and collects and
+  grades as usual. As in Harbor, an agent that times out, exits nonzero or overruns its context is graded as usual.
+  The harness does not implement the limit.
+- **One harness raising cancels the other Actors.** A raise means this trial cannot be trusted; the whole trial is
+  recorded `infra`, `origin = harness`.
+- If a stop cannot be confirmed, this trial is not graded (6.2, item 1).
 
-## 第 7 章 运行时与配置分层
+## Chapter 7 The runtime and the configuration layers
 
-### 7.1 运行时管什么
+### 7.1 What the runtime manages
 
-运行时持有当前打开的环境（一个组的全部实例），负责：
+The runtime holds the currently open environment (every instance of one group) and is responsible for:
 
-- 打开：按 3.5 搭建；
-- 维持：续租，用 `state` 监控每个主进程；
-- 失去：任一实例 `gone` 或续租到临界仍失败，整个环境判为丢失，之后对它的操作都失败，
-  flow 记 `infra`、`origin = platform`；
-- 释放：3.6。
+- opening: built as 3.5 says;
+- maintaining: renewing, and watching each main process with `state`;
+- losing: if any instance is `gone`, or renewal still fails at the critical point, the whole environment is declared
+  lost, every later operation on it fails, and the flow records `infra`, `origin = platform`;
+- releasing: 3.6.
 
-### 7.2 不排队、不调度
+### 7.2 No queue, no scheduling
 
-同时开多少个环境、什么时候开，是调用方的事（1.3、1.6）。运行时不设准入队列，也不替调用方
-等名额：
+How many environments are open at once, and when one opens, is the caller's business (1.3, 1.6). The runtime has no
+admission queue and does not wait for a slot on the caller's behalf:
 
-- 平台配额不够（拒绝创建、限流）就是这次打开的结果，`infra`、`origin = platform`、可重试；
-- 调用方自己控制并发。
+- being out of platform quota (creates refused, rate limited) is the outcome of this opening: `infra`,
+  `origin = platform`, retryable;
+- the caller controls concurrency itself.
 
-平台 API 的节奏控制（建实例速率、并发、list 限流、执行并发）是后端的实现与配置（3.1 第 2 条）。
+Pacing the platform API (the create rate, concurrency, the list rate limit, execution concurrency) is the backend's
+implementation and configuration (3.1, item 2).
 
-### 7.3 两层配置
+### 7.3 Two layers of configuration
 
-| 层 | 内容 | 谁写 |
+| Layer | Contents | Written by |
 |---|---|---|
-| 部署配置（平台文件） | 选哪个后端及其设置、存储（第 4 章）、构造请求要用的数字（8.2） | 部署方 |
-| 运行配置 | 与 `task.toml` 同形的字段，加运行级字段（2.5） | 调用方（训练里是 recipe） |
+| The deployment file (the platform file) | Which backend and its settings, storage (Chapter 4), the numbers a request needs (8.2) | Whoever operates the deployment |
+| The run config | `task.toml`-shaped fields plus the run-level ones (2.5) | The caller (a recipe, in training) |
 
-部署配置的字段与默认值见 [REFERENCE](REFERENCE.md#deployment-file)。部署配置不含任务语义。站点的特殊规则若涉及任务写法（某站点的"public"只能放行一台反代主机、
-服务的缺省资源、给 agent 服务加的环境变量），由调用方在运行配置里按 `task.toml` 字段写，例如
-`[agent] network_mode = "allowlist"`、`allowed_hosts = [...]`。
+The deployment file's fields and defaults are in [REFERENCE](REFERENCE.md#deployment-file). The deployment file
+contains no task semantics. Where a site's special rules touch how a task is written (a site where "public" can only
+allow one reverse-proxy host, a service's default resources, an environment variable added to the agent service), the
+caller writes them in the run config using `task.toml` fields, for example `[agent] network_mode = "allowlist"` and
+`allowed_hosts = [...]`.
 
-## 第 8 章 平台事实与校验
+## Chapter 8 Platform facts and validation
 
-### 8.1 原则
+### 8.1 The principle
 
-Flotilla 不探测平台，也不按探测结果拒绝任务。每个平台都有自己的特殊情况，Flotilla 预先判定
-"平台做不到"，多半是自己的代码没考虑到，结果把平台本来能做的事挡掉了。
+Flotilla does not probe the platform, and does not refuse tasks on the basis of a probe. Every platform has its own
+particularities; a judgment made in advance that "the platform cannot do this" is usually Flotilla's own code failing
+to consider it, and ends up blocking what the platform could do.
 
-### 8.2 三类平台信息
+### 8.2 Three kinds of platform information
 
-| 类别 | 例子 | 从哪来 | 怎么用 |
+| Kind | Example | Where it comes from | How it is used |
 |---|---|---|---|
-| 请求面能力 | 后端有没有互连、tmpfs、设备的请求字段 | 后端代码；站点开关写在部署配置 | 后端确定表达不了的写法，准入时拒绝 |
-| 构造请求要用的数字 | label 长度上限、TTL 上限、list 可见性延迟、单组成员上限 | 部署配置 | 构造请求、定 GC 窗口 |
-| 平台是否兑现 | `none` 是否真的断网、入站是否隔离、执行通道是否鉴权 | 平台自己负责 | Flotilla 不核实 |
+| Request-surface capabilities | Whether the backend has request fields for interconnection, tmpfs, devices | Backend code; site switches are written in the deployment file | Admission refuses a construct the backend definitely cannot express |
+| The numbers a request needs | Label length limit, TTL cap, list visibility delay, the member limit of one group | The deployment file | Building requests and setting the GC window |
+| Whether the platform honors it | Whether `none` really cuts the network, whether inbound is isolated, whether the execution channel is authenticated | The platform's own responsibility | Flotilla does not verify it |
 
-### 8.3 拿不准就去试
+### 8.3 When unsure, try it
 
-- 后端能表达的写法一律发出去。平台拒绝了，就是这次的结果：拒绝明确是"不支持"的，
-  `infra`、`origin = platform`、不可重试；其他失败按 3.3 的分类走。
-- 不做"先测一遍平台再决定放行哪些任务"的环节；也没有"接受不安全"之类的豁免开关。
+- Anything the backend can express is sent. If the platform refuses it, that is this trial's outcome: a refusal
+  explicitly "unsupported" gives `infra`, `origin = platform`, not retryable; other failures are classified as 3.3
+  says.
+- There is no step that tests the platform first and then decides which tasks to admit, and no waiver switch such as
+  "accept unsafe".
 
-### 8.4 不提供平台验证工具
+### 8.4 No platform verification tools
 
-确认某个部署是否兑现了隔离、网络等承诺是部署方的事；Flotilla 与 voyager 都不提供这类工具。
+Confirming whether a deployment honors its promises about isolation, networking and the rest is the deployer's job;
+neither Flotilla nor voyager provides tools for it.
 
-## 第 9 章 对外接口与分层
+## Chapter 9 The public interface and the layers
 
-### 9.1 对外接口
+### 9.1 The public interface
 
-| 接口 | 给谁 | 内容 |
+| Interface | For whom | Contents |
 |---|---|---|
-| `Flotilla(部署配置, on_event)` | 调用方 | 一个客户端是一次 launch，持有连接与运行时 |
-| `client.run(任务目录, 运行配置) -> Reward` | 调用方 | 一次运行（第 6 章） |
-| `client.plan(任务目录, 运行配置)` | 调用方、`flotilla inspect` | `run` 的规划那一步本身（6.3），不建实例；`run` 用的就是它 |
-| `client.close() -> CleanupReport` | 调用方 | 停进程、删实例、确认删除 |
-| 运行时事件流 | 调用方 | `on_event` 收到的结构化事件，用于观测 |
-| `Harness`、`ActorReport` | harness 作者 | 6.4；harness 拿到的服务句柄只有该服务的 `FileRoot` 与执行（第 3 章） |
-| `flotilla.verifier`：`Context`、`Infra`、`Result` | 任务作者 | `setup.py`、`collect.py`、`verify.py` 用的 SDK |
-| `Backend`、`Storage` | 后端作者 | 第 3、4 章的协议 |
-| `flotilla.testing` | 下游测试 | 忠实实现协议的假后端与假存储 |
-| `flotilla inspect`、`flotilla gc` | 运维 | 对整个数据集跑 `plan`；收集已结束 launch 的目录 |
+| `Flotilla(config, on_event)` | The caller | One client is one launch and holds the connections and the runtime |
+| `client.run(task_dir, run_config) -> Reward` | The caller | One trial (Chapter 6) |
+| `client.plan(task_dir, run_config)` | The caller, `flotilla inspect` | The planning step of `run` on its own (6.3); creates nothing, and `run` uses exactly this |
+| `client.close() -> CleanupReport` | The caller | Stops processes, deletes instances, confirms each deletion |
+| The runtime event stream | The caller | Structured events received by `on_event`, for observation |
+| `Harness`, `ActorReport` | Harness authors | 6.4; the service handle a harness gets is only that service's `FileRoot` and execution (Chapter 3) |
+| `flotilla.verifier`: `Context`, `Infra`, `Result` | Task authors | The SDK that `setup.py`, `collect.py` and `verify.py` use |
+| `Backend`, `Storage` | Backend authors | The protocols of Chapters 3 and 4 |
+| `flotilla.testing` | Downstream tests | A fake backend and fake storage that implement the protocol faithfully |
+| `flotilla inspect`, `flotilla gc` | Operators | Run `plan` over a whole dataset; collect the directories of launches that ended |
 
-不在表里的都是内部实现，可以随时改。不提供脱离 `run` 单独打开环境的公开接口。
+Everything not in the table is internal and may change at any time. There is no public way to open an environment on
+its own, apart from `run`.
 
-### 9.2 客户端契约
+### 9.2 The client contract
 
-- `Flotilla(部署配置, on_event=None)`：一个客户端就是一次 launch，持有配置快照、运行时与镜像配置缓存；不要在
-  进程之间共享它，也不要按 episode 新建。
-- `PlatformConfig.from_toml(path)` 加载平台文件；`bind_credentials(env_file)` 只绑定平台凭据；registry 凭据的
-  环境变量名由 `config.registry.credential_envs` 给出，由调用方自己绑定。
-- `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`。
-  规划可以不带 harness（跳过 harness 检查与挂载，`flotilla inspect` 就是这样查数据集的）；`run` 要求每个 Actor
-  恰好绑定一次。规划不读 `run_id` 与 `output_dir`。
-- `Plan` 与 `Group`：`plan.groups` 按运行打开的顺序给出组；`Group.services` 报告每个服务的尺寸，
-  `Group.build_timeout_sec` 是打开它的那份预算，`Group.warnings` 是方言记下的 note。规划不建实例、不碰平台，
-  只读任务目录与镜像配置。
-- `close()` 停进程、删实例、确认删除，可以重复调用；`async with` 退出时调用它，报告不干净则抛 `CleanupError`。
-  `CleanupReport.clean` 要求没有剩余实例、没有结果未知的 create；不干净的记录带原因（`create_in_flight`、
-  `create_outcome_unknown`、`delete_unconfirmed`、`in_progress`）。
-- `on_event` 收到结构化诊断事件，在独立线程上回调（回调要线程安全）。事件是尽力而为的观测，不是生命周期确认；
-  不含 argv、输出、环境值或凭据。
+- `Flotilla(config, on_event=None)`: one client is one launch and holds a configuration snapshot, the runtime and the
+  image-config cache; do not share it between processes, and do not construct one per episode.
+- `PlatformConfig.from_toml(path)` loads the platform file; `bind_credentials(env_file)` binds only the platform
+  credential; the environment variable names for registry credentials are given by `config.registry.credential_envs`,
+  and the caller binds them itself.
+- `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`.
+  Planning may go without harnesses (skipping the harness checks and mounts, which is how `flotilla inspect` checks
+  a dataset); `run` requires every Actor bound exactly once. Planning reads neither `run_id` nor `output_dir`.
+- `Plan` and `Group`: `plan.groups` gives the groups in the order they are opened; `Group.services` reports each
+  service's size, `Group.build_timeout_sec` is the one budget for opening it, and `Group.warnings` holds the notes the
+  dialect recorded. Planning creates no instance, touches no platform, and reads only the task directory and image
+  configs.
+- `close()` stops processes, deletes instances and confirms each deletion, and may be called again; `async with`
+  calls it on exit and raises `CleanupError` when the report is not clean. `CleanupReport.clean` requires no
+  remaining instances and no create of unknown outcome; an unclean record carries its reason (`create_in_flight`,
+  `create_outcome_unknown`, `delete_unconfirmed`, `in_progress`).
+- `on_event` receives structured diagnostic events, called back on a separate thread (callbacks must be thread-safe).
+  Events are best-effort observations, never lifecycle acknowledgements, and contain no argv, output, environment
+  values or credentials.
 
-### 9.3 harness 拿到的句柄
+### 9.3 The handle a harness gets
 
-harness 拿到的是它那个服务（`ActorService`），只有该服务的文件与执行：
+A harness gets its own service (`ActorService`), with only that service's files and execution:
 
-| 操作 | 语义 |
+| Operation | Semantics |
 |---|---|
-| `exec(argv, timeout=None, cwd=None, env=None, uid=None, gid=None)` | 前台执行，返回 `ExecResult(exit_code, stdout, stderr, timed_out)`；没有隐式 shell |
-| `start_process(argv, …, stdin=None, stdout=None, stderr=None)` | 后台启动；三个路径由进程自己的身份打开，像 shell 的 `<`、`>`、`2>`；缺 `stdin` 时进程在启动前结束 |
-| `mkdir(path, mode=0o755, uid=None, gid=None)` | 等同 `mkdir -p`，新目录属于该身份；已存在的不改属主与权限 |
-| `stat`、`read_file`、`write_file` | 路径状态；读写一个文件 |
-| `identity(user)` | 按 Docker 规则读实例的 `/etc/passwd`、`/etc/group` 解析成 `uid:gid` |
-| `upload_file`、`download_file`、`upload_dir`、`download_dir` | 本机与实例之间传文件；放进去的树可以指定属主；取出的树按 Harbor 规则处理链接与特殊文件 |
+| `exec(argv, timeout=None, cwd=None, env=None, uid=None, gid=None)` | Foreground execution, returning `ExecResult(exit_code, stdout, stderr, timed_out)`; no implicit shell |
+| `start_process(argv, …, stdin=None, stdout=None, stderr=None)` | Starts in the background; the three paths are opened as the process's own identity, like a shell's `<`, `>` and `2>`; with no `stdin` the process ends before it starts |
+| `mkdir(path, mode=0o755, uid=None, gid=None)` | Equivalent to `mkdir -p`; a new directory belongs to that identity; an existing one keeps its owner and mode |
+| `stat`, `read_file`, `write_file` | What is at a path; reading and writing one file |
+| `identity(user)` | Resolves to `uid:gid` by Docker's rules, reading the instance's `/etc/passwd` and `/etc/group` |
+| `upload_file`, `download_file`, `upload_dir`, `download_dir` | Transfer files between the local machine and the instance; a tree put in may name its owner; a tree taken out has its links and special files handled by Harbor's rules |
 
-身份与超时：`uid`/`gid` 缺省是服务自己的身份；`timeout` 缺省是部署配置的 `runtime.exec_default_timeout_s`。
-命令不重放：`timed_out=True` 表示到点且确认停了；确认不了是 `ExecOutcomeUnknown`，环境作废。后端在接收前明确
-拒绝（繁忙）是 `CommandBusy`，可以再发。取消、环境到期与释放期间的在途命令按上述三类处理，不变成结果。
+Identity and timeout: `uid`/`gid` default to the service's own identity; `timeout` defaults to the deployment file's
+`runtime.exec_default_timeout_s`. Commands are not replayed: `timed_out=True` means the deadline passed and the stop
+was confirmed; where it cannot be confirmed the result is `ExecOutcomeUnknown` and the environment is voided. A
+backend that explicitly rejects a command before accepting it (busy) gives `CommandBusy`, and it may be sent again.
+A command in flight during cancellation, environment expiry or release is handled as one of those three classes and
+never becomes a result.
 
-### 9.4 集成方要守的约定
+### 9.4 What an integrator must keep to
 
-- 一个进程一个客户端，用到底；runtime 在第一次 `run` 时才启动，自带线程做续租与清理。
-- 并发由调用方控制：没有队列、没有预留；配额不够就是这次运行的 `infra`、`origin = platform`、可重试。一个
-  episode 占的实例数要按"每个服务一个 + trial 建的存储沙盒 + `separate` 时的第二组"算。
-- 一次运行的结局是 `Reward`（落盘 `verdict.json`），只有 `Refused`（创建任何实例之前）和释放确认不了
-  （`CleanupError`，在落盘之后）会抛异常。
-- 清理不干净是基础设施问题，不能用分数抵消：单独检查 `CleanupReport.clean`。
-- 进程崩溃后由 `flotilla gc` 收尾（3.6）；运行中途的路径选择（哪些任务、跑几次）属于调用方，重复即重复尝试。
+- One client per process, used to the end; the runtime starts at the first `run` and runs renewal and cleanup on its
+  own thread.
+- Concurrency is the caller's to control: no queue, no reservation; being out of quota is this trial's `infra`,
+  `origin = platform`, retryable. Count the instances one episode occupies as "one per service + the storage sandboxes
+  the trial built + the second group in `separate` mode".
+- A trial's outcome is a `Reward` (written as `verdict.json`); only `Refused` (before any instance is created) and an
+  unconfirmed release (`CleanupError`, after the verdict is written) raise.
+- An unclean cleanup is an infrastructure problem and cannot be offset by a score: check `CleanupReport.clean`
+  separately.
+- After a process crash, `flotilla gc` finishes up (3.6); which tasks run and how many times is the caller's choice,
+  and a repeat is a repeat attempt.
 
-### 9.5 稳定面
+### 9.5 The stable surface
 
-对调用方、harness 作者和下游扩展稳定的是：`flotilla` 的顶层导出、`flotilla.verifier` 的 `Context`/`Infra`/`Result`、
-`flotilla.flow.oracle.OracleHarness`、`flotilla.testing` 的测试替身，以及本节的接口语义。其余模块布局可以随时改；
-import 契约保证的是层图，不是模块路径。1.0 之前 minor 版本可以有破坏性变更，由 Git 历史承担。
+Stable for callers, harness authors and downstream extensions: `flotilla`'s top-level exports,
+`Context`/`Infra`/`Result` from `flotilla.verifier`, `flotilla.flow.oracle.OracleHarness`, `flotilla.testing`'s test
+doubles, and the interface semantics of this section. The rest of the module layout may change at any time; the
+import contracts guarantee the layer graph, not module paths. Before 1.0, minor versions may contain breaking
+changes; Git history carries them.
 
-### 9.6 分层
+### 9.6 Layers
 
-自下而上，每层只能导入它下面的层：
+Bottom to top, each layer may import only the layers below it:
 
-`pyproject.toml` 里有一条穷举的 `layers` 契约（CI 跑 `lint-imports`），把每个顶层模块放进某一层并强制顺序；
-另有四条更窄的契约约束顺序表达不了的事。
+`pyproject.toml` carries an exhaustive `layers` contract (CI runs `lint-imports`) that places every top-level module
+in a layer and enforces the order; four narrower contracts constrain what the order cannot express.
 
-| 层 | 内容 |
+| Layer | Contents |
 |---|---|
-| `models`、`_io` | 各层共用的值对象与错误；本地文件 I/O 的线程管理 |
-| `platform`、`backends`、`registry`、`share` | 第 3 章的协议与能力表、后端；构造后端的 `Backend` 协议；镜像 registry 客户端；"执行 + 文件"型后端共用的工具包与它携带的 BusyBox |
-| `storage` | 第 4 章的 `Storage`、`FileRoot` 与 driver |
-| `compose` | 读任务、解析 Compose、产出计划（第 5 章）；离线，不碰平台 |
-| `core` | 搭建一组服务、维持、释放、GC（3.5、3.6、7.1） |
-| `config` | 部署配置（`PlatformConfig`）：构造选中的后端与工作存储，给出 core 要的设置 |
-| `runtime` | 一次 launch 的运行时（`runtime.client.Fleet`）：打开环境、服务句柄、监控、维护循环 |
-| `verifier` | 任务脚本的 SDK；只依赖服务句柄 |
-| `flow` | 一次运行、规划、harness 边界、`Reward` |
-| `client` | 公开客户端 `Flotilla`：`plan`、`run`、`close` |
-| `inspect` | `flotilla inspect` 的报告：对数据集跑 `client.plan` |
-| `cli`、`testing`、`storage_build` | 最外层：命令、下游测试替身、构建存储镜像；内部不导入它们 |
+| `models`, `_io` | Value objects and errors shared by every layer; thread management for local file I/O |
+| `platform`, `backends`, `registry`, `share` | Chapter 3's protocols, capability table and backends; the `Backend` protocol that constructs a backend; the image registry client; the toolkit shared by execution-and-file backends and the BusyBox it carries |
+| `storage` | Chapter 4's `Storage`, `FileRoot` and drivers |
+| `compose` | Reading a task, parsing Compose and producing the plan (Chapter 5); offline, touching no platform |
+| `core` | Building, maintaining and releasing one group of services, and GC (3.5, 3.6, 7.1) |
+| `config` | The deployment file (`PlatformConfig`): constructs the selected backend and the work storage and gives core the settings it needs |
+| `runtime` | One launch's runtime (`runtime.client.Fleet`): opening environments, service handles, monitoring, the maintenance loop |
+| `verifier` | The SDK for task scripts; depends only on the service handle |
+| `flow` | One trial, planning, the harness boundary, `Reward` |
+| `client` | The public client `Flotilla`: `plan`, `run`, `close` |
+| `inspect` | `flotilla inspect`'s report: running `client.plan` over a dataset |
+| `cli`, `testing`, `storage_build` | Outermost: the command line, the downstream test doubles, building the storage image; nothing internal imports them |
 
-与"每层只依赖下面一层"的理想图相比有两处让步，都由代码结构决定：`config` 是独立一层，夹在 `core` 与
-`runtime` 之间，因为部署配置构造后端与存储并给出 core 的设置；公开客户端在 `flow` 之上，因为它调用 flow，
-而运行时保留它自己的内部客户端。
+Two concessions to the ideal picture of "each layer depends only on the one below" are both forced by the code's
+structure: `config` is a layer of its own, sitting between `core` and `runtime`, because the deployment file
+constructs the backend and the storage and gives core its settings; and the public client sits above `flow`, because
+it calls the flow, while the runtime keeps its own internal client.
 
-四条窄契约：只有 backend 与 storage driver 用工具包；只有 `config` 构造具体后端与读 registry；`compose` 离线；
-没有模块导入 `cli`/`testing`。
+The four narrow contracts: only backends and storage drivers use the toolkit; only `config` constructs a concrete
+backend and reads the registry; `compose` is offline; no module imports `cli`/`testing`.
 
-## 第 10 章 测试与验证
+## Chapter 10 Testing and validation
 
-测试按"能证明什么"分层，任何一层通过都不自动证明另一层：
+Tests are layered by what they prove; a pass at one layer never proves another:
 
-| 层 | 在哪 | 证明 | 不证明 |
+| Layer | Where | Proves | Does not prove |
 |---|---|---|---|
-| 单元测试 | `tests/unit`，CI 的 `fast` | 规划、协议映射、错误分类、运行流程、清理逻辑按契约工作 | 任何真实平台的行为 |
-| 假平台端到端 | `flotilla.testing` 的 `FakePlatform`、`FakeConfigs`、`deployment` fixture | 规划、客户端、运行时与一整次运行（开、传、判）串得起来；`tests/unit/test_documentation.py` 用它执行 README 与 REFERENCE 里标了可执行的示例 | 平台接受请求；隔离是否兑现 |
-| 真平台契约 | `tests/contract`（opt-in，用真实部署） | 前台/后台执行、超时与取消确认、二进制传输、退避、回收 | 长期负载、并发下的配额行为 |
-| Compose 差分 | `tests/contract/compose_differential.py`（opt-in） | 在给定语料上，Flotilla 的解析与官方 Compose 逐字段一致 | 语料没覆盖的写法 |
-| Docker 后端集成 | `tests/docker`（opt-in，daemon 不可达即 skip） | 单/多服务任务的整次运行、出网切换、环境间隔离、TTL 续租、文件操作、存储沙盒 | OpenSandbox 的行为 |
-| 真实部署验收 | 平台方自己的任务集 | 这个部署兑现了它承诺的隔离与能力 | 其它部署 |
+| Unit tests | `tests/unit`, CI's `fast` | That planning, protocol mapping, error classification, the run flow and the cleanup logic work as their contracts say | Any real platform's behavior |
+| End to end on a fake platform | `flotilla.testing`'s `FakePlatform`, `FakeConfigs` and `deployment` fixture | That planning, the client, the runtime and a whole trial (open, transfer, grade) connect; `tests/unit/test_documentation.py` uses it to execute the examples marked runnable in README and REFERENCE | That the platform accepts requests, or that isolation is honored |
+| Real-platform contracts | `tests/contract` (opt-in, against a real deployment) | Foreground and background execution, timeouts and confirmed cancellation, binary transfer, backoff, collection | Long-running load; quota behavior under concurrency |
+| Compose differential | `tests/contract/compose_differential.py` (opt-in) | That on a given corpus Flotilla's parsing agrees with official Compose field by field | Constructs the corpus does not cover |
+| Docker backend integration | `tests/docker` (opt-in, skipped when no daemon answers) | Whole trials of single- and multi-service tasks, egress switching, isolation between environments, TTL renewal, file operations, storage sandboxes | OpenSandbox's behavior |
+| Acceptance on a real deployment | The platform operator's own task set | That this deployment honors the isolation and capabilities it promises | Any other deployment |
 
-- 每项新行为都配单元测试；改协议时同步改 `FakePlatform`，它必须忠实实现协议，否则下游测试的结论无效。
-- `flotilla.testing` 是给下游用的公开测试替身，随 wheel 发布；运行时永远不导入它。
-- 常规 gate：`ruff check`、`ruff format --check`、`mypy src tests`、`lint-imports`、`pytest`。改完必须全绿。
-- 文档里的可执行示例由 `test_documentation.py` 真跑，链接也在同一个测试里校验；删改文档要同时改它。
-- 离线测试不等于平台验收：平台是否兑现 `none`、入站隔离、执行通道鉴权，只能在该部署上用真实任务观察（第 8 章）。
+- Every new behavior gets a unit test; changing a protocol changes `FakePlatform` with it, since it must implement
+  the protocol faithfully or downstream tests' conclusions mean nothing.
+- `flotilla.testing` is a public test double for downstreams, shipped with the wheel; the runtime never imports it.
+- The usual gate: `ruff check`, `ruff format --check`, `mypy src tests`, `lint-imports`, `pytest`. Everything has to
+  be green after a change.
+- The documents' runnable examples are actually run by `test_documentation.py`, and links are checked in the same
+  test; edit it together with any change to a document.
+- Offline tests are not deployment acceptance: whether a platform honors `none`, inbound isolation and
+  execution-channel authentication can only be observed with real tasks on that deployment (Chapter 8).
 
-## 第 11 章 新增一个后端
+## Chapter 11 Adding a backend
 
-### 11.1 后端是什么
+### 11.1 What a backend is
 
-一个后端把 Flotilla 接到一个沙盒平台。它实现第 3 章的四组协议（`Lifecycle`、`Execution`、`Files`、`Network`，
-由 `platform.base` 合成为 `Platform`），并提供一个 `Backend` 对象给 `config` 构造。代码放在
-`flotilla/platform/<后端名>/`，在 `backends` 模块的 `BACKENDS` 表里登记；设置表在平台文件的
-`[backends.<name>]` 下，由后端的 pydantic 模型校验，未知键报错，报错带字段路径且不回显值。
+A backend connects Flotilla to one sandbox platform. It implements Chapter 3's four protocol groups (`Lifecycle`,
+`Execution`, `Files`, `Network`, composed into a `Platform` by `platform.base`), and provides a `Backend` object for
+`config` to construct. The code lives in `flotilla/platform/<backend>/` and is registered in the `backends` module's
+`BACKENDS` table; its settings table is under the platform file's `[backends.<name>]`, validated by the backend's
+pydantic model, where an unknown key is an error and the error carries the field path without echoing the value.
 
-### 11.2 `Backend` 的钩子
+### 11.2 `Backend`'s hooks
 
-| 钩子 | 作用 |
+| Hook | What it does |
 |---|---|
-| `settings_model` | 该后端设置表的模型 |
-| `check(settings, cfg)` | 加载时的跨字段检查，返回消息，一起抛出 |
-| `capabilities(settings, cfg)` | 按这份配置收窄能力；配置选择协议但不能凭空授予能力 |
-| `pacing(settings)` | 建/删/执行的速率与并发；运行时与 core 不再加限制 |
-| `image_configs(settings, cfg)` | 每个镜像的 entrypoint/cmd/workdir/user 从哪读：registry 或本地 daemon |
-| `build(settings, cfg, *, clock, credential, caps, pacing)` | 返回 `Platform`；调用方负责 `aclose()` |
+| `settings_model` | The model of this backend's settings table |
+| `check(settings, cfg)` | Cross-field checks at load time; returns messages, raised together |
+| `capabilities(settings, cfg)` | Narrows the capabilities for this configuration; a configuration selects a protocol but cannot grant a capability out of nowhere |
+| `pacing(settings)` | The rates and concurrency for create, delete and execution; the runtime and core add no further limit |
+| `image_configs(settings, cfg)` | Where each image's entrypoint/cmd/workdir/user is read from: the registry or a local daemon |
+| `build(settings, cfg, *, clock, credential, caps, pacing)` | Returns a `Platform`; the caller is responsible for `aclose()` |
 
-### 11.3 协议要点（实现最常错的地方）
+### 11.3 Protocol essentials (where implementations most often go wrong)
 
-各协议文件的 docstring 是权威；这里是共同要求：
+Each protocol file's docstring is authoritative; these are the shared requirements:
 
-- **错误分类。** 每个平台失败都抛 `FlotillaError(message, category=…, retryable=…)`，不带 stage（core 自己加）。
-  `TRANSIENT` 表示"平台可能已经做了"（5xx、断连、超时），create 只有这一类会触发按标签对账；`RATE_LIMITED`、
-  `CAPACITY` 是"确定没做"；`IMAGE`、`INVALID`、`NOT_FOUND` 是确定拒绝。消息里不放响应体、凭据、环境值与命令输出。
-- **create 不幂等、不重试。** `spec.labels` 必须能被 `list` 过滤出来；create 响应丢失就靠它找回。句柄只能存
-  实例标识，其它东西要能由标识重建。
-- **状态归一。** `PENDING`（还不能执行）、`RUNNING`、`TERMINAL`、`UNKNOWN`；原生状态写进 `reason`。
-- **created 时文件通道可用**，`start` 才起主进程；`state` 如实反映主进程（丢了报 `gone`）；`stop` 按
-  `stop_signal`，超 `stop_grace_s` 强杀，返回即确认停了。
-- **执行语义。** 精确 argv、uid:gid、cwd、完整 env；超时是命令的结果（确认停止后 `timed_out=True`），确认不了
-  报 `ExecOutcomeUnknown`；已发出的命令永不重放；`attempt` 要如实记 `sent` 与 `command_id`。
-- **文件语义。** 实例的 `FileRoot` 以 `/` 为根，是 core、flow、判分 SDK 唯一的文件接口；写入的产物属主是调用方
-  给的 `uid:gid`（docker cp 语义），不依赖镜像里的工具，主进程启动前可用。做不到的用 `file_owner_needs` 声明
-  实例必须保留的能力，由准入拒绝丢掉这些能力的任务。
-- **网络。** `connect` 之后：同网络成员互相可达（TCP 全部端口，UDP 按能力），按声明的名字解析，不同网络不可达，
-  主进程启动前完成。`set_egress` 对单个实例、返回即生效，支持收窄与放开；后端做不到放开时在能力里声明。
-- **就绪。** 后端保证"报告 Running 就能接命令"，必要时在内部等通道；core 不做探活。
-- **不探测平台。** 能力只用来拒绝"确定表达不了"的写法；拿不准就发出去，让平台拒绝（第 8 章）。
+- **Error classification.** Every platform failure raises `FlotillaError(message, category=…, retryable=…)` without
+  a stage (core adds it). `TRANSIENT` means "the platform may already have done it" (5xx, a dropped connection, a
+  timeout), and for create only this class triggers reconciliation by label; `RATE_LIMITED` and `CAPACITY` are
+  "definitely not done"; `IMAGE`, `INVALID` and `NOT_FOUND` are definite refusals. Messages carry no response body,
+  credential, environment value or command output.
+- **create is not idempotent and is not retried.** `list` must be able to filter by `spec.labels`, and a lost create
+  response is recovered through them. A handle stores only the instance identity; everything else must be
+  reconstructible from that identity.
+- **State normalization.** `PENDING` (not yet executable), `RUNNING`, `TERMINAL`, `UNKNOWN`; the native state goes
+  into `reason`.
+- **The file channel works at `created`**, and only `start` starts the main process; `state` reflects the main
+  process truthfully (a loss reports `gone`); `stop` uses `stop_signal`, kills after `stop_grace_s`, and returning
+  means the stop is confirmed.
+- **Execution semantics.** Exact argv, uid:gid, cwd and the complete env; a timeout is the command's result
+  (`timed_out=True` after the stop is confirmed), and one that cannot be confirmed raises `ExecOutcomeUnknown`; a
+  command once sent is never replayed; `attempt` records `sent` and `command_id` truthfully.
+- **File semantics.** The instance's `FileRoot`, rooted at `/`, is the only file interface for core, flow and the
+  grading SDK; what is written is owned by the `uid:gid` the caller gave (docker cp semantics), does not depend on
+  tools in the image, and works before the main process starts. Where that cannot be done, `file_owner_needs`
+  declares the capabilities the instance must keep, and admission refuses tasks that drop them.
+- **Network.** After `connect`: members of one network reach each other (all TCP ports, UDP by capability), names
+  resolve as declared, different networks do not reach each other, and all of it is done before the main process
+  starts. `set_egress` applies to one instance, applies when it returns, and supports narrowing and widening; a
+  backend that cannot widen declares it in its capabilities.
+- **Readiness.** The backend guarantees that "reporting Running means commands are accepted", waiting on the channel
+  internally where needed; core does no liveness probing.
+- **Do not probe the platform.** Capabilities serve only to refuse a construct the backend definitely cannot express;
+  when unsure, send it and let the platform refuse (Chapter 8).
 
-### 11.4 工具包
+### 11.4 The toolkit
 
-"执行 + 文件"型平台（只能执行命令与传文件的沙盒）不必自己实现文件树：`flotilla.platform.toolkit` 提供
+An execution-and-file platform (a sandbox that can only execute commands and transfer files) need not implement file
+trees itself: `flotilla.platform.toolkit` provides
 
-- 打包进 wheel 的静态 BusyBox（`share`），后端把它写进实例后在每条命令前用它；
-- `env -i` 命令包装：清掉平台注入的环境，按名字恢复调用的 env；
-- `SandboxRoot`/`InstanceRoot`：以命令实现 `stat`、`list`、`remove`、属主与权限、tar 收发，组成 `FileRoot`；
-- `confirm_stopped`：只能发信号、看状态的后端用它确认停止。
+- a static BusyBox packed into the wheel (`share`), which the backend writes into the instance and then uses before
+  every command;
+- an `env -i` command wrapper: it clears the platform-injected environment and restores the caller's env by name;
+- `SandboxRoot`/`InstanceRoot`: `stat`, `list`, `remove`, owners and permissions, and tar send/receive implemented
+  with commands, composed into a `FileRoot`;
+- `confirm_stopped`: for a backend that can only send signals and read state, to confirm a stop.
 
-后端自己的命令不要比实例多任何权限：它是实例里的文件，任务里的进程可以改它。OpenSandbox 用 execd 的身份路由
-避免这一点，Docker 用"以命令自己的身份发信号 + 声明 `file_owner_needs`"。
+A backend's own commands must hold no more privilege than the instance: they are a file inside the instance, and a
+task's processes can change them. OpenSandbox avoids this with execd's identity routing; Docker uses "signal as the
+command's own identity plus declared `file_owner_needs`".
 
-### 11.5 加一个后端的步骤
+### 11.5 Steps to add a backend
 
-1. 写设置模型与 `Backend`，登记进 `BACKENDS`；`check` 覆盖它与存储/网络的组合约束。
-2. 实现四个协议，能力逐项声明（只声明 `create` 真能兑现的）；组合限制写在 `combination_errors`。
-3. 单元测试用 `httpx.MockTransport` 之类的 mock 传输覆盖请求映射与错误分类（丢失 create、执行超时确认、
-   无法确认的中断、被拒的删除）。
-4. opt-in 真实测试：至少单服务与多服务任务各跑一整次，`CleanupReport.clean` 为真，独立列一遍平台确认没有带
-   标签的残留。
-5. 在 REFERENCE 里补一节（照 [Docker 后端](REFERENCE.md#docker-backend)那一节的写法）：配置、机制、拒绝项、已知限制。
+1. Write the settings model and the `Backend`, and register it in `BACKENDS`; `check` covers its combination limits
+   with storage and networking.
+2. Implement the four protocols and declare the capabilities item by item (declare only what `create` really
+   honors); combination limits go in `combination_errors`.
+3. Unit tests use a mock transport such as `httpx.MockTransport` to cover request mapping and error classification (a
+   lost create, a confirmed execution timeout, an interruption that cannot be confirmed, a refused delete).
+4. An opt-in real test: at least one whole trial each of a single-service and a multi-service task,
+   `CleanupReport.clean` true, and a separate listing of the platform confirming nothing labeled is left behind.
+5. Add a section to REFERENCE (following the shape of the [Docker backend](REFERENCE.md#docker-backend) section):
+   configuration, mechanics, refusals, known limits.

@@ -1,5 +1,7 @@
 # Reference
 
+[English](REFERENCE.md) | [中文](REFERENCE_zh.md)
+
 Look-up material for Flotilla: task and Compose fields, the deployment file, the client and harness API, the command
 line, each backend's mechanics, and what a deployment must provide. Design and rationale are in [DESIGN.md](DESIGN.md);
 installation and a first run are in [README.md](README.md).
@@ -29,7 +31,7 @@ installation and a first run are in [README.md](README.md).
   `uid[:gid]`.
 - Multi-step Harbor tasks are refused: one run is one agent run plus one verification.
 - A task may declare several Actors and replace setup, collect and verify with its own scripts without declaring a
-  `schema_version`; [DESIGN](DESIGN.md#第-2-章-任务协议) says what that takes.
+  `schema_version`; [DESIGN](DESIGN.md#chapter-2-the-task-protocol) says what that takes.
 - Task storage limits, accelerators and the target OS apply to `main` and must be supported by the backend; they do
   not configure training hardware.
 
@@ -575,7 +577,7 @@ Before 1.0, minor versions may contain breaking changes; Git history records the
   drift silently.
 - `Flotilla.run`'s result: a graded run is a `scored` verdict, any other end is an `infra` or `invalid` verdict
   naming its phase, and only `scored` carries rewards.
-- The layer graph ([DESIGN](DESIGN.md#96-分层)): `models` at the bottom, `compose` offline, the runtime free of
+- The layer graph ([DESIGN](DESIGN.md#96-layers)): `models` at the bottom, `compose` offline, the runtime free of
   compose, the client above the flow. CI enforces it.
 
 ### Whose fault, what to do
