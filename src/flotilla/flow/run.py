@@ -177,7 +177,11 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
     if unknown:
         raise Refused(f"resources name services the task does not define: {sorted(unknown)}", origin="flow")
     # The opening policy is admission's; the acting and grading phases switch to theirs later, so check them here.
+    # A separate verifier group is only ever graded in, so it opens with the grading policy.
     declared = _phase_policy(task.environment)
+    if verifier is not None:
+        grading = _phase_policy(task.verifier, declared)
+        verifier = _Group(replace(verifier.plan, external=grading), verifier.environment)
     forms = platform.platform_capabilities().external_forms
     for phase, policy in (
         ("agent", _phase_policy(task.agent, declared)),
@@ -373,8 +377,6 @@ async def _execute(
             environment = await _open(fleet, plans.verifier, config.run_id)
             groups.append(environment)
             running = "flow"
-            if grading != _phase_policy(plans.verifier.environment):
-                await environment.set_egress(grading)
         if definition.verify is not None:
             running = "task"
             graded = await _run_script(
