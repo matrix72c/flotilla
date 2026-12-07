@@ -6,8 +6,10 @@ modified: the models and path helpers below are Harbor's `models/task/config.py`
 in `LICENSES/harbor-Apache-2.0.txt`.
 
 Every field accepted here is accepted as Harbor accepted it, with its defaults and validators, so
-a task's hash is the same as the one Harbor's model would give. Fields Flotilla cannot honor are
-still refused by `flotilla.compose.definition`, not here.
+a task's hash is the same as the one Harbor's model would give. Flotilla's own extensions
+(`[environment.services.<name>]`, `[verifier].setup_timeout_sec` and `collect_timeout_sec`) are left
+out of a dump when unset, so a task that does not write them keeps that hash. Fields Flotilla cannot
+honor are still refused by `flotilla.compose.definition`, not here.
 """
 
 from __future__ import annotations
@@ -263,6 +265,22 @@ def _parse_size_to_mb(size_str: str) -> int:
     raise ValueError(f"Invalid size format: {size_str}. Expected format like '1G', '512M', etc.")
 
 
+class ServiceResourcesConfig(BaseModel):
+    """`[environment.services.<name>]`: one service's size, with `[environment]`'s field names (Flotilla's)."""
+
+    cpus: int | float | None = None
+    memory_mb: int | None = None
+    storage_mb: int | None = None
+    gpus: int | None = None
+    gpu_types: list[str] | None = None
+    tpu: TpuSpec | None = None
+
+    @field_validator("cpus")
+    @classmethod
+    def _normalize_cpu_count(cls, value: int | float | None) -> int | float | None:
+        return _normalize_cpus(value)
+
+
 class EnvironmentConfig(BaselineNetworkPolicyConfig):
     build_timeout_sec: float = 600.0
     docker_image: str | None = None
@@ -278,6 +296,7 @@ class EnvironmentConfig(BaselineNetworkPolicyConfig):
     skills_dir: str | None = None
     healthcheck: HealthcheckConfig | None = None
     workdir: str | None = None
+    services: dict[str, ServiceResourcesConfig] = Field(default_factory=dict, exclude_if=lambda v: not v)
     # Deprecated in Harbor: read by its migration to `network_mode` and never dumped.
     allow_internet: bool | None = Field(default=None, exclude=True)
 
@@ -321,6 +340,9 @@ class VerifierEnvironmentMode(StrEnum):
 
 class VerifierConfig(PhaseNetworkPolicyConfig):
     timeout_sec: float = 600.0
+    # Flotilla's: the budgets of `tests/setup.py` and of collection; unset means `timeout_sec`.
+    setup_timeout_sec: float | None = Field(default=None, exclude_if=lambda v: v is None)
+    collect_timeout_sec: float | None = Field(default=None, exclude_if=lambda v: v is None)
     env: dict[str, str] = Field(default_factory=dict)
     user: str | int | None = None
     environment_mode: VerifierEnvironmentMode | None = None

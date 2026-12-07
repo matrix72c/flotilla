@@ -109,16 +109,16 @@ class PlatformConfig(_Model):
             "sandbox, so nothing is published or mounted per dataset; pass the task directory (or dataset root) to "
             "the run or flotilla inspect instead",
             "network": "removed: what a public phase reaches is the task's [environment].allowed_hosts, set per run "
-            "through the run config's overrides (environment / agent / verifier: network_mode = allowlist, "
+            "through the run config (environment / agent / verifier: network_mode = allowlist, "
             "allowed_hosts = [...])",
             "resources": "removed: a service's default size is a run setting (RunConfig.default_resources); "
-            "per-service sizes are the task's own, the run's resources map, or its overrides for environment",
+            "a service's own size is [environment.services.<name>] (cpus, memory_mb), in the task or the run config",
             "limits": "removed: the caller controls concurrency, and the backend paces its own API calls in its own "
             "table: opensandbox create, reap and exec",
             "timeouts": "removed: one budget bounds the whole open (the task's [environment].build_timeout_sec); "
             "teardown is runtime.close_timeout_s",
             "agent_overlay": "removed: nothing adds an agent's environment from the deployment; write it in the task "
-            "or in the run config's overrides",
+            "or in the run config",
             "runtime_params": "removed: interpolation values are per run (RunConfig.params)",
         }
         if removed := sorted(set(data) & set(moved)):

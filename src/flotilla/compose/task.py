@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from flotilla.compose import parse
-from flotilla.compose.model import MAIN, Finding, Project
+from flotilla.compose.model import MAIN, Finding, Project, Service
 from flotilla.compose.paths import confined
 from flotilla.models.platform import (
     ANY_EXTERNAL,
@@ -121,8 +121,12 @@ def load_environment(
     )
     if MAIN not in project.services and not project.rejected and requirements != EnvironmentRequirements():
         raise TaskError("environment resource requirements need a main service")
-    if MAIN in project.services:
-        declared = dict(project.services[MAIN].resources)
+    # A separate verifier environment copied from `[environment]` carries its sizes, which apply to the
+    # services it has; which names a table may use is the definition's and the flow's check.
+    sizes = environment.get("services") or {}
+    services = dict(project.services)
+    if MAIN in services:
+        declared = dict(services[MAIN].resources)
         try:
             if "cpus" in environment:
                 declared["cpu"] = cpu(environment["cpus"])
@@ -134,9 +138,10 @@ def load_environment(
                 declared["memory"] = memory(str(environment["memory_mb"]) + "Mi")
         except ValueError as exc:
             raise TaskError(f"task.toml environment resources: {exc}") from exc
-        services = dict(project.services)
         services[MAIN] = replace(services[MAIN], resources=declared, requirements=requirements)
-        project = replace(project, services=services)
+    for name in sizes.keys() & services.keys():
+        services[name] = _sized(services[name], sizes[name], f"environment.services.{name}")
+    project = replace(project, services=services)
     return HarborTask(
         name=name,
         path=task_dir,
@@ -145,6 +150,28 @@ def load_environment(
         findings=findings,
         external=_external(environment),
     )
+
+
+def _sized(service: Service, size: Mapping[str, Any], where: str) -> Service:
+    """`[environment.services.<name>]` over the service's Compose-declared size, field by field."""
+    resources = dict(service.resources)
+    try:
+        if "cpus" in size:
+            resources["cpu"] = cpu(size["cpus"])
+        if "memory_mb" in size:
+            resources["memory"] = memory(f"{size['memory_mb']}Mi")
+    except ValueError as exc:
+        raise TaskError(f"{where}: {exc}") from exc
+    requirements = service.requirements
+    if "storage_mb" in size:
+        requirements = replace(requirements, storage_mb=size["storage_mb"])
+    if "gpus" in size:
+        requirements = replace(requirements, gpus=size["gpus"] or None)
+    if "gpu_types" in size:
+        requirements = replace(requirements, gpu_types=tuple(size["gpu_types"] or ()))
+    if "tpu" in size:
+        requirements = replace(requirements, tpu=None if size["tpu"] is None else TpuRequest(**size["tpu"]))
+    return replace(service, resources=resources, requirements=requirements)
 
 
 def _network_policies(environment: Mapping[str, Any]) -> tuple[Finding, ...]:

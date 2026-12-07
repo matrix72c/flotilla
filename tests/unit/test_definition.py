@@ -47,7 +47,7 @@ def test_minimal_harbor_defaults(harbor: Path) -> None:
     assert definition.config == cfg
     assert definition.environment_mode == "shared"
     assert definition.setup is definition.collect is definition.verify is None
-    assert definition.overrides == {} and definition.timeout_multiplier is None
+    assert definition.run_config == {} and definition.timeout_multiplier is None
     assert {p.name for p in (harbor / "tests").iterdir()} == {"test.sh"}
 
 
@@ -116,7 +116,7 @@ def test_bundled_separate_verifier_needs_no_local_script(harbor: Path, source: s
         (harbor / "tests/docker-compose.yaml").write_text(
             "services:\n  main:\n    image: example.invalid/packer-tests:1\n"
         )
-    definition = load_definition(harbor, params={}, overrides=overrides)
+    definition = load_definition(harbor, params={}, run_config=overrides)
     assert definition.environment_mode == "separate" and definition.verify is None
 
 
@@ -132,7 +132,7 @@ def test_nonbundled_verifier_needs_local_script(harbor: Path, verifier: dict[str
         )
     # Both separate forms inherit the task image, not an image carrying tests.
     with pytest.raises(TaskError, match=r"test\.sh"):
-        load_definition(harbor, params={}, overrides={"verifier": verifier})
+        load_definition(harbor, params={}, run_config={"verifier": verifier})
 
 
 def test_named_actor_and_mcp_overrides_merge_but_ordinary_lists_replace(warehouse: Path) -> None:
@@ -156,7 +156,7 @@ args = ["old", "options"]""",
             }
         }
     }
-    definition = load_definition(warehouse, params=PARAMS, overrides=overrides)
+    definition = load_definition(warehouse, params=PARAMS, run_config=overrides)
     actors = {a.name: a for a in definition.actors}
     assert set(actors) == {"picker", "inspector"}
     assert actors["inspector"].service == "desk-b"
@@ -167,19 +167,55 @@ args = ["old", "options"]""",
     assert (server.command, server.transport, server.args) == ("/opt/warehouse/bin/packing-list", "stdio", ["new"])
 
 
-def test_multiplier_after_overrides_at_all_four_sites(harbor: Path) -> None:
-    overrides = {
+def test_multiplier_after_the_run_config_at_every_timeout(harbor: Path) -> None:
+    run_config = {
         "actors": {"main": {"timeout_sec": 50}},
         "environment": {"build_timeout_sec": 80},
-        "verifier": {"timeout_sec": 30, "collect": [{"command": "record-order", "timeout_sec": 4}]},
+        "verifier": {
+            "timeout_sec": 30,
+            "setup_timeout_sec": 12,
+            "collect_timeout_sec": 22,
+            "collect": [{"command": "record-order", "timeout_sec": 4}],
+        },
     }
-    definition = load_definition(harbor, params={}, overrides=overrides, timeout_multiplier=0.5)
-    assert definition.overrides == overrides and definition.timeout_multiplier == 0.5
+    definition = load_definition(harbor, params={}, run_config=run_config, timeout_multiplier=0.5)
+    assert definition.run_config == run_config and definition.timeout_multiplier == 0.5
     assert definition.actors[0].timeout_sec == 25
-    assert definition.config.verifier.timeout_sec == 15
-    assert definition.config.verifier.collect[0].timeout_sec == 2
+    verifier = definition.config.verifier
+    assert (verifier.timeout_sec, verifier.setup_timeout_sec, verifier.collect_timeout_sec) == (15, 6, 11)
+    assert verifier.collect[0].timeout_sec == 2
     assert definition.config.environment.build_timeout_sec == 40
-    assert load_definition(harbor, params={}, timeout_multiplier=0.5).actors[0].timeout_sec is None
+    unset = load_definition(harbor, params={}, timeout_multiplier=0.5)
+    assert unset.actors[0].timeout_sec is None
+    assert unset.config.verifier.setup_timeout_sec is unset.config.verifier.collect_timeout_sec is None
+
+
+def test_phase_budgets_and_service_sizes_are_task_toml_fields(harbor: Path) -> None:
+    (harbor / "task.toml").write_text(
+        '[environment]\ndocker_image = "example.invalid/packer:1"\n'
+        "[environment.services.main]\ncpus = 2.0\nmemory_mb = 512\n"
+        "[verifier]\ntimeout_sec = 30\nsetup_timeout_sec = 5\n"
+    )
+    config = load_definition(harbor, params={}).config
+    assert (config.verifier.setup_timeout_sec, config.verifier.collect_timeout_sec) == (5, None)
+    assert config.environment.services["main"].model_dump(exclude_unset=True) == {"cpus": 2, "memory_mb": 512}
+    merged = load_definition(
+        harbor,
+        params={},
+        run_config={"environment": {"services": {"main": {"memory_mb": 1024}}}, "verifier": {"setup_timeout_sec": 9}},
+    ).config
+    assert merged.environment.services["main"].model_dump(exclude_unset=True) == {"cpus": 2, "memory_mb": 1024}
+    assert merged.verifier.setup_timeout_sec == 9
+
+
+def test_service_size_keys_are_checked(harbor: Path) -> None:
+    with pytest.raises(TaskError, match=r"environment\.services\.main\.memory: unknown key"):
+        load_definition(harbor, params={}, run_config={"environment": {"services": {"main": {"memory": "1G"}}}})
+
+
+def test_service_sizes_name_services_of_the_task(harbor: Path) -> None:
+    with pytest.raises(TaskError, match=r"environment\.services\.cache: .* no service 'cache'"):
+        load_definition(harbor, params={}, run_config={"environment": {"services": {"cache": {"cpus": 1}}}})
 
 
 @pytest.mark.parametrize("multiplier", [0, -1])
@@ -199,7 +235,7 @@ def test_missing_params_are_checked_only_after_merge(warehouse: Path) -> None:
         },
         "verifier": {"env": {"VALUE": "${OTHER}"}},
     }
-    definition = load_definition(warehouse, params={"OTHER": "test-only-value"}, overrides=overrides)
+    definition = load_definition(warehouse, params={"OTHER": "test-only-value"}, run_config=overrides)
     assert definition.config.verifier.env["VALUE"] == "${OTHER}"
     assert "test-only-value" not in repr(definition)
 
@@ -221,7 +257,7 @@ def test_missing_param_cannot_come_from_host(warehouse: Path, monkeypatch: pytes
     else:
         change = {"verifier": {"env": {"LABEL": "${REQUIRED}"}}}
     with pytest.raises(TaskError, match="REQUIRED") as exc:
-        load_definition(warehouse, params=PARAMS, overrides=change)
+        load_definition(warehouse, params=PARAMS, run_config=change)
     assert PARAMS["SCANNER_TOKEN"] not in str(exc.value)
 
 
@@ -229,7 +265,7 @@ def test_missing_param_cannot_come_from_host(warehouse: Path, monkeypatch: pytes
 def test_credential_header_must_be_a_placeholder(warehouse: Path, header: str) -> None:
     overrides = {"actors": {"inspector": {"mcp_servers": [{"name": "scanner", "headers": {"Authorization": header}}]}}}
     with pytest.raises(TaskError, match=r"headers|Authorization") as exc:
-        load_definition(warehouse, params=PARAMS, overrides=overrides)
+        load_definition(warehouse, params=PARAMS, run_config=overrides)
     assert "literal-test-value" not in str(exc.value)
 
 
@@ -238,23 +274,33 @@ def test_warehouse_hash_includes_task_model_defaults(warehouse: Path) -> None:
     assert digest == "20f44e95f15aa65726ef3a635680059be8d33ec2465fa891e97cf910e6d9594c"
 
 
+def test_hash_changes_only_when_the_extensions_are_written(warehouse: Path) -> None:
+    digest = load_definition(warehouse, params=PARAMS).task_hash
+    for run_config in (
+        {"verifier": {"setup_timeout_sec": 5}},
+        {"verifier": {"collect_timeout_sec": 5}},
+        {"environment": {"services": {"warehouse": {"cpus": 2}}}},
+    ):
+        assert load_definition(warehouse, params=PARAMS, run_config=run_config).task_hash != digest
+
+
 def test_hash_is_independent_of_location_param_values_and_mapping_order(warehouse: Path, tmp_path: Path) -> None:
     other = write_warehouse_task(tmp_path / "other-name")
     overrides = {"verifier": {"timeout_sec": 17, "user": "checker"}}
-    digest = load_definition(warehouse, params=PARAMS, overrides=overrides).task_hash
+    digest = load_definition(warehouse, params=PARAMS, run_config=overrides).task_hash
     assert re.fullmatch(r"[a-fA-F0-9]{64}", digest.removeprefix("sha256:"))
     assert (
         load_definition(
             other,
             params={"SCANNER_TOKEN": "rotated"},
-            overrides={
+            run_config={
                 "verifier": {"user": "checker", "timeout_sec": 17},
             },
         ).task_hash
         == digest
     )
     assert load_definition(warehouse, params=PARAMS).task_hash != digest
-    assert load_definition(warehouse, params=PARAMS, overrides=overrides, timeout_multiplier=0.5).task_hash != digest
+    assert load_definition(warehouse, params=PARAMS, run_config=overrides, timeout_multiplier=0.5).task_hash != digest
 
 
 def test_reader_rejects_special_files_before_opening_them(harbor: Path) -> None:
@@ -305,7 +351,7 @@ def test_actor_input_paths_must_be_existing_task_files_or_skill_dirs(warehouse: 
         (warehouse / path).symlink_to(outside, target_is_directory=True)
     with pytest.raises(TaskError, match=field + "|" + re.escape(path)):
         load_definition(
-            warehouse, params=PARAMS, overrides={"actors": {"picker": {field: [path] if field == "skills" else path}}}
+            warehouse, params=PARAMS, run_config={"actors": {"picker": {field: [path] if field == "skills" else path}}}
         )
 
 
@@ -334,7 +380,7 @@ def test_invalid_actor_declarations(warehouse: Path, before: str, after: str, ke
 def test_artifact_without_service_requires_real_main(warehouse: Path, artifact: str | dict[str, str]) -> None:
     (warehouse / "tests/collect.py").unlink()
     with pytest.raises(TaskError, match=r"artifacts\[0\]\.service.*'main'"):
-        load_definition(warehouse, params=PARAMS, overrides={"artifacts": [artifact]})
+        load_definition(warehouse, params=PARAMS, run_config={"artifacts": [artifact]})
 
 
 @pytest.mark.parametrize("declaration", ["", 'schema_version = "1.4"', 'schema_version = "3.0"', "schema_version = 3"])
@@ -367,7 +413,7 @@ def test_schema_version_does_not_gate_extensions(warehouse: Path, declaration: s
 )
 def test_invalid_merged_definition(warehouse: Path, change: dict[str, Any], key: str) -> None:
     with pytest.raises(TaskError, match=key):
-        load_definition(warehouse, params=PARAMS, overrides=change)
+        load_definition(warehouse, params=PARAMS, run_config=change)
 
 
 @pytest.mark.parametrize(
@@ -379,7 +425,7 @@ def test_invalid_merged_definition(warehouse: Path, change: dict[str, Any], key:
 )
 def test_unsupported_harbor_fields_are_distinguished(harbor: Path, change: dict[str, Any], key: str) -> None:
     with pytest.raises(TaskError, match=key) as exc:
-        load_definition(harbor, params={}, overrides=change)
+        load_definition(harbor, params={}, run_config=change)
     assert "support" in str(exc.value).lower()
 
 
@@ -393,7 +439,7 @@ def test_unsupported_harbor_layout(harbor: Path, name: str) -> None:
     else:
         path.write_text("FROM example.invalid/packer:1\n" if name == "tests/Dockerfile" else "{}")
     with pytest.raises(TaskError, match=re.escape(path.name)) as exc:
-        load_definition(harbor, params={}, overrides={"verifier": {"environment_mode": "separate"}})
+        load_definition(harbor, params={}, run_config={"verifier": {"environment_mode": "separate"}})
     assert "support" in str(exc.value).lower()
 
 
@@ -401,7 +447,7 @@ def test_separate_compose_requires_main_even_without_local_script(harbor: Path) 
     (harbor / "tests/test.sh").unlink()
     (harbor / "tests/docker-compose.yaml").write_text("services:\n  other:\n    image: example.invalid/checker:1\n")
     with pytest.raises(TaskError, match="main"):
-        load_definition(harbor, params={}, overrides={"verifier": {"environment_mode": "separate"}})
+        load_definition(harbor, params={}, run_config={"verifier": {"environment_mode": "separate"}})
 
 
 def test_root_trajectory_is_the_harbor_actors_and_part_of_the_hash(harbor: Path) -> None:
@@ -415,7 +461,7 @@ def test_root_trajectory_is_the_harbor_actors_and_part_of_the_hash(harbor: Path)
 
 def test_an_actor_names_its_own_trajectory(harbor: Path) -> None:
     (harbor / "replay.json").write_text("{}")
-    definition = load_definition(harbor, params={}, overrides={"actors": {"main": {"trajectory": "replay.json"}}})
+    definition = load_definition(harbor, params={}, run_config={"actors": {"main": {"trajectory": "replay.json"}}})
     assert definition.actors[0].trajectory == (harbor / "replay.json").resolve()
     with pytest.raises(TaskError, match="trajectory"):
-        load_definition(harbor, params={}, overrides={"actors": {"main": {"trajectory": "missing.json"}}})
+        load_definition(harbor, params={}, run_config={"actors": {"main": {"trajectory": "missing.json"}}})
