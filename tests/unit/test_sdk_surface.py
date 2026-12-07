@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import flotilla
 
-SDK = Path(__file__).resolve().parents[2] / "docs" / "SDK.md"
+SDK = Path(__file__).resolve().parents[2] / "REFERENCE.md"
 
 
 def _table_symbols(section: str) -> set[str]:
-    """The first-column symbols of one `##` section's table in the SDK surface doc."""
+    """The first-column symbols of one `###` section's table in the reference."""
     lines = SDK.read_text().splitlines()
-    start = lines.index(f"## {section}")
-    end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
-    return {line[3 : line.index("`", 3)] for line in lines[start:end] if line.startswith("| `")}
+    start = lines.index(f"### {section}")
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("### "))
+    first_cells = "".join(line.split("|")[1] for line in lines[start:end] if line.startswith("| `"))
+    return set(re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", first_cells))
 
 
 def test_top_level_table_is_the_package_surface() -> None:

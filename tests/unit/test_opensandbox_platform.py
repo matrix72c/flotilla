@@ -2,7 +2,7 @@
 and methods delegating
 to the right routes.
 
-See docs/backends/opensandbox.md. A path-routed `httpx.MockTransport` handler covers the
+See REFERENCE.md, the OpenSandbox backend section. A path-routed `httpx.MockTransport` handler covers the
 control plane (`/v1/sandboxes...`) and the execd proxy prefix (`/v1/sandboxes/{id}/proxy/44772/...`). execd
 NDJSON streams and file semantics are covered in `test_opensandbox_execd.py`.
 """

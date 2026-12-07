@@ -11,7 +11,7 @@ from flotilla.models.platform import InstanceHandle, InstanceSpec, InstanceState
 
 @runtime_checkable
 class Lifecycle(Protocol):
-    """What the core asks of a backend about an instance's existence. See `docs/Writing_a_Backend.md`."""
+    """What the core asks of a backend about an instance's existence. See `DESIGN.md`, chapter 11."""
 
     async def create(self, spec: InstanceSpec) -> InstanceHandle:
         """Create an instance. Not idempotent; the core does not retry but reconciles.

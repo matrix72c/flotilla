@@ -55,7 +55,7 @@ path = "hatch_build.py"
 # Only public source roots may enter a source release.
 include = [
   "/src/flotilla", "/tests", "/docs", "/scripts", "/deployments/examples",
-  "/.github", "/.gitignore", "/README.md", "/README_zh.md", "/CONTRIBUTING.md", "/LICENSE",
+  "/.github", "/.gitignore", "/README.md", "/README_zh.md", "/DESIGN.md", "/REFERENCE.md", "/CONTRIBUTING.md", "/LICENSE",
   "/pyproject.toml", "/hatch_build.py", "/uv.lock", "/SECURITY.md", "/THIRD_PARTY.md", "/third_party",
   "/CODE_OF_CONDUCT.md", "/RELEASING.md", "/NOTICE", "/LICENSES",
 ]
@@ -85,8 +85,8 @@ dev = [
 line-length = 120
 target-version = "py312"
 src = ["src", "tests"]
-# docs/ contains illustrative Python snippets that are not formatted or linted.
-extend-exclude = ["docs"]
+# DESIGN.md and REFERENCE.md contain illustrative Python snippets that are not formatted or linted.
+extend-exclude = ["docs", "DESIGN.md", "REFERENCE.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "TID251"]
@@ -139,7 +139,7 @@ root_package = "flotilla"
 exclude_type_checking_imports = true
 
 # The layers of design 9.2, top to bottom; each may import only the layers below it. Every top-level
-# module is placed (`exhaustive`), so a new one has to be given a layer here; docs/Architecture.md
+# module is placed (`exhaustive`), so a new one has to be given a layer here; DESIGN.md
 # says why each sits where it does.
 [[tool.importlinter.contracts]]
 name = "layers"

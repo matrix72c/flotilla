@@ -1,4 +1,4 @@
-"""The Docker backend: one container per instance on a local Docker daemon (`docs/backends/docker.md`)."""
+"""The Docker backend: one container per instance on a local Docker daemon (see `REFERENCE.md`)."""
 
 from __future__ import annotations
 

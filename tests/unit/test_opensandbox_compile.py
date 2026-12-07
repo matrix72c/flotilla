@@ -1,7 +1,7 @@
 """Pure compilation and HTTP layer of the OpenSandbox backend: networkPolicy, host / pvc volumes, error mapping
 and retries.
 
-See docs/backends/opensandbox.md.
+See REFERENCE.md, the OpenSandbox backend section.
 """
 
 from __future__ import annotations

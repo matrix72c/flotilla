@@ -1,15 +1,15 @@
 # Deployment templates
 
-These files illustrate the input schemas; every field is described in the [configuration reference](../../docs/Configuration.md). They are not tested deployment settings.
+These files illustrate the input schemas; every field is described in the [deployment file](../REFERENCE.md#deployment-file). They are not tested deployment settings.
 
-For the complete first-time setup, follow the [operator guide](../../docs/Deployment.md). It covers image publication and deployment acceptance.
+For the complete first-time setup, follow the [operating a deployment](../REFERENCE.md#operating-a-deployment). It covers image publication and deployment acceptance.
 
 ```sh
 mkdir -p myproject
 cp deployments/examples/opensandbox.toml myproject/platform.toml
 ```
 
-[`docker.toml`](docker.toml) is the template for a local Docker daemon; it needs only a host directory and local images ([Docker backend](../../docs/backends/docker.md)). The steps below are for OpenSandbox.
+[`docker.toml`](docker.toml) is the template for a local Docker daemon; it needs only a host directory and local images ([Docker backend](../REFERENCE.md#docker-backend)). The steps below are for OpenSandbox.
 
 Before the first run:
 
@@ -21,4 +21,4 @@ Before the first run:
 
 Then check the tasks with `flotilla inspect --config myproject/platform.toml <task directories>`: it plans each one exactly as a run would and exits nonzero if any would not open. Whether the platform enforces the network policies and mounts a task declares is the platform's responsibility; Flotilla does not measure it. Keep private deployment inputs outside source control.
 
-See [the backend documentation](../../docs/backends/opensandbox.md) for the implementation and the [deployment guide](../../docs/Deployment.md) for the operator contract.
+See [the OpenSandbox backend](../REFERENCE.md#opensandbox-backend) for the implementation and the [operating a deployment](../REFERENCE.md#operating-a-deployment) for the operator contract.

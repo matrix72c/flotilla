@@ -16,7 +16,7 @@ from flotilla.models.platform import (
 @runtime_checkable
 class Execution(Protocol):
     """Commands in a running instance: healthchecks, collect hooks, task scripts, an Actor's agent. See
-    `docs/Writing_a_Backend.md` for the contract."""
+    `DESIGN.md`, chapter 11 for the contract."""
 
     async def exec(
         self, handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None
