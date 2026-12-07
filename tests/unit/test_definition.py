@@ -4,10 +4,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from harbor.models.task.config import TaskConfig
 
 from flotilla.compose.definition import load_definition, substitute
 from flotilla.compose.task import TaskError
+from flotilla.models.harbor import TaskConfig
 from flotilla.models.task import ActorSpec
 from flotilla.testing.protocol_task import write_warehouse_task
 
@@ -231,6 +231,11 @@ def test_credential_header_must_be_a_placeholder(warehouse: Path, header: str) -
     with pytest.raises(TaskError, match=r"headers|Authorization") as exc:
         load_definition(warehouse, params=PARAMS, overrides=overrides)
     assert "literal-test-value" not in str(exc.value)
+
+
+def test_warehouse_hash_includes_task_model_defaults(warehouse: Path) -> None:
+    digest = load_definition(warehouse, params=PARAMS).task_hash
+    assert digest == "20f44e95f15aa65726ef3a635680059be8d33ec2465fa891e97cf910e6d9594c"
 
 
 def test_hash_is_independent_of_location_param_values_and_mapping_order(warehouse: Path, tmp_path: Path) -> None:

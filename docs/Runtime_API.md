@@ -16,7 +16,7 @@ Import public types from `flotilla`. Configuration is loaded locally at construc
 | `await fleet.drain(timeout=None)` | Waits for pending cleanup; does not release active environments |
 | `await fleet.close(timeout=None)` | Releases owned environments and closes the runtime; returns a cleanup report |
 
-A graded task is one plan per environment, opened one at a time: `deployment.plan(source)` resolves the agent's, and the verifier's plan (when the task declares a separate verifier) comes from the same task directory. Grading itself -- running `bash /tests/test.sh` in the environment the task's declaration picks and reading the reward -- belongs to your runner or to the [harbor adapter](../src/flotilla/integrations/harbor.py), which implements the whole loop. Release each environment yourself, in `finally`.
+A graded task is one plan per environment, opened one at a time: `deployment.plan(source)` resolves the agent's, and the verifier's plan (when the task declares a separate verifier) comes from the same task directory. Grading itself -- running `bash /tests/test.sh` in the environment the task's declaration picks and reading the reward -- belongs to your runner; `flotilla.flow.run` runs that whole loop over this API. Release each environment yourself, in `finally`.
 
 `TrialPlan` is the in-memory boundary for `fleet.open`: everything one trial runs, resolved from the task directory in this process. `open` takes only a plan; resolve the task directory first with `deployment.plan(task_dir)`. Checking a whole set of tasks before a sandbox is spent on it is the same local computation, run per task (`deployment.validate`, or `flotilla inspect` as a command). [Running tasks](Native_Tasks.md) documents task files and path binding.
 

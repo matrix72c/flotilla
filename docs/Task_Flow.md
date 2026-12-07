@@ -3,8 +3,7 @@
 `flotilla.flow.run` runs one task directory from planning to `verdict.json`: it plans, opens the
 environment, runs the task's setup, starts every Actor through a harness the caller supplies, waits
 until they have all stopped, collects the evidence, grades, writes the verdict and releases. The
-[runtime API](Runtime_API.md) is the layer below it; [harbor](Integration_Guide.md#running-harbor-trials)
-drives that runtime in its own loop. The task directory itself is described in
+[runtime API](Runtime_API.md) is the layer below it. The task directory itself is described in
 [Running tasks](Native_Tasks.md).
 
 An **Actor** is a role that runs one agent process in one service of the task; a task without
@@ -83,8 +82,8 @@ it is, which is the `origin` of the refusal:
 | | 4. Setup | `tests/setup.py(ctx)`, when the task has one | `timeouts.setup`, else `[verifier].timeout_sec` |
 | Acting | 5. Start the Actors | each Actor is bound -- `user` resolved to `uid:gid` in its service, `${VAR}` in its env and MCP servers filled --; the network is switched to the acting policy when it differs; every harness starts | the platform file's limits |
 | | 6. Wait for the Actors | the harnesses run concurrently; the first exception cancels the others. At an Actor's `timeout_sec` the flow cancels its harness, stops every process the harness started in the service with confirmation, and records the Actor's end as `timeout`; the run goes on to be graded | each Actor's `timeout_sec`, enforced by the flow |
-| Grading | 7. Collect | the network is switched to the grading policy; `tests/collect.py(ctx)`, or Harbor's collect hooks and artifacts | `timeouts.collect`, else `[verifier].timeout_sec` |
-| | 8. Verify | in `separate` mode the run group is released and the verifier group opened first, its network switched; then `tests/verify.py(ctx)`, which reads the evidence with `ctx.artifact(name)` and must return `ctx.result(...)`, or Harbor's verifier, which in `separate` mode first puts the saved `artifacts/` back where they were collected from | `timeouts.verify`, else `[verifier].timeout_sec`; the verifier group's `build_timeout_sec` |
+| Grading | 7. Collect | the network is switched to the grading policy; `tests/collect.py(ctx)`, or the built-in collect hooks and artifacts | `timeouts.collect`, else `[verifier].timeout_sec` |
+| | 8. Verify | in `separate` mode the run group is released and the verifier group opened first, its network switched; then `tests/verify.py(ctx)`, which reads the evidence with `ctx.artifact(name)` and must return `ctx.result(...)`, or the built-in verifier, which in `separate` mode first puts the saved `artifacts/` back where they were collected from | `timeouts.verify`, else `[verifier].timeout_sec`; the verifier group's `build_timeout_sec` |
 | | 9. Verdict and release | `verdict.json` is written, then each group is released | the platform file's limits |
 
 Setup, collect and verify each have their own budget: a run may replace any of the three with
@@ -92,7 +91,7 @@ Setup, collect and verify each have their own budget: a run may replace any of t
 
 The built-in collect reads the services the Actors ran in first; in `separate` mode it stops those
 services before reading the others, and `ctx.stop()` is available to `tests/collect.py` there for the
-same purpose. The built-in verifier yields the one overall reward Harbor's `test.sh` writes; rewards
+same purpose. The built-in verifier yields the one overall reward the task's `tests/test.sh` writes; rewards
 for individual Actors and named evidence come from a task's own `verify.py`. A sandbox's lifetime and
 every command's limit are the platform file's.
 
@@ -119,7 +118,7 @@ A run that is graded has status `scored` and carries the verifier's `rewards`, `
 
 The Actor reports a run collected before it ended travel with every verdict.
 
-An Actor that reaches its `timeout_sec` is not a failure: as in Harbor, the run is collected and
+An Actor that reaches its `timeout_sec` is not a failure: the run is collected and
 graded, and the Actor's report says `timeout`. A harness returns `completed`, `max_turns` or
 `failed`; a `TimeoutError` a harness raises itself is that harness's failure like any other
 exception (`infra`, `origin = harness`, not retryable).

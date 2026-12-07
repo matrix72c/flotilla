@@ -2,9 +2,8 @@
 
 Flotilla owns the execution protocol. A task is a directory the run names; running it is a local
 computation over that directory plus each image's config, so there is no build step, no
-intermediate artifact and nothing Flotilla writes and reads back. Harbor supplies the task
-format and is a required dependency; using Harbor as an evaluation consumer is optional.
-Installation is in the [README](../README.md#get-started); building the storage
+intermediate artifact and nothing Flotilla writes and reads back. The task format is Harbor's, and
+Flotilla reads it itself. Installation is in the [README](../README.md#get-started); building the storage
 image and binding storage are in the [deployment guide](Deployment.md).
 
 ## A task directory
@@ -101,8 +100,6 @@ async with Flotilla(config=PLATFORM) as fleet:     # one fleet per process
 Which task directories to run, and how often, is your selection: duplicates stay duplicate attempts.
 The loop above is the runtime. `flotilla.flow.run` does the whole of one run over it — the Actors
 through a harness you supply, then collect, verify and `verdict.json`; see [Task flow](Task_Flow.md).
-The [harbor adapter](../src/flotilla/integrations/harbor.py) drives the same steps in harbor's own
-loop.
 
 ## Checking a dataset before spending GPU time
 

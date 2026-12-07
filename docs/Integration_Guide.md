@@ -1,6 +1,6 @@
 # Integrating Flotilla into a framework
 
-This guide is for authors of evaluation runners, RL rollout workers, and agent frameworks that want to run their environments on Flotilla. The [Harbor adapter](../src/flotilla/integrations/harbor.py) is a complete example; if your framework is Harbor itself, see [running harbor trials](#running-harbor-trials) -- the loop already exists. To run whole tasks rather than environments, `flotilla.flow.run` does the run for you, the Actors through a harness you supply; [Task flow](Task_Flow.md) describes it. The rest of this guide drives the runtime directly.
+This guide is for authors of evaluation runners, RL rollout workers, and agent frameworks that want to run their environments on Flotilla. To run whole tasks rather than environments, `flotilla.flow.run` does the run for you, the Actors through a harness you supply; [Task flow](Task_Flow.md) describes it. The rest of this guide drives the runtime directly.
 
 ## Who owns what
 
@@ -13,47 +13,6 @@ Two consequences follow:
 
 - Each opened environment has exactly one owner: whoever opened it. Your framework stops the agent before grading; grading then runs in the environment the task's own declaration picks -- the agent environment, or a separate verifier environment opened the same way. `flotilla.flow.run` does both in that order.
 - A score never makes a cleanup failure acceptable. Check `CleanupReport.clean` separately and treat an unclean report as an infrastructure problem.
-
-## Running harbor trials
-
-`FlotillaTaskEnvironment` is a harbor environment: each instance a harbor trial creates resolves the
-task itself and opens the one environment its role needs -- the agent instance opens main, a separate
-verifier instance opens the verifier. Nothing crosses between the instances, so whichever one stops
-releases exactly what it opened, and harbor's trial loop owns every other part of the handoff.
-
-```sh
-harbor run \
-  --env flotilla.integrations.harbor:FlotillaTaskEnvironment \
-  --ek config=/srv/platform.toml \
-  --path /srv/tasks/example/ds/demo
-```
-
-`config` is the platform's TOML file, the same file every other flotilla command loads it from;
-credentials live in that file's environment variables and never pass through `--ek`. `--path` names
-the task directory harbor hands each instance; the client reads it and uploads what the task's
-services need. Preflight loads the config before the trial is queued, so a mistyped option or an
-unusable file fails fast.
-
-What the environment does with one trial:
-
-- Each instance resolves the task from the directory harbor handed it and opens its role's
-  environment. CPU and memory overrides fold into the open; there is no storage, GPU, or TPU knob to
-  fold, and those flags are rejected with the reason. A baseline network policy of NO_NETWORK
-  disables internet; phase policies broader than the baseline are refused by harbor itself before
-  the trial starts.
-- Grading follows the task's own declaration. Tests with their own Compose, or
-  `[verifier].environment.docker_image`, grade in a separate verifier environment the verifier
-  instance opens; anything else grades inside the agent environment. Harbor uploads the tests
-  itself and reads the verifier's outputs back, and published test scripts must carry their own
-  execute bits, since chmod on the read-only mount is best-effort.
-- `stop` releases exactly the environment this instance opened. If harbor never grades (verifier
-  disabled, an agent failure), the agent instance's stop releases the agent environment; in separate
-  mode the verifier instance follows in harbor's loop and releases its own.
-
-One process runs one fleet per platform, closed at interpreter exit; a process embedding harbor
-should call `flotilla.integrations.harbor.shutdown()` instead of relying on exit. Grading in another
-process just opens its own verifier environment against the same task directory: no attempt state
-lives in the process.
 
 ## Loading a deployment
 
@@ -179,9 +138,8 @@ finally:
 On the runtime alone, grading is your call. A task that ships `tests/` grades by running `bash /tests/test.sh`
 in the environment the task's own declaration picks -- the verifier environment when it declares
 one, the agent environment otherwise -- and reading the reward from `/logs/verifier/reward.txt`
-(or `.json`), falling back to the command's exit code. The [harbor
-adapter](../src/flotilla/integrations/harbor.py) implements that loop completely; drive it through
-harbor, copy it into your own runner, or let `flotilla.flow.run` do it.
+(or `.json`), falling back to the command's exit code. `flotilla.flow.run` runs that loop for a whole
+task; a runner driving the runtime directly does it with its own scripts.
 
 Each outcome's meaning and retry policy is in the [SDK error table](SDK.md#errors-whose-fault-and-what-to-do). In short: `timed_out=True` is a normal observation (the remote process was confirmed stopped); `ExecOutcomeUnknown` discards the episode and is never replayed; `SERVICE` is a task fault; `LOST` and other `retryable` errors are infrastructure and may be retried in a new environment; `CleanupError` is recorded and left for `flotilla gc`.
 
@@ -199,7 +157,7 @@ A wait deadline or cancellation only stops waiting; the process stays owned by i
 
 ## Owned and borrowed handles
 
-An adapter that opens an environment owns it and must release it. An adapter that receives an existing `Environment` from elsewhere borrows it and must not release it. The harbor task environment opens and owns its environment; `FlotillaEnvironment.view` over a live handle only borrows it. Keep this distinction explicit in your own adapter, and make sure exactly one owner calls `release()`.
+An adapter that opens an environment owns it and must release it. An adapter that receives an existing `Environment` from elsewhere borrows it and must not release it. Keep this distinction explicit in your own adapter, and make sure exactly one owner calls `release()`.
 
 ## After a crash
 

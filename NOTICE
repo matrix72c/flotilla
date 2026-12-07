@@ -1,0 +1,14 @@
+# NOTICE
+
+Flotilla contains code derived from Harbor (https://github.com/laude-institute/harbor), version 0.26.0,
+licensed under the Apache License, Version 2.0.
+
+The derived files carry a header naming the Harbor module they come from and the changes made:
+
+| File | Derived from |
+|---|---|
+| `src/flotilla/models/harbor.py` | `models/task/config.py`, `models/task/step_name.py`, `models/task/paths.py`, `models/task/file_filter.py`, `models/trial/artifact_manifest.py`, `utils/path_safety.py`, `utils/file_selection.py`, `utils/file_staging.py` |
+| `src/flotilla/compose/verifier.py` | `models/task/verifier_mode.py` |
+| `src/flotilla/verifier/harbor_compat.py` | `trial/artifact_handler.py`, `verifier/verifier.py`, `models/task/artifacts.py`, `environments/tar_transfer.py`, `environments/base.py`, `models/trial/paths.py`, `utils/env.py` |
+
+The Apache License 2.0 text is in `LICENSES/harbor-Apache-2.0.txt`.
