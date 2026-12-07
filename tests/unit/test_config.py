@@ -142,12 +142,13 @@ def test_rejects_invalid_config(sections: dict[str, Any]) -> None:
         config(**sections)
 
 
-def test_unrestricted_egress_needs_platform_cidrs_or_sandbox_links() -> None:
-    """`any` leaves everything but the platform's own ranges open, so the backend only offers it when it can."""
+def test_unrestricted_egress_needs_a_cidr_link_with_platform_cidrs() -> None:
+    """`any` leaves everything but the platform's own ranges open, so the backend only offers it when it knows them;
+    a sandbox link has no `any` policy at all."""
     sandbox_only = {**config_data()["opensandbox"], "network": {"sandbox_cidrs": ["10.0.0.0/16"]}}
     assert config(opensandbox=sandbox_only).platform_capabilities().external_forms == {"none", "allowlist"}
-    linked = {**config_data()["opensandbox"], "network": {"link": "sandbox"}}
-    assert config(opensandbox=linked).platform_capabilities().external_forms == {"none", "allowlist", "any"}
+    linked = {**config_data()["opensandbox"], "network": {"link": "sandbox", "platform_cidrs": ["10.1.0.0/16"]}}
+    assert config(opensandbox=linked).platform_capabilities().external_forms == {"none", "allowlist"}
     assert config().platform_capabilities().external_forms == {"none", "allowlist", "any"}
 
 

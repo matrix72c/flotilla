@@ -176,6 +176,18 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
     unknown = set(resources) - set(run.plan.units) - set(verifier.plan.units if verifier else ())
     if unknown:
         raise Refused(f"resources name services the task does not define: {sorted(unknown)}", origin="flow")
+    # The opening policy is admission's; the acting and grading phases switch to theirs later, so check them here.
+    declared = _phase_policy(task.environment)
+    forms = platform.platform_capabilities().external_forms
+    for phase, policy in (
+        ("agent", _phase_policy(task.agent, declared)),
+        ("verifier", _phase_policy(task.verifier, declared)),
+    ):
+        if policy.mode not in forms:
+            raise Refused(
+                f"[{phase}] network_mode needs egress {policy.mode!r}, which this deployment cannot express",
+                origin="platform",
+            )
     return _Plans(definition, run, verifier, params, platform)
 
 

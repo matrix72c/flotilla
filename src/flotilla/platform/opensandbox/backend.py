@@ -34,9 +34,8 @@ class OpenSandboxBackend:
         """What the network can express is the whole policy: a form this link mode cannot compile is not offered,
         and admission refuses a task that asks for it."""
         net = settings.network
-        forms = {"none", "allowlist", "any"} if net.link == "sandbox" or net.platform_cidrs else {"none", "allowlist"}
-        if net.link == "cidr" and not net.sandbox_cidrs:
-            forms.discard("allowlist")
+        # What `compile_policy` can express: `any` only on a cidr link that knows the platform's own ranges.
+        forms = {"none", "allowlist"} | ({"any"} if net.link == "cidr" and net.platform_cidrs else set())
         caps = replace(caps, external_forms=frozenset(forms))
         caps = FilesystemSettings(settings.filesystem_protocol).capabilities(caps)
         return replace(caps, combination_errors=combination_errors)
