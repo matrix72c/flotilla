@@ -7,7 +7,6 @@ Import public types from `flotilla`. Configuration is loaded locally at construc
 | Operation | Behavior |
 |---|---|
 | `Flotilla(config=..., on_event=None)` | Owns a configuration snapshot and one runtime; do not share across processes |
-| `fleet.reservation(plan)` | Local admission budget of one environment: services x 2 |
 | `await fleet.start()` | Shared, idempotent initialization |
 | `await fleet.open(plan, options=None)` | Opens a plan resolved from a task directory; builds and uploads nothing |
 | `async with fleet.environment(plan, options=None)` | Opens and releases on exit |
@@ -22,9 +21,11 @@ A graded task is one plan per environment, opened one at a time: `deployment.pla
 
 A trial volume that starts with content is written before the trial's instances are created, through a temporary **storage sandbox** for each operation: an ordinary instance of the storage image, labeled with the launch and the `storage` role, deleted once the operation ends, and swept by label with the rest of the launch if that deletion is not confirmed. The storage image is a scratch image with one pinned BusyBox; it needs no Python, Harbor, Compose, Docker or push credentials.
 
-`OpenOptions` accepts `request_id`, `admission_timeout`, `startup_timeout`, `lifetime`, per-service `exec_env` and `resources`, `disable_internet`, `external_mounts`. Resource overrides support CPU and memory. Compose variables are resolved at preparation, so there is nothing to substitute here.
+`OpenOptions` accepts `request_id`, `startup_timeout`, `lifetime`, per-service `exec_env` and `resources`, `parameters` and `external_mounts`. Resource overrides support CPU and memory. Compose variables are resolved when the task is planned, so `parameters` are the values planning interpolates; only explicit network-policy targets are interpreted as network destinations.
 
-Each phase of an open has its own budget. Waiting for a `trial_concurrency` / `instance_budget` slot is bounded by `admission_timeout` (default `limits.admission_timeout`) and raises `AdmissionTimeout` with the current counts. `startup_timeout` (default `runtime.startup_timeout_s`) starts at admission and ends when the environment is ready. `lifetime` starts at readiness and cannot exceed `runtime.run_timeout_s`. Runtime parameters are literal substitution values; only explicit network-policy targets are interpreted as network destinations.
+One budget bounds the whole open: `startup_timeout` starts when the open begins and ends when the environment is ready. The caller sets it -- `flotilla.flow.run` passes the task's `[environment].build_timeout_sec` -- and `None` leaves it unbounded. There is no queue: the caller decides how many environments are open at once, and a platform refusing for want of quota is this open's answer. `lifetime` starts at readiness and cannot exceed `runtime.run_timeout_s`.
+
+The egress a group opens with comes from its plan (the task's `[environment]`). A phase that changes it calls `await env.set_egress(policy)`, which gives every unit its egress under that policy and keeps its peers; a unit the task keeps off the external network stays off whatever the phase says.
 
 ## Shared-storage stat read recovery
 
@@ -36,7 +37,7 @@ These limits bound retry admission and added waiting, not kernel-blocked reads o
 
 `env.agent` is the main service; `env.service(name)` selects another service.
 
-- `await service.exec(argv, timeout=None, cwd=None, env=None, uid=None, gid=None)` returns `ExecResult(exit_code, stdout, stderr, timed_out)`. Output is bytes. `argv` is an argument sequence without implicit shell interpretation. `timeout` defaults to `runtime.exec_default_timeout_s` and cannot exceed `limits.exec_timeout`.
+- `await service.exec(argv, timeout=None, cwd=None, env=None, uid=None, gid=None)` returns `ExecResult(exit_code, stdout, stderr, timed_out)`. Output is bytes. `argv` is an argument sequence without implicit shell interpretation. `timeout` defaults to `runtime.exec_default_timeout_s`.
 - `await service.shell(command, shell="/bin/sh", ...)` explicitly invokes a shell.
 - `await service.start_process(argv, ...)` returns a `Process`; `await process.status()` reports its state. Release the environment or terminate its service to end its owned background processes.
 - `read_file` / `write_file` transfer bytes; `stat` says what is at a path (None when nothing is); `identity` resolves a `user` (`name`, `uid`, optionally `:group`) to `uid:gid` by Docker's rules against the image's own `/etc/passwd` and `/etc/group`. `upload_file`, `download_file`, `upload_dir`, and `download_dir` transfer local paths through the instance's `FileRoot`; a backend that stages an archive in the instance uses `[transfer].scratch_dir` (the `/.flotilla` tmpfs on a read-only root). Transfers enforce path constraints and the backend's `max_transfer_bytes`; links and special files are refused on the way in and, on the way out, kept inside the tree or skipped by Harbor's rules. `upload_dir` places the tree as the service's own identity or as the `uid`/`gid` given; a tree placed as root is made readable by every identity.
@@ -74,7 +75,7 @@ except CleanupError as exc:
 
 `FlotillaError` carries `stage`, `category`, and `retryable`; a platform raises it without a stage and the core names the stage of the trial the failure belongs to. These describe an operation's failure, not permission to replay a command. HTTP exceptions exclude raw remote response bodies. Do not add command output, credentials, or complete configuration objects to diagnostics.
 
-`CleanupReport.clean` requires no remaining instances and no uncertain creates. Each unclean `CleanupRecord` in `report.remaining` has a `reason` (`create_in_flight`, `create_outcome_unknown`, `delete_unconfirmed`, or `in_progress`) and, when one was seen, the last related `error`. `CleanupError` exposes that report. Context managers preserve a primary application error and attach cleanup failure information. A timed-out waiter does not cancel an owned deletion. A cleanup is about instances: once they are confirmed deleted the record is clean and the admission reservation goes back, whatever is still under the launch directory on shared storage. A cleanup that could not confirm the deletions stays in the report, and the client retries it in the background (1 s delay, doubling up to 60 s).
+`CleanupReport.clean` requires no remaining instances and no uncertain creates. Each unclean `CleanupRecord` in `report.remaining` has a `reason` (`create_in_flight`, `create_outcome_unknown`, `delete_unconfirmed`, or `in_progress`) and, when one was seen, the last related `error`. `CleanupError` exposes that report. Context managers preserve a primary application error and attach cleanup failure information. A timed-out waiter does not cancel an owned deletion. A cleanup is about instances: once they are confirmed deleted the record is clean, whatever is still under the launch directory on shared storage. A cleanup that could not confirm the deletions stays in the report, and the client retries it in the background (1 s delay, doubling up to 60 s).
 
 `Flotilla.close()` retries each still-unconfirmed cleanup once, within the same close timeout, using retained ownership records and not a scan of unrelated resources. It does not touch `launches/<launch>`: the directory, with every trial directory below it, stays on shared storage, and `flotilla gc` collects it once no unit of the launch is listed at two observations. Persistent failures and exhausted deadlines still produce an unclean report; successful final cleanup does not retroactively accept an episode whose release failed.
 

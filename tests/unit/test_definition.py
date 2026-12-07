@@ -373,10 +373,6 @@ def test_invalid_merged_definition(warehouse: Path, change: dict[str, Any], key:
 @pytest.mark.parametrize(
     ("change", "key"),
     [
-        ({"environment": {"network_mode": "allowlist"}}, "network_mode|allowlist"),
-        ({"agent": {"network_mode": "allowlist"}}, "network_mode|allowlist"),
-        ({"verifier": {"network_mode": "allowlist"}}, "network_mode|allowlist"),
-        ({"verifier": {"environment": {"network_mode": "allowlist"}}}, "network_mode|allowlist"),
         ({"steps": [{"name": "pack"}]}, "steps"),
         ({"multi_step_reward_strategy": "mean"}, "multi_step_reward_strategy"),
     ],

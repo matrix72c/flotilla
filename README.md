@@ -113,9 +113,9 @@ through a harness you supply, then collect, verify and `verdict.json`; see
 
 - **Compose semantics, checked up front.** `depends_on` with health conditions, healthchecks, multiple and internal networks, aliases, named volumes, bind mounts, `env_file`, `.env` interpolation, resource limits, and `user`. Every key is classified as equivalent, warned, or rejected, and a rejected key fails the task with its field path before anything is created. The Compose subset is parsed by Flotilla itself, with no `docker compose` binary; `flotilla inspect` shows the result locally. See [Compose support](docs/Compose_Support.md).
 - **Explicit isolation.** Network policies are compiled from the Compose networks and the deployment's egress policy: none, an allowlist, or any. A task can turn off internet access entirely. Enforcing the result is the sandbox platform's job: Flotilla sends the policy and does not measure whether it holds.
-- **Confirmed cleanup.** Every sandbox and directory is labeled with its owner. A lost create response is reconciled, capacity is released only after deletion is confirmed, and `flotilla gc` collects what a crashed process left behind.
+- **Confirmed cleanup.** Every sandbox and directory is labeled with its owner. A lost create response is reconciled, a cleanup is clean only once every deletion it owns is confirmed, and `flotilla gc` collects what a crashed process left behind.
 - **No silent replays.** A command is never sent twice. `timed_out=True` means the remote process was confirmed stopped; if that cannot be confirmed, you get `ExecOutcomeUnknown` and the environment is retired.
-- **Built for many concurrent environments.** One client manages admission, create and exec rate limits, sandbox renewal, and per-service resource defaults for every environment it opens.
+- **Built for many concurrent environments.** The caller decides how many environments are open at once; the backend paces its own create, delete and command requests, and the client renews sandboxes and applies per-service resource defaults for every environment it opens.
 - **Pluggable backends.** OpenSandbox is built in. Another backend lives in the source tree and is added to the `BACKENDS` table in the `flotilla/config` package; see [Writing a backend](docs/Writing_a_Backend.md).
 
 ## Get started

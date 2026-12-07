@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from flotilla.config import ConfigError, PlatformConfig
-from flotilla.platform.base import ExternalPolicy, FlotillaError
+from flotilla.platform.base import FlotillaError
 from flotilla.storage.sandbox import SandboxSettings
 from flotilla.testing.config import config, config_data
 from flotilla.testing.platform import FakePlatform, ManualClock
@@ -33,7 +33,6 @@ def test_a_spec_is_constructed_not_parsed() -> None:
     )
     assert cfg.opensandbox_settings().create_fields["ports"][0]["containerPort"] == 44772
     assert cfg.storage_settings().host_path == "/srv/flotilla"
-    assert cfg.network.policy() == ExternalPolicy(mode="none")  # no external given: only none
 
 
 def test_a_platform_is_loaded_from_the_file_the_site_ships(tmp_path: Path) -> None:
@@ -136,14 +135,6 @@ def test_endpoint_trailing_slash_normalized() -> None:
         },  # credentials must not be in the config
         {"opensandbox": {**config_data()["opensandbox"], "credential_env": "ak:sk"}},
         {"opensandbox": {**config_data()["opensandbox"], "endpoint": "os.test"}},
-        {"network": {"external": ["0.0.0.0/0"]}},  # unrestricted egress must be written as "any"
-        {"network": {"external": ["any"]}},  # "any" inside a list is not unrestricted egress
-        {"network": {"external": ["1.2.3"]}},  # a truncated IP is not a domain name
-        {"network": {"external": ["*.com"]}},  # wildcard over a whole TLD
-        {"network": {"external": ["example.-com-"]}},
-        {"network": {"external": ["https://gateway"]}},
-        {"network": {"external": "all"}},
-        {"limits": {"exec_rate": 0}},
     ],
 )
 def test_rejects_invalid_config(sections: dict[str, Any]) -> None:
@@ -151,33 +142,21 @@ def test_rejects_invalid_config(sections: dict[str, Any]) -> None:
         config(**sections)
 
 
-def test_any_requires_platform_cidrs() -> None:
+def test_unrestricted_egress_needs_a_cidr_link_with_platform_cidrs() -> None:
+    """`any` leaves everything but the platform's own ranges open, so the backend only offers it when it knows them;
+    a sandbox link has no `any` policy at all."""
     sandbox_only = {**config_data()["opensandbox"], "network": {"sandbox_cidrs": ["10.0.0.0/16"]}}
-    with pytest.raises(ValidationError, match="platform_cidrs"):
-        config(opensandbox=sandbox_only, network={"external": "any"})
-
-
-def test_cidr_link_requires_sandbox_cidrs() -> None:
-    with pytest.raises(ValidationError, match="sandbox_cidrs"):
-        config(opensandbox={**config_data()["opensandbox"], "network": {}}, network={"external": []})
+    assert config(opensandbox=sandbox_only).platform_capabilities().external_forms == {"none", "allowlist"}
+    linked = {**config_data()["opensandbox"], "network": {"link": "sandbox", "platform_cidrs": ["10.1.0.0/16"]}}
+    assert config(opensandbox=linked).platform_capabilities().external_forms == {"none", "allowlist"}
+    assert config().platform_capabilities().external_forms == {"none", "allowlist", "any"}
 
 
 def test_sandbox_link_is_explicit_and_translated_without_sandbox_cidrs() -> None:
     assert config().network_settings().link == "cidr"
-    cfg = config(
-        opensandbox={**config_data()["opensandbox"], "network": {"link": "sandbox"}},
-        network={"external": ["gw.example.com", "10.0.0.5/32"]},
-    )
+    cfg = config(opensandbox={**config_data()["opensandbox"], "network": {"link": "sandbox"}})
     assert cfg.network_settings().link == "sandbox"
     assert cfg.network_settings().sandbox_cidrs == ()
-
-
-def test_sandbox_link_rejects_unrestricted_external_before_requests() -> None:
-    with pytest.raises(ValidationError, match=r"sandbox.*any"):
-        config(
-            opensandbox={**config_data()["opensandbox"], "network": {"link": "sandbox"}},
-            network={"external": "any"},
-        )
 
 
 def test_credential_from_environment_only() -> None:
@@ -204,88 +183,24 @@ def test_storage_sandbox_ttl_must_fit_a_declared_platform_cap() -> None:
     assert config().platform_capabilities().max_ttl_seconds is None  # uncapped unless declared
 
 
-@pytest.mark.parametrize(
-    ("external", "value", "ok"),
-    [
-        (["gateway.example.com"], "https://gateway.example.com/v1", True),
-        (["*.example.com"], "https://gw.example.com/v1", True),
-        (["10.20.0.0/24"], "http://10.20.0.7:8000/v1", True),
-        (["gateway.example.com"], "https://other.example.com/v1", False),
-        (["10.20.0.0/24"], "http://10.30.0.7/v1", False),
-        (["gateway.example.com"], "qwen3-32b", True),  # not address-like: no network involved
-        (["10.20.0.0/24"], "10.30.0.7:8000/v1", False),  # addresses without a scheme are checked too
-        (["gateway.example.com"], "gateway.example.com:8443", True),
-    ],
-)
-def test_runtime_params_must_be_reachable(external: list[str], value: str, ok: bool) -> None:
-    cfg = config(network={"external": external}, runtime_params={"UPSTREAM": value})
-    assert cfg.runtime_params["UPSTREAM"] == value
-
-
-def test_any_rejects_runtime_param_on_platform_infrastructure() -> None:
-    cfg = config(network={"external": "any"}, runtime_params={"META": "http://169.254.169.254/latest"})
-    assert cfg.runtime_params["META"].endswith("/latest")
-
-
 # ───────────────────────────── Translation ─────────────────────────────
 
 
-def test_external_policy_forms() -> None:
-    assert config(network={"external": "any"}).network.policy() == ExternalPolicy(mode="any")
-    assert config(network={"external": []}).network.policy() == ExternalPolicy(mode="none")
-    narrow = config().network.policy()
-    assert narrow == ExternalPolicy(mode="allowlist", hosts=("gateway.example.com",), cidrs=("10.20.0.0/24",))
-
-
 def test_translates_to_core_and_backend_settings() -> None:
-    cfg = config(
-        timeouts={"create": 300, "close": 5},
-        reaper={"trial_ttl": 7200},
-    )
+    cfg = config(reaper={"trial_ttl": 7200}, runtime={"close_timeout_s": 5})
     trial = cfg.trial_settings()
-    assert trial.create_timeout_s == 300 and trial.ttl_s == 7200
-    assert trial.external.mode == "allowlist"
-    assert cfg.reaper_settings().close_timeout_s == 5
+    assert trial.ttl_s == 7200 and trial.process_poll_s == 2
     assert cfg.monitor_settings().ttl_s == 7200
     assert cfg.execd_settings().output_limit_bytes == cfg.runtime.exec_output_limit_bytes
     assert cfg.network_settings().sandbox_cidrs == ("10.0.0.0/16",)
-    assert cfg.resources.effective("task", "main", {})["memory"] == "2Gi"
+    assert cfg.runtime.close_timeout_s == 5
 
 
-def test_create_request_timeout_is_separate_from_the_stage() -> None:
-    cfg = config(timeouts={"create": 300, "create_request": 20})
-    assert cfg.trial_settings().create_timeout_s == 300
-    assert cfg.reaper_settings().create_request_timeout_s == 20
-    with pytest.raises(ValidationError, match="create_request"):
-        config(timeouts={"create": 60, "create_request": 60})
-
-
-def test_pending_limit_is_below_the_create_stage() -> None:
-    assert config(timeouts={"create": 900, "pending": 120}).trial_settings().pending_timeout_s == 120
-    assert config().trial_settings().pending_timeout_s == 300
-    assert config(timeouts={"create": 300}).trial_settings().pending_timeout_s is None  # default not below create
-    with pytest.raises(ValidationError, match=r"timeouts\.pending"):
-        config(timeouts={"create": 300, "pending": 300})
-
-
-@pytest.mark.parametrize(
-    "timeouts,expected",
-    [
-        ({}, 300),
-        ({"create": 180}, None),
-        ({"create": 300}, None),
-        ({"create": 900}, 300),
-        ({"create": 180, "pending": 90}, 90),
-        ({"create": 180, "pending": None}, None),
-    ],
-)
-def test_pending_timeout_full_snapshot_roundtrip(timeouts: dict[str, float | None], expected: float | None) -> None:
-    cfg = config(timeouts=timeouts)
-    snapshot = cfg.model_dump(mode="json")
-    restored = PlatformConfig.model_validate(snapshot)
-    assert restored.timeouts.pending == expected
-    assert restored.trial_settings().pending_timeout_s == cfg.trial_settings().pending_timeout_s == expected
-    assert restored.model_dump(mode="json") == snapshot
+def test_each_create_request_has_its_own_timeout() -> None:
+    """The HTTP request is bounded inside the open's budget, and the backend owns the number."""
+    assert config().pacing().create.request_timeout_s == 60
+    slow = config(opensandbox={**config_data()["opensandbox"], "create": {"request_timeout_s": 20}})
+    assert slow.pacing().create.request_timeout_s == 20
 
 
 def test_storage_without_a_sandbox_mounts_but_cannot_run_file_operations() -> None:
@@ -328,11 +243,6 @@ def test_validation_errors_never_echo_values(section: dict[str, Any]) -> None:
     assert "SECRET" not in str(exc.value)
 
 
-def test_any_rejects_runtime_param_inside_sandbox_cidrs() -> None:
-    cfg = config(network={"external": "any"}, runtime_params={"PEER": "http://10.0.3.4:8000"})
-    assert cfg.runtime_params["PEER"].startswith("http://10.0.3.4")
-
-
 def test_unknown_link_mode_is_rejected() -> None:
     data = config_data()
     data["opensandbox"]["network"]["link"] = "automatic"
@@ -340,16 +250,9 @@ def test_unknown_link_mode_is_rejected() -> None:
         PlatformConfig.from_mapping(data)
 
 
-def test_platform_specific_target_is_not_an_external_hostname() -> None:
-    data = config_data()
-    data["network"]["external"] = ["sandbox:some-instance"]
-    with pytest.raises(ValueError, match="IP / CIDR"):
-        PlatformConfig.from_mapping(data)
-
-
-def test_legacy_resource_role_defaults_are_rejected() -> None:
-    with pytest.raises(ValueError, match="defaults"):
-        config(resources={"defaults": {"agent": {"cpu": "2", "memory": "4Gi"}}})
+def test_resource_sections_are_rejected() -> None:
+    with pytest.raises(ValueError, match=r"\[resources\]"):
+        config(resources={"default": {"service": {}}})
 
 
 def test_ingress_extension_is_explicit_and_requires_sandbox_id_linking() -> None:
@@ -408,8 +311,6 @@ def test_invalid_storage_sandbox_configuration_is_rejected(sandbox: dict[str, An
         {"reaper": {"anchor_ttl": 600}},
         {"reaper": {"renew_interval": 60}},
         {"reaper": {"grace": 90}},
-        {"limits": {"anchor_concurrency": 4}},
-        {"timeouts": {"client_start": 30}},
         {"opensandbox": {**config_data()["opensandbox"], "management_extensions": {"runtimeClassName": "kata"}}},
     ],
 )
@@ -419,7 +320,7 @@ def test_anchor_and_management_keys_are_rejected(section: dict[str, Any]) -> Non
 
 
 def test_datasets_are_declared_by_runs_not_specs() -> None:
-    with pytest.raises(ValidationError, match=r"\[datasets\] was removed"):
+    with pytest.raises(ValidationError, match=r"\[datasets\] removed"):
         config(datasets={"tb": {"local_root": "/r", "platform_root": "datasets/tb"}})
 
 

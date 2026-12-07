@@ -20,7 +20,7 @@ credential_env = "FLOTILLA_OPENSANDBOX_CREDENTIAL"
 
 [opensandbox.network]
 # Default. For a deployment whose IP rules apply only to external addresses, explicitly set
-# link = "sandbox" (exact sandbox:<id> peer targets), which supports external = [] and allowlists.
+# link = "sandbox" (exact sandbox:<id> peer targets), which supports any external policy.
 # If the deployment requires it, enable opensandbox.group_extension above to avoid unsupported
 # cross-cluster peer traffic.
 link = "cidr"
@@ -29,6 +29,20 @@ link = "cidr"
 ingress = "deployment"
 sandbox_cidrs = ["10.42.0.0/16"]
 platform_cidrs = ["10.43.0.0/16", "169.254.169.254/32"]
+
+# The pace this backend gives its own API calls. Set from measured quotas: the caller decides how
+# many environments are open at once, so these bound requests, not environments.
+[opensandbox.create]
+rate = 5.0
+concurrency = 64
+request_timeout_s = 60
+
+[opensandbox.reap]
+concurrency = 16
+
+[opensandbox.exec]
+rate = 500.0
+concurrency = 64
 
 [storage]
 volumes = "host"
@@ -40,10 +54,7 @@ host_path = "/srv/flotilla"
 # claim_name = "flotilla-shared"
 # root_subpath = "flotilla"
 
-[network]
-external = []
-
-[storage_sandbox]
+[storage.sandbox]
 # Required by every command that reaches the platform. Replace with the remote manifest digest returned as
 # `pin` by flotilla.storage_build.build_storage_image(StorageBuildOptions(..., push=True)).
 image = "registry.example.com/team/flotilla-storage@sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -58,30 +69,8 @@ renew_margin_s = 120
 run_timeout_s = 21600
 exec_default_timeout_s = 300
 cancel_confirm_timeout_s = 15
+close_timeout_s = 60
 exec_output_limit_bytes = 8388608
-
-[limits]
-exec_timeout = 21600
-exec_concurrency = 64
-exec_rate = 500
-# Set these from measured CPU/memory and sandbox quotas. A three-service run uses 3 live
-# instances and reserves 6 slots for possible startup replacement.
-trial_concurrency = 32
-instance_budget = 192  # 32 * 6, per process
-
-[timeouts]
-close = 60
-
-[resources.default]
-cpu = "1"
-memory = "2Gi"
-# Explicit overrides, by service for every task and by one service of one task:
-# [resources.services.main]
-# cpu = "2"
-# memory = "4Gi"
-# [resources.tasks.example-task.services.db]
-# cpu = "4"
-# memory = "8Gi"
 
 [platform]
 # What this platform does that a request cannot discover. Everything else it either does or
@@ -90,7 +79,3 @@ list_visibility_s = 30
 max_label_value_len = 63
 link_max_members = 9
 # max_ttl_s = 21600
-# Where each published dataset is, on both sides. local_root must be absolute.
-# [datasets.example]
-# local_root = "/srv/datasets/example"
-# platform_root = "/srv/flotilla/datasets/example"

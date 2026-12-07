@@ -21,9 +21,7 @@ from flotilla.testing.platform import FakePlatform, SharedTree
 @pytest.fixture
 def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[PlatformConfig, FakePlatform, SharedTree]:
     data = config_data(
-        network={"external": []},
-        limits={"create_rate": 10000, "exec_rate": 10000},
-        timeouts={"close": 1},
+        runtime={"close_timeout_s": 1},
         platform={"list_visibility_s": 0.01, "link_max_members": 10},
     )
     cfg = PlatformConfig.from_mapping(data)

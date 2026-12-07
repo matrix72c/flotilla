@@ -24,7 +24,7 @@ def egress(plan: TrialPlan, unit: str, phase: ExternalPolicy) -> ExternalPolicy:
     """A unit's egress under the phase policy `phase`: `phase` for units in `external_units`, `none` for the rest
     (internal-only networks, `network_mode: none`).
 
-    `external_units` comes from the manifest; re-check against networks here so translation cannot let out a
+    `external_units` comes from the plan; re-check against networks here so translation cannot let out a
     unit that is only on internal networks.
     """
     if unit not in plan.external_units:

@@ -10,7 +10,7 @@ import math
 import re
 import secrets
 import shlex
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote
@@ -26,6 +26,7 @@ from flotilla.platform.base import (
     refused_before_effect,
 )
 from flotilla.platform.opensandbox.http import Http
+from flotilla.platform.opensandbox.pacing import Gated
 from flotilla.platform.toolkit import confirm_stopped
 
 BUSYBOX = "/.flotilla/bin/busybox"  # static busybox written into each unit; applets sh, env, ip, chown, chmod, base64
@@ -291,12 +292,10 @@ class Execd:
     #: execd pings every 3 seconds, so the gap never times out.
     HTTP_SLACK_S = 30.0
 
-    def __init__(
-        self, http: Http, settings: ExecdSettings, *, command_gate: Callable[[], Awaitable[None]] | None = None
-    ) -> None:
+    def __init__(self, http: Http, settings: ExecdSettings, *, gate: Gated | None = None) -> None:
         self._http = http
         self.settings = settings
-        self._command_gate = command_gate
+        self._gate = gate
 
     async def exec(self, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
         """Foreground exec: stream SSE, normalize exit code and timeout. Not retried (commands are not idempotent)."""
@@ -508,16 +507,20 @@ class Execd:
         on_send: Callable[[], None] | None = None,
     ) -> str:
         """`POST /command`, reading the whole NDJSON stream as text. Not idempotent; not retried even on errors."""
-        if self._command_gate is not None:
-            await self._command_gate()
-        return await self._http.stream_post(
-            "/command",
-            json=body,
-            deadline_s=deadline_s,
-            attempt=attempt,
-            max_bytes=self.settings.output_limit_bytes,
-            on_send=on_send,
-        )
+        if self._gate is not None:
+            await self._gate.acquire()
+        try:
+            return await self._http.stream_post(
+                "/command",
+                json=body,
+                deadline_s=deadline_s,
+                attempt=attempt,
+                max_bytes=self.settings.output_limit_bytes,
+                on_send=on_send,
+            )
+        finally:
+            if self._gate is not None:
+                self._gate.release()
 
 
 def command_body(proc: ProcessSpec, *, background: bool) -> dict[str, Any]:

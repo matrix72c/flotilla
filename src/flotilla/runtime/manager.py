@@ -18,7 +18,7 @@ from flotilla.core.deletion import Deleter
 from flotilla.core.reaper import Reaper
 from flotilla.core.runtime import Monitor
 from flotilla.core.trial import Ready, Trial
-from flotilla.core.waiting import Backoff, RateLimiter, retrieve, run_all
+from flotilla.core.waiting import Backoff, retrieve, run_all
 from flotilla.models.plan import TrialPlan
 from flotilla.platform.base import (
     Clock,
@@ -32,8 +32,6 @@ from flotilla.platform.base import (
 )
 from flotilla.platform.clock import SystemClock
 from flotilla.runtime.types import (
-    ENVIRONMENT_RESERVATION_COPIES,
-    AdmissionTimeout,
     CleanupError,
     CleanupReport,
     EnvironmentInfo,
@@ -69,8 +67,6 @@ class Run:
     request: RunRequest
     plan: TrialPlan
     deadline: float
-    reservation: int
-    reservation_returned: bool = False
     opening: asyncio.Task[EnvironmentInfo] | None = None
     ready: Ready | None = None
     monitor: Monitor | None = None
@@ -87,23 +83,25 @@ class Manager:
         self.cfg = cfg
         self.on_event: Callable[[RuntimeEvent], None] | None = None
         self.clock = clock or SystemClock()
-        command_rate = RateLimiter(self.clock, cfg.limits.exec_rate)
-        self.platform = platform or cfg.build_platform(
-            clock=self.clock, caps=cfg.platform_capabilities(), command_gate=command_rate.acquire
-        )
+        self.platform = platform or cfg.build_platform(clock=self.clock, caps=cfg.platform_capabilities())
         self.launch_id = f"run-{uuid.uuid4().hex[:16]}"
         self.storage = cfg.work_storage(self.platform, self.clock, labels={labels.LAUNCH: self.launch_id})
-        self.deleter = Deleter(self.platform, self.clock, concurrency=cfg.limits.reap_concurrency)
-        self.reaper = Reaper(self.platform, self.clock, self.launch_id, self.deleter, cfg.reaper_settings())
+        self.deleter = Deleter(self.platform, self.clock)
+        self.reaper = Reaper(
+            self.platform,
+            self.clock,
+            self.launch_id,
+            self.deleter,
+            close_timeout_s=cfg.runtime.close_timeout_s,
+            create_request_timeout_s=cfg.pacing().create.request_timeout_s,
+        )
         self.runs: dict[str, Run] = {}
         self.active = 0
         self.reaping: dict[str, asyncio.Task[None]] = {}
         self.retries: dict[str, asyncio.Task[None]] = {}
         self.failed_runs: dict[str, Run] = {}
         self.cleaned = 0
-        self.reserved = 0  # each task reserves two instances per service for the startup retry
-        self.changed = asyncio.Condition()
-        self.exec_slots = asyncio.Semaphore(cfg.limits.exec_concurrency)
+        self.exec_slots = asyncio.Semaphore(cfg.pacing().exec.concurrency)
         self.cancellations: set[asyncio.Task[None]] = set()
         self.closing = False
         self.started = False
@@ -149,54 +147,30 @@ class Manager:
             raise invalid(error)
         return plan
 
-    async def open(self, eid: str, request: RunRequest, *, admission_s: float, startup_s: float) -> EnvironmentInfo:
-        """Wait up to `admission_s` for a slot, then up to `startup_s` from admission until ready."""
+    async def open(self, eid: str, request: RunRequest, *, startup_s: float | None) -> EnvironmentInfo:
+        """Open the group the request's plan describes, within `startup_s` if given.
+
+        The caller decides how many environments to have open at once: there is no queue here, and a platform
+        refusing for want of quota is the answer to this open.
+        """
         if self.closing or not self.started:
             raise RuntimeError("Flotilla is not accepting environments")
-        queued = time.monotonic()
+        began = time.monotonic()
         self.emit("queued", eid, request=request)
         plan = self.plan(request)
-        reservation = len(plan.units) * ENVIRONMENT_RESERVATION_COPIES
-        if reservation > self.cfg.limits.instance_budget:
-            raise invalid("task exceeds instance_budget (includes startup retry reservations)")
-        limits = self.cfg.limits
+        run = Run(request, plan, time.monotonic() + (request.lifetime or self.cfg.runtime.run_timeout_s))
+        run.opening = asyncio.current_task()
+        self.runs[eid] = run
+        self.active += 1
+        self.reaper.track(eid)
         try:
-            try:
-                async with asyncio.timeout(admission_s):
-                    async with self.changed:
-                        await self.changed.wait_for(
-                            lambda: (
-                                self.closing
-                                or (
-                                    self.active < limits.trial_concurrency
-                                    and self.reserved + reservation <= limits.instance_budget
-                                )
-                            )
-                        )
-                        if self.closing:
-                            raise RuntimeError("Flotilla is closing")
-                        # The startup budget starts at admission: queueing never consumes it.
-                        run = Run(request, plan, time.monotonic() + startup_s, reservation)
-                        run.opening = asyncio.current_task()
-                        self.runs[eid] = run
-                        self.active += 1
-                        self.reserved += reservation
-                        self.reaper.track(eid)
-            except TimeoutError:
-                if eid in self.runs:
-                    raise
-                raise AdmissionTimeout(
-                    f"no admission slot within {admission_s:g}s: active={self.active}/{limits.trial_concurrency}, "
-                    f"reserved={self.reserved}+{reservation}/{limits.instance_budget}"
-                ) from None
-            self.emit("admitted", eid, elapsed_s=time.monotonic() - queued)
+            self.emit("admitted", eid)
             async with asyncio.timeout(startup_s):
                 settings = self.cfg.trial_settings()
-                # Startup is not renewed: an instance must outlive the whole startup budget, then the monitor renews.
-                startup_ttl = math.ceil(startup_s + self.cfg.reaper.renew_before_s)
-                settings = replace(settings, ttl_s=max(settings.ttl_s, startup_ttl))
-                if request.disable_internet:
-                    settings = replace(settings, external=ExternalPolicy(mode="none"))
+                if startup_s is not None:
+                    # Startup is not renewed: an instance must outlive the whole open budget, then the monitor renews.
+                    startup_ttl = math.ceil(startup_s + self.cfg.reaper.renew_before_s)
+                    settings = replace(settings, ttl_s=max(settings.ttl_s, startup_ttl))
                 trial = Trial(
                     self.platform, self.clock, self.launch_id, self.reaper, plan, eid, settings, storage=self.storage
                 )
@@ -205,8 +179,6 @@ class Manager:
                 finally:
                     for stage, elapsed in trial.timings.items():
                         self.emit(stage, eid, elapsed_s=elapsed)
-                if request.lifetime is not None:
-                    run.deadline = time.monotonic() + request.lifetime
                 run.monitor = Monitor(
                     self.platform,
                     self.clock,
@@ -222,7 +194,7 @@ class Manager:
                 "open_failed",
                 eid,
                 request=request,
-                elapsed_s=time.monotonic() - queued,
+                elapsed_s=time.monotonic() - began,
                 category=exc.category.value if isinstance(exc, FlotillaError) else type(exc).__name__,
             )
             await self.release(eid)
@@ -439,13 +411,12 @@ class Manager:
         task.add_done_callback(self.cancellations.discard)
         await asyncio.shield(task)
 
-    async def set_internet(self, eid: str, enabled: bool) -> None:
+    async def set_egress(self, eid: str, policy: ExternalPolicy) -> None:
+        """Give every unit its egress under this phase's policy, keeping its peers."""
         run = self.get(eid)
         ready = cast(Ready, run.ready)
-        # Enabled is the deployment's `[network] external`, whatever the environment opened with.
-        phase = self.cfg.network.policy() if enabled else network.NONE
         await run_all(
-            self.platform.set_egress(ready.handles[name], network.egress(run.plan, name, phase))
+            self.platform.set_egress(ready.handles[name], network.egress(run.plan, name, policy))
             for name in sorted(run.plan.units)
         )
 
@@ -471,8 +442,6 @@ class Manager:
                 task.cancel()
         self.reaper.release(eid)
         self.reaping[eid] = asyncio.create_task(self._finish_release(eid, run))
-        async with self.changed:
-            self.changed.notify_all()
 
     async def _finish_release(self, eid: str, run: Run) -> None:
         began = time.monotonic()
@@ -485,9 +454,6 @@ class Manager:
                 task.cancel()
             await asyncio.gather(*run.terminations.values(), return_exceptions=True)
         record = await self.reaper.wait(eid)
-        if not record.instances and not record.uncertain and not run.reservation_returned:
-            run.reservation_returned = True
-            self.reserved -= run.reservation
         if record.clean:
             self.reaper.completed.pop(eid)
             self.failed_runs.pop(eid, None)
@@ -507,8 +473,6 @@ class Manager:
         )
         self.runs.pop(eid, None)
         self.reaping.pop(eid, None)
-        async with self.changed:
-            self.changed.notify_all()
 
     def _start_retry(self, eid: str) -> asyncio.Task[None]:
         """Retry an incomplete cleanup from its retained ownership record. Never suspends."""
@@ -580,8 +544,6 @@ class Manager:
             task.cancel()
         if self.retries:
             await asyncio.gather(*tuple(self.retries.values()), return_exceptions=True)
-        async with self.changed:
-            self.changed.notify_all()
         for eid in tuple(self.runs):
             await self.release(eid)
         uncertain = False

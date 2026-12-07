@@ -10,7 +10,7 @@ keep importing from there.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -216,6 +216,19 @@ class ExternalPolicy:
     mode: Literal["none", "any", "allowlist"]
     hosts: tuple[str, ...] = ()  # domain names
     cidrs: tuple[str, ...] = ()
+
+    @classmethod
+    def allowlist(cls, targets: Iterable[str]) -> ExternalPolicy:
+        """An allowlist policy from a task's `allowed_hosts`: names and wildcards, addresses and ranges apart."""
+        hosts: list[str] = []
+        cidrs: list[str] = []
+        for target in targets:
+            (cidrs if "/" in target else hosts).append(target)
+        return cls(mode="allowlist", hosts=tuple(hosts), cidrs=tuple(cidrs))
+
+
+#: Egress when a task declares nothing: whatever the platform allows.
+ANY_EXTERNAL = ExternalPolicy(mode="any")
 
 
 #: A host device a deployment may expose to a sandbox.

@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from flotilla.backends import BackendSettings
+from flotilla.backends import BackendSettings, CreatePacing, ExecPacing, Pacing, ReapPacing
 from flotilla.platform.opensandbox.filesystem import FilesystemProtocol
 
 PositiveInt = Annotated[int, Field(gt=0)]
@@ -37,6 +37,12 @@ class OpenSandboxNetwork(_Model):
 class OpenSandbox(BackendSettings):
     """`[opensandbox]`: the built-in backend's table."""
 
+    # `exec` is stored as `exec_` (a method name on the model); alias on the way out too, so
+    # `model_dump` reads back through `from_mapping`.
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False, serialize_by_alias=True
+    )
+
     extensions: dict[str, Any] = Field(default_factory=dict)
     privileged_extensions: dict[str, Any] = Field(default_factory=dict)
     network: OpenSandboxNetwork = OpenSandboxNetwork()
@@ -48,7 +54,15 @@ class OpenSandbox(BackendSettings):
     # Connections per HTTP pool (control plane, internal commands, user commands). Requests beyond it wait in
     # flotilla before their deadlines start.
     max_connections: PositiveInt = 100
+    # The pace this backend gives its own API calls: creates, deletions and commands. `exec_` is `[opensandbox.exec]`,
+    # the name of a builtin method on a model.
+    create: CreatePacing = CreatePacing()
+    reap: ReapPacing = ReapPacing()
+    exec_: ExecPacing = Field(default=ExecPacing(), alias="exec")
     # Classes of instance whose create declares uid/gid/mode on volume entries, so the mount point is owned by
     # the service uid instead of the platform default root: "ordinary" or "privileged" (privileged runtime or
     # devices). Requires platform support for declared volume ownership; unset keeps the wire unchanged.
     volume_ownership: tuple[Literal["ordinary", "privileged"], ...] = ()
+
+    def pacing(self) -> Pacing:
+        return Pacing(create=self.create, reap=self.reap, exec=self.exec_)

@@ -1,9 +1,9 @@
 """Check a set of tasks without creating anything: plan every task and report what fails.
 
-Planning is the same code `open` runs -- every environment definition the task declares, the
-deployment's agent overlay, and the same admission list the manager enforces -- so a task that
-plans here is one that will open there. It reads the task directory and each image's config
-from the registry, and touches no sandbox. That makes it the cheap gate: a dataset of 60k tasks
+Planning is the same code `open` runs -- every environment definition the task declares and the
+same admission list the manager enforces -- so a task that plans here is one that will open
+there. It reads the task directory and each image's config from the registry, and touches no
+sandbox. That makes it the cheap gate: a dataset of 60k tasks
 with 1% malformed is 600 runs that fail partway through, and finding them costs minutes here
 instead of GPU hours.
 
@@ -64,7 +64,7 @@ def inspect_source(cfg: PlatformConfig, task_dir: Path, configs: ImageConfigSour
     key = str(task_dir)
     caps = cfg.platform_capabilities()
     try:
-        definitions = task_environments(task_dir, compose_environment=cfg.runtime_params)
+        definitions = task_environments(task_dir)
     except (TaskError, ValueError, OSError) as exc:
         return TaskReport(task=key, planned=False, error=f"{type(exc).__name__}: {exc}")
 

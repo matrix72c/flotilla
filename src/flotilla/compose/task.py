@@ -12,12 +12,22 @@ from typing import Any
 from flotilla.compose import parse
 from flotilla.compose.model import MAIN, Finding, Project
 from flotilla.compose.paths import confined
-from flotilla.models.platform import EnvironmentRequirements, TpuRequest, cpu, memory
+from flotilla.models.platform import (
+    ANY_EXTERNAL,
+    EnvironmentRequirements,
+    ExternalPolicy,
+    TpuRequest,
+    cpu,
+    memory,
+)
 
 TASK_FILE = "task.toml"
 ENV_DIR = "environment"
 COMPOSE_FILE = "docker-compose.yaml"
 PUBLIC = "public"
+NO_NETWORK = "no-network"
+ALLOWLIST = "allowlist"
+NETWORK_MODES = (PUBLIC, NO_NETWORK, ALLOWLIST)
 
 
 class TaskError(ValueError):
@@ -31,7 +41,8 @@ class HarborTask:
     env_dir: Path
     project: Project
     findings: tuple[Finding, ...]  # `task.toml`-level findings, alongside `project.findings`
-    offline: bool = False  # `network_mode = "no-network"`: the environment opens with no egress
+    #: `[environment]`'s egress while the group opens.
+    external: ExternalPolicy = ANY_EXTERNAL
 
 
 def find_tasks(roots: Iterable[Path]) -> Iterator[Path]:
@@ -86,7 +97,7 @@ def load_environment(
         raise TaskError("environment context escapes task directory")
     if not isinstance(name, str) or not name:
         raise TaskError("task.name must be a nonempty string")
-    findings = _network_policies({"environment": environment})
+    findings = _network_policies(environment)
     compose_path = confined(env_dir, COMPOSE_FILE)
     image = environment.get("docker_image")
     main_image = image if isinstance(image, str) and image else None
@@ -132,18 +143,18 @@ def load_environment(
         env_dir=env_dir,
         project=project,
         findings=findings,
-        offline=_network_mode(environment) == "no-network",
+        external=_external(environment),
     )
 
 
-def _network_policies(config: Mapping[str, Any]) -> tuple[Finding, ...]:
-    mode = _network_mode(_table(config, "environment"))
-    if mode is not None and mode not in (PUBLIC, "no-network"):
+def _network_policies(environment: Mapping[str, Any]) -> tuple[Finding, ...]:
+    mode = _network_mode(environment)
+    if mode is not None and mode not in NETWORK_MODES:
         return (
             Finding(
                 "task.toml:environment.network_mode",
                 "reject",
-                f"environment network mode {mode!r} is unsupported by core task loading",
+                f"environment network mode {mode!r} is unsupported: {', '.join(NETWORK_MODES)}",
             ),
         )
     return ()
@@ -155,8 +166,25 @@ def _network_mode(table: Mapping[str, Any]) -> str | None:
     if isinstance(mode, str):
         return mode
     if "allowed_hosts" not in table and isinstance(table.get("allow_internet"), bool):
-        return PUBLIC if table["allow_internet"] else "no-network"
+        return PUBLIC if table["allow_internet"] else NO_NETWORK
     return None
+
+
+def _external(environment: Mapping[str, Any]) -> ExternalPolicy:
+    """The egress a group opens with, from `[environment]`.
+
+    `public` reaches whatever the deployment's platform allows, `no-network` nothing, and `allowlist` exactly the
+    hosts and ranges the task names. Whether the platform can express the form is admission's to decide.
+    """
+    mode = _network_mode(environment) or PUBLIC
+    hosts = environment.get("allowed_hosts") or []
+    if mode == NO_NETWORK:
+        return ExternalPolicy(mode="none")
+    if mode == PUBLIC:
+        if hosts:
+            raise TaskError("task.toml environment.allowed_hosts needs network_mode = 'allowlist'")
+        return ExternalPolicy(mode="any")
+    return ExternalPolicy.allowlist(hosts)
 
 
 def _table(config: Mapping[str, Any], key: str) -> Mapping[str, Any]:

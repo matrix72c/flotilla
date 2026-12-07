@@ -127,23 +127,14 @@ platform_cidrs = ["172.17.0.1/32"]     # bridge gateway
 volumes = "host"
 host_path = "/path/to/flotilla-local/shared"
 
-[network]
-external = []                          # sandboxes get no internet access
-
 [storage.sandbox]
 image = "localhost:5000/flotilla/storage@sha256:REPLACE_WITH_STORAGE_DIGEST"
-
-[limits]
-trial_concurrency = 4
-instance_budget = 25
-
-[resources.default]
-cpu = "1"
-memory = "1Gi"
 
 [platform]
 list_visibility_s = 30.0
 ```
+
+A task declares its own egress: `network_mode = "no-network"` in `[environment]` keeps it off the internet. How many environments run at once is the caller's decision.
 
 A task's images must be published where the sandboxes can pull from, by digest or by tag.
 

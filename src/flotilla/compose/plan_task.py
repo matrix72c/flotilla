@@ -19,9 +19,8 @@ the trial owns.
 from __future__ import annotations
 
 import posixpath
-import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -40,14 +39,11 @@ from flotilla.models.plan import (
     Unit,
     Upload,
 )
-from flotilla.models.platform import Resources, SharedVolume
+from flotilla.models.platform import Resources, SharedVolume, cpu, memory
 
 #: Image `USER` / Compose `user` values that mean root. Docker resolves `USER` by name inside the
 #: image, so the string and numeric spellings are the same identity and neither needs a lookup.
 ROOT_USERS = frozenset({"", "0", "0:0", "root", "root:root"})
-
-#: `${VAR}` in an agent overlay value, referring to the service's own declared value.
-_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 class PlanError(ValueError):
@@ -69,18 +65,33 @@ class ImageConfigSource(Protocol):
 
 
 @dataclass(frozen=True)
-class AgentOverlay:
-    """Process-level environment applied to `services` (default: the agent service).
+class EnvironmentResources:
+    """The size of a service whose task declares none: one run's own default."""
 
-    `${VAR}` in a value refers to the service's resolved value, so `PATH=/x:${PATH}` extends what
-    the service already has, whether the task declared it or the image did.
-    """
+    cpus: float = 1
+    memory_mb: int = 2048
 
-    env: Mapping[str, str] = field(default_factory=dict)
-    services: frozenset[str] | None = None
+    def __post_init__(self) -> None:
+        if not self.cpus > 0 or self.memory_mb <= 0:
+            raise ValueError("default resources need cpus > 0 and memory_mb > 0")
+
+    def resources(self) -> Resources:
+        return Resources(cpu=cpu(self.cpus), memory=memory(f"{self.memory_mb}Mi"))
+
+    def for_services(self, declared: Mapping[str, Mapping[str, str]]) -> dict[str, Resources]:
+        """Each service at the size its task declares, else this default.
+
+        Takes the declarations rather than a `Project` so that a caller holding a config stays free of the
+        Compose model.
+        """
+        default = self.resources()
+        return {
+            name: Resources(cpu=values.get("cpu", default.cpu), memory=values.get("memory", default.memory))
+            for name, values in declared.items()
+        }
 
 
-NO_OVERLAY = AgentOverlay()
+DEFAULT_RESOURCES = EnvironmentResources()
 
 
 def plan_task(
@@ -89,7 +100,6 @@ def plan_task(
     *,
     configs: ImageConfigSource,
     resources: Mapping[str, Resources],
-    overlay: AgentOverlay = NO_OVERLAY,
 ) -> TrialPlan:
     """Resolve `task` from `task_dir` into a validated `TrialPlan`. Pure apart from `configs`,
     which reads a registry."""
@@ -110,13 +120,6 @@ def plan_task(
     layout = classify(project.services, _is_file(task_dir, prefix))
     # `svc.environment` includes `env_file` and overrides the image's own ENV.
     env = {name: {**meta[name].env, **svc.environment} for name, svc in project.services.items()}
-    if overlay.env or overlay.services is not None:
-        targets = overlay.services if overlay.services is not None else frozenset({MAIN})
-        unknown = targets - set(project.services)
-        if unknown:
-            raise PlanError(f"{task.name}: agent overlay names services the task does not define: {sorted(unknown)}")
-        for name in targets:
-            env[name] = _overlay(env[name], overlay.env)
 
     plan = TrialPlan(
         task=task.name,
@@ -140,7 +143,7 @@ def plan_task(
             for name, svc in project.services.items()
             if any(not project.networks[net].internal for net in svc.networks)
         ),
-        offline=task.offline,
+        external=task.external,
     )
     _check_sources(task, plan)
     try:
@@ -227,13 +230,6 @@ def _meta(service: str, svc: Service, configs: ImageConfigSource) -> tuple[str, 
         parse_config({**config, "User": f"{uid}:{gid}"}),
         non_root_image_user=image_user if image_user not in ROOT_USERS else None,
     )
-
-
-def _overlay(env: Mapping[str, str], overlay: Mapping[str, str]) -> dict[str, str]:
-    out = dict(env)
-    for key, value in overlay.items():
-        out[key] = _REFERENCE.sub(lambda m: env.get(m.group(1), ""), value)
-    return out
 
 
 def _unit(

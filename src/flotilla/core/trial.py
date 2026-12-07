@@ -9,12 +9,11 @@ from dataclasses import dataclass
 
 from flotilla.core import labels, network, process, volumes
 from flotilla.core.reaper import Reaper
-from flotilla.core.waiting import Expired, run_all, wait_running, within
+from flotilla.core.waiting import run_all, wait_running
 from flotilla.models.plan import TrialPlan, TrialVolume
 from flotilla.platform.base import (
     Clock,
     ErrorCategory,
-    ExternalPolicy,
     FlotillaError,
     InstanceHandle,
     InstanceSpec,
@@ -33,17 +32,9 @@ RECREATE_DELAYS_S = (30.0, 60.0, 120.0, 240.0)
 
 @dataclass(frozen=True)
 class TrialSettings:
-    """`[timeouts]` and the deployment parameters used by a trial."""
+    """The platform-side settings of a trial. One budget, the task's `build_timeout_sec`, bounds its opening."""
 
-    external: ExternalPolicy  # caller egress policy `[network] external`
     ttl_s: int = 6 * 3600  # platform TTL per instance; capped at the deployment max_ttl_seconds
-    create_timeout_s: float = 600.0
-    pending_timeout_s: float | None = None  # per instance: replace one still pending after this long
-    connect_timeout_s: float = 120.0
-    upload_timeout_s: float = 300.0
-    prepare_timeout_s: float = 600.0
-    start_slack_s: float = 120.0
-    start_max_s: float = 1800.0
     process_poll_s: float = 2.0
 
 
@@ -104,19 +95,19 @@ class Trial:
         return dict(self._handles)
 
     async def start(self) -> Ready:
+        """The five steps of design 3.5. The caller bounds all of them with one budget: each step runs until it
+        runs out, and a step that does is reported as the one that used it."""
         s = self._settings
         seeded = [volume for volume in self._plan.volumes if volume.copy_from is not None]
         if seeded:
-            await self._stage("prepare", s.prepare_timeout_s, lambda: run_all(self._seed(v) for v in seeded))
-        await self._stage("create", s.create_timeout_s, self._create_all)
+            await self._stage("prepare", lambda: run_all(self._seed(v) for v in seeded))
+        await self._stage("create", self._create_all)
         members = dict(self._handles)
-        await self._stage("connect", s.connect_timeout_s, lambda: self._platform.connect(members, self._topology))
+        await self._stage("connect", lambda: self._platform.connect(members, self._topology))
         if any(u.uploads for u in self._plan.units.values()):
-            await self._stage("upload", s.upload_timeout_s, self._upload)
-        start_timeout = process.start_timeout(self._plan, slack_s=s.start_slack_s, cap_s=s.start_max_s)
+            await self._stage("upload", self._upload)
         await self._stage(
             "start",
-            start_timeout,
             lambda: process.start_all(
                 self._platform, self._clock, self._plan, self._handles, poll_interval_s=s.process_poll_s
             ),
@@ -132,19 +123,11 @@ class Trial:
         """Completed stage durations, including failed stages."""
         return dict(self._timings)
 
-    async def _stage[T](self, stage: Stage, timeout: float, run: Callable[[], Awaitable[T]]) -> T:
-        """Run under the `stage` timeout; a timeout raises `transient` for the stage, and an error that carries
-        no stage yet is attributed to it."""
+    async def _stage[T](self, stage: Stage, run: Callable[[], Awaitable[T]]) -> T:
+        """Run one step of the open, timed, with an error that carries no stage yet attributed to it."""
         began = self._clock.monotonic()
         try:
-            return await within(self._clock, timeout, run())
-        except Expired as exc:
-            raise FlotillaError(
-                f"{stage} stage exceeded {timeout}s",
-                stage=stage,
-                category=ErrorCategory.TRANSIENT,
-                retryable=True,
-            ) from exc
+            return await run()
         except FlotillaError as exc:
             raise at_stage(exc, stage) from exc
         finally:
@@ -221,9 +204,7 @@ class Trial:
         """Create the unit and wait until it runs; its main process starts later (`process.start_all`)."""
         handle = await self._reaper.create(self._trial_id, unit, self._specs[unit])
         self._handles[unit] = handle
-        await wait_running(
-            self._platform, self._clock, handle.iid, stage="create", pending_limit_s=self._settings.pending_timeout_s
-        )
+        await wait_running(self._platform, self._clock, handle.iid, stage="create")
 
     def _spec(self, unit: str) -> InstanceSpec:
         u = self._plan.units[unit]
@@ -239,7 +220,7 @@ class Trial:
             resources=u.resources,
             requirements=u.requirements,
             mounts=volumes.unit_volumes(self._plan, unit, launch_id=self._launch_id, trial_id=self._trial_id),
-            external=network.egress(self._plan, unit, network.NONE if self._plan.offline else self._settings.external),
+            external=network.egress(self._plan, unit, self._plan.external),
             privileged=u.privileged,
             devices=u.devices,
             security=u.security,

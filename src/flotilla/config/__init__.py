@@ -1,4 +1,4 @@
-"""Deployment configuration, explicit policy validation, and runtime settings.
+"""Deployment configuration: the platform, its backend, its storage and the platform facts a request is built around.
 
 The `[section]` tables live in `flotilla.config.sections`; the built-in backend's settings and
 class live with the backend in `flotilla.platform.opensandbox`. This module holds the platform
@@ -10,34 +10,27 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import Field, ValidationError, model_validator
 
-from flotilla.backends import BUILTIN, Backend, BackendSettings
+from flotilla.backends import BUILTIN, Backend, BackendSettings, Pacing
+from flotilla.compose.plan_task import DEFAULT_RESOURCES, EnvironmentResources
 from flotilla.config.sections import (
-    AgentOverlay,
     ConfigError,
-    Limits,
-    Network,
     PlatformFacts,
     Process,
     Reaper,
     Registry,
-    Resource,
-    ResourceDefaults,
     Runtime,
     Storage,
     StorageSandbox,
-    TaskResources,
-    Timeouts,
     Transfer,
     _Model,
 )
 from flotilla.core.labels import ROLE, ROLE_STORAGE
-from flotilla.core.reaper import ReaperSettings
 from flotilla.core.runtime import MonitorSettings
 from flotilla.core.trial import TrialSettings
 from flotilla.platform.base import (
@@ -81,16 +74,10 @@ class PlatformConfig(_Model):
     inputs: dict[str, Storage] = Field(default_factory=dict)
     platform: PlatformFacts = PlatformFacts()
     registry: Registry = Registry()
-    network: Network = Network()
-    runtime_params: dict[str, str] = Field(default_factory=dict)
-    agent_overlay: AgentOverlay = AgentOverlay()
     runtime: Runtime = Runtime()
-    limits: Limits = Limits()
-    timeouts: Timeouts = Timeouts()
     process: Process = Process()
     transfer: Transfer = Transfer()
     reaper: Reaper = Reaper()
-    resources: ResourceDefaults = ResourceDefaults()
 
     @model_validator(mode="after")
     def _timing_against_platform(self) -> PlatformConfig:
@@ -112,18 +99,30 @@ class PlatformConfig(_Model):
     @model_validator(mode="before")
     @classmethod
     def _removed(cls, data: Any) -> Any:
-        if isinstance(data, Mapping) and "preparation" in data:
-            raise ValueError(
-                "[preparation] was removed: open no longer builds images. Move timeout_s to runtime.startup_timeout_s"
-            )
-        if isinstance(data, Mapping) and "storage_sandbox" in data:
-            raise ValueError("[storage_sandbox] moved to [storage.sandbox]: it is the work storage's driver config")
-        if isinstance(data, Mapping) and "datasets" in data:
-            raise ValueError(
-                "[datasets] was removed: task files are read from the task directory the run names and "
-                "uploaded into each sandbox, so nothing is published or mounted per dataset. Pass the "
-                "task directory (or dataset root) to the run or `flotilla inspect` instead"
-            )
+        if not isinstance(data, Mapping):
+            return data
+        moved = {
+            "preparation": "removed: open no longer builds images; a task's [environment].build_timeout_sec is the "
+            "budget for opening its group",
+            "storage_sandbox": "moved to [storage.sandbox]: it is the work storage's driver config",
+            "datasets": "removed: task files are read from the task directory the run names and uploaded into each "
+            "sandbox, so nothing is published or mounted per dataset; pass the task directory (or dataset root) to "
+            "the run or flotilla inspect instead",
+            "network": "removed: what a public phase reaches is the task's [environment].allowed_hosts, set per run "
+            "through the run config's overrides (environment / agent / verifier: network_mode = allowlist, "
+            "allowed_hosts = [...])",
+            "resources": "removed: a service's default size is a run setting (RunConfig.default_resources); "
+            "per-service sizes are the task's own, the run's resources map, or its overrides for environment",
+            "limits": "removed: the caller controls concurrency, and the backend paces its own API calls in its own "
+            "table: opensandbox create, reap and exec",
+            "timeouts": "removed: one budget bounds the whole open (the task's [environment].build_timeout_sec); "
+            "teardown is runtime.close_timeout_s",
+            "agent_overlay": "removed: nothing adds an agent's environment from the deployment; write it in the task "
+            "or in the run config's overrides",
+            "runtime_params": "removed: interpolation values are per run (RunConfig.params)",
+        }
+        if removed := sorted(set(data) & set(moved)):
+            raise ValueError(f"[{removed[0]}] {moved[removed[0]]}")
         return data
 
     @model_validator(mode="after")
@@ -208,7 +207,13 @@ class PlatformConfig(_Model):
         """
         return backend_of(self.backend).image_configs(self.backend_settings, self)
 
-    def plan_for(self, task: HarborTask, task_dir: Path, configs: ImageConfigSource) -> TrialPlan:
+    def plan_for(
+        self,
+        task: HarborTask,
+        task_dir: Path,
+        configs: ImageConfigSource,
+        default_resources: EnvironmentResources = DEFAULT_RESOURCES,
+    ) -> TrialPlan:
         """Resolve one task from `task_dir` into the plan `open` would run, under this deployment's shape.
 
         The one place a task directory becomes a trial plan: `Deployment.plan_environment`, the
@@ -219,21 +224,16 @@ class PlatformConfig(_Model):
 
         Reads image configs through `configs` and nothing else remote. Pure otherwise, and
         synchronous, so a caller can plan a whole dataset before spending a sandbox on any of it.
+        `default_resources` sizes every service whose task declares none; the caller's.
         """
-        from flotilla.compose.plan_task import AgentOverlay as TaskOverlay
         from flotilla.compose.plan_task import plan_task
 
         declared = {name: svc.resources for name, svc in task.project.services.items()}
-        overlay = self.agent_overlay
         return plan_task(
             task,
             task_dir,
             configs=configs,
-            resources=self.resources.for_services(task.name, declared),
-            overlay=TaskOverlay(
-                env=overlay.env,
-                services=None if overlay.services is None else frozenset(overlay.services),
-            ),
+            resources=default_resources.for_services(declared),
         )
 
     def platform_capabilities(self) -> Capabilities:
@@ -252,7 +252,7 @@ class PlatformConfig(_Model):
             link=True,
             link_udp=True,
             link_max_members=facts.link_max_members,
-            external_forms=frozenset({"none", "any", "allowlist"}),
+            external_forms=frozenset({"none", "any", "allowlist"}),  # the backend narrows this
             shared_volume=True,
             privileged=True,
             devices=frozenset(DEVICES),
@@ -275,13 +275,15 @@ class PlatformConfig(_Model):
             raise ConfigError([f"environment variable {name} is not set (platform credential)"])
         return value
 
-    def build_platform(
-        self, *, clock: Clock, caps: Capabilities, command_gate: Callable[[], Awaitable[None]] | None = None
-    ) -> Platform:
+    def build_platform(self, *, clock: Clock, caps: Capabilities) -> Platform:
         """Construct the selected backend's platform client; the caller owns it and calls `aclose()`."""
         return backend_of(self.backend).build(
-            self.backend_settings, self, clock=clock, credential=self.credential(), caps=caps, command_gate=command_gate
+            self.backend_settings, self, clock=clock, credential=self.credential(), caps=caps, pacing=self.pacing()
         )
+
+    def pacing(self) -> Pacing:
+        """The pace the selected backend gives its own API calls."""
+        return backend_of(self.backend).pacing(self.backend_settings)
 
     def work_storage(self, platform: Platform, clock: Clock, *, labels: Mapping[str, str]) -> SandboxStorage:
         """The work storage, its file operations run in storage sandboxes carrying `labels` (with the storage role).
@@ -290,27 +292,9 @@ class PlatformConfig(_Model):
         settings = None if sandbox is None else SandboxSettings(image=sandbox.image, ttl_s=sandbox.ttl_s)
         return SandboxStorage(WORK_ROOT, platform, clock, settings, labels={**labels, ROLE: ROLE_STORAGE})
 
-    def reaper_settings(self) -> ReaperSettings:
-        return ReaperSettings(
-            create_rate=self.limits.create_rate,
-            create_concurrency=self.limits.create_concurrency,
-            create_request_timeout_s=self.timeouts.create_request,
-            close_timeout_s=self.timeouts.close,
-        )
-
     def trial_settings(self) -> TrialSettings:
-        t = self.timeouts
-        return TrialSettings(
-            external=self.network.policy(),
-            ttl_s=self.reaper.trial_ttl,
-            create_timeout_s=t.create,
-            pending_timeout_s=t.pending,
-            connect_timeout_s=t.connect,
-            upload_timeout_s=t.upload,
-            prepare_timeout_s=t.prepare,
-            start_max_s=t.start_max,
-            process_poll_s=self.process.poll_interval,
-        )
+        """The platform-side settings a trial runs with; the open budget and each phase's egress come from the task."""
+        return TrialSettings(ttl_s=self.reaper.trial_ttl, process_poll_s=self.process.poll_interval)
 
     def monitor_settings(self) -> MonitorSettings:
         # Renewal timing is clamped to the TTL cap once, in the Monitor.
@@ -369,10 +353,8 @@ def backend_of(name: str) -> Backend[Any]:
 
 __all__ = [
     "BACKENDS",
-    "AgentOverlay",
     "ConfigError",
-    "Limits",
-    "Network",
+    "EnvironmentResources",
     "OpenSandbox",
     "OpenSandboxBackend",
     "OpenSandboxNetwork",
@@ -381,13 +363,9 @@ __all__ = [
     "Process",
     "Reaper",
     "Registry",
-    "Resource",
-    "ResourceDefaults",
     "Runtime",
     "Storage",
     "StorageSandbox",
-    "TaskResources",
-    "Timeouts",
     "Transfer",
     "backend_of",
 ]

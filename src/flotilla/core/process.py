@@ -294,23 +294,3 @@ class _Runner:
             gate.fail(exc)
             raise
         gate.open()
-
-
-def start_timeout(plan: TrialPlan, *, slack_s: float = 120.0, cap_s: float = 1800.0) -> float:
-    """Start stage timeout: the longest sum of healthcheck durations along a dependency chain plus `slack_s`, capped
-    at `cap_s`.
-
-    A single healthcheck's maximum duration is estimated as `start_period + (retries + 1) * (interval + timeout)`.
-    Readiness requires all healthchecks to pass, so take the longest chain over all services, not just dependencies.
-    """
-    longest: dict[str, float] = {}
-
-    def chain(name: str) -> float:
-        if name not in longest:
-            hc = plan.units[name].healthcheck
-            own = 0.0 if hc is None else hc.start_period_s + (hc.retries + 1) * (hc.interval_s + hc.timeout_s)
-            deps = [d for d in plan.depends_on.get(name, {}) if d in plan.units]
-            longest[name] = own + max((chain(d) for d in deps), default=0.0)
-        return longest[name]
-
-    return min(cap_s, max(chain(u) for u in plan.units) + slack_s)

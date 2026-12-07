@@ -60,7 +60,7 @@ async def test_shared_task_collects_and_verifies_in_main(
     out = tmp_path / "out"
     task = definition(path)
     async with Flotilla(config=cfg) as fleet:
-        main = await fleet.open(planned_task(path, cfg, environments=task_environments)["main"])
+        main = await fleet.open(planned_task(path, environments=task_environments)["main"])
         (agent_iid,) = units(platform)
         answer = harness.leave_answer(agent_iid)
         await harbor_collect(task, main, out)
@@ -85,7 +85,7 @@ async def test_separate_task_stops_main_then_verifies_with_the_artifacts(
     out = tmp_path / "out"
     task = definition(path)
     async with Flotilla(config=cfg) as fleet:
-        plans = planned_task(path, cfg, environments=task_environments)
+        plans = planned_task(path, environments=task_environments)
         main = await fleet.open(plans["main"])
         (agent_iid,) = units(platform)
         answer = harness.leave_answer(agent_iid)
@@ -113,7 +113,7 @@ async def test_tests_that_write_no_reward_are_infra(
     path = prepared_source(tmp_path, name="silent", verifier=False, shared_verifier=True)
     task = definition(path)
     async with Flotilla(config=cfg) as fleet:
-        main = await fleet.open(planned_task(path, cfg, environments=task_environments)["main"])
+        main = await fleet.open(planned_task(path, environments=task_environments)["main"])
         with pytest.raises(Infra, match="No reward file"):
             await harbor_verify(task, main, tmp_path / "out", timeout=30)
         await main.release()
@@ -144,7 +144,7 @@ async def separate_verify(
     out = tmp_path / "out"
     task = definition(path)
     async with Flotilla(config=cfg) as fleet:
-        plans = planned_task(path, cfg, environments=task_environments)
+        plans = planned_task(path, environments=task_environments)
         main = await fleet.open(plans["main"])
         (agent_iid,) = units(platform)
         harness.leave_answer(agent_iid)
@@ -240,7 +240,7 @@ async def test_reward_files_are_parsed_by_harbor(
     path = prepared_source(tmp_path, name="rewards", verifier=False, shared_verifier=True)
     task = definition(path)
     async with Flotilla(config=cfg) as fleet:
-        main = await fleet.open(planned_task(path, cfg, environments=task_environments)["main"])
+        main = await fleet.open(planned_task(path, environments=task_environments)["main"])
         if expected is None:
             with pytest.raises(Infra):
                 await harbor_verify(task, main, tmp_path / "out", timeout=30)
@@ -276,7 +276,7 @@ async def test_ordinary_task_grades_real_evidence(
         'if [ "$qty" = 2 ]; then score=1; else score=0; fi\nprintf "%s\\n" "$score" > logs/verifier/reward.txt\n'
     )
     task = load_definition(path, params={})
-    plans = planned_task(path, cfg, environments=task_environments)
+    plans = planned_task(path, environments=task_environments)
     out = tmp_path / "trial"
     async with Flotilla(config=cfg) as fleet:
         group = await fleet.open(plans["main"])
@@ -310,7 +310,7 @@ async def test_unbound_placeholders_are_refused_before_the_host_environment_is_r
     path = prepared_source(tmp_path, name="unbound", verifier=False, shared_verifier=True)
     task = definition(path)
     async with Flotilla(config=cfg) as fleet:
-        main = await fleet.open(planned_task(path, cfg, environments=task_environments)["main"])
+        main = await fleet.open(planned_task(path, environments=task_environments)["main"])
         task.config.verifier.env = {"TOKEN": "${FLOTILLA_FAKE_HOST_VALUE}"}
         with pytest.raises(ValueError, match="unbound"):
             await harbor_verify(task, main, tmp_path / "out", timeout=30)

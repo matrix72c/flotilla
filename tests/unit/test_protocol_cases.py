@@ -20,7 +20,6 @@ from flotilla.models.platform import ExternalPolicy, InstanceHandle, InstanceSpe
 from flotilla.models.task import ActorSpec
 from flotilla.platform.base import ErrorCategory, FlotillaError
 from flotilla.runtime.environment import Service
-from flotilla.runtime.types import AdmissionTimeout
 from flotilla.testing.harbor_local import attach_local_files
 from flotilla.testing.harness import Command, ScriptedHarness, Step, WaitFor, Write
 from flotilla.testing.planning import APP, FakeConfigs
@@ -468,10 +467,7 @@ async def test_builtin_scripts_need_the_agent_service(case: Case) -> None:
 
 
 async def test_phase_network_policy(case: Case) -> None:
-    # The environment is declared no-network; the Actors' phase is public, under a deployment that allows any.
-    cfg = case.deployment.config
-    case.deployment = Deployment(cfg.model_copy(update={"network": cfg.network.model_copy(update={"external": "any"})}))
-    case.deployment._image_configs = FakeConfigs()
+    # The environment is declared no-network; the Actors' phase is public, which the fake platform can express.
     case.edit("task.toml", "[verifier]", '[agent]\nnetwork_mode = "public"\n\n[verifier]')
     switches: list[tuple[bool, str, str]] = []
     set_egress = case.platform.set_egress
@@ -542,14 +538,14 @@ async def test_flow_error_is_the_flow(case: Case) -> None:
     assert (v["status"], v["phase"], v["origin"], v["retryable"]) == ("infra", "environment", "flow", False)
 
 
-async def test_a_group_the_platform_does_not_admit_is_the_platform(case: Case) -> None:
-    async def no_slot(*args: Any, **kwargs: Any) -> None:
-        raise AdmissionTimeout("no admission slot within 600s: active=64/64")
+async def test_a_group_the_platform_refuses_for_quota_is_the_platform(case: Case) -> None:
+    async def no_quota(*args: Any, **kwargs: Any) -> None:
+        raise FlotillaError("quota exhausted", category=ErrorCategory.TRANSIENT, retryable=True)
 
-    case.patch.setattr("flotilla.flow.run._open", no_slot)
+    case.patch.setattr("flotilla.flow.run._open", no_quota)
     v = await case.play()
     infra(v, "environment", "platform")
-    assert v["retryable"] and v["reason"] == "no admission slot within 600s: active=64/64"
+    assert v["retryable"] and v["reason"] == "FlotillaError: quota exhausted"
 
 
 async def test_the_flow_stops_what_a_timed_out_harness_left_running(case: Case) -> None:

@@ -10,9 +10,8 @@ import pytest
 
 from flotilla.compose.model import ImageMeta
 from flotilla.compose.normalize import normalize
-from flotilla.compose.plan_task import PlanError, synthesize_command
+from flotilla.compose.plan_task import EnvironmentResources, PlanError, synthesize_command
 from flotilla.compose.task import load_task
-from flotilla.config import ResourceDefaults
 from flotilla.core.admission import admission_errors
 from flotilla.inspect import scan
 from flotilla.platform.base import Capabilities
@@ -100,25 +99,14 @@ def test_tmpfs_is_not_derived_without_approximating_container_identity(tmp_path:
     assert names == {"agent-alias": frozenset({"main"}), "main": frozenset({"main"})}
 
 
-def test_resource_precedence_and_harbor_declaration(tmp_path: Path) -> None:
+def test_declared_resources_reach_the_plan_unchanged(tmp_path: Path) -> None:
     path = _task(tmp_path, "resources", compose=f"services:\n  main:\n    image: {APP}\n")
     (path / "task.toml").write_text("[environment]\ncpus=8\nmemory_mb=16384\n")
     task = load_task(path)
     assert task.project.services["main"].resources == {"cpu": "8", "memory": "16384Mi"}
-    config = ResourceDefaults.model_validate(
-        {
-            "default": {"cpu": "1", "memory": "1Gi"},
-            "services": {"main": {"cpu": "2", "memory": "2Gi"}},
-            "tasks": {"resources": {"services": {"main": {"cpu": "4", "memory": "4Gi"}}}},
-        }
-    )
-    declared = {name: svc.resources for name, svc in task.project.services.items()}
-    # The deployment's task-scoped policy wins over what the task declares.
-    assert config.for_services(task.name, declared)["main"].cpu == "4"
-    assert config.for_services(task.name, declared)["main"].memory == "4Gi"
-    assert config.effective("other", "db", {"cpu": "8"}) == {"cpu": "8", "memory": "1Gi"}
-    # With no policy for this task, the declaration is what the plan runs with.
-    assert plan(task, resources=ResourceDefaults()).units["main"].resources.cpu == "8"
+    assert plan(task).units["main"].resources.cpu == "8"
+    sized = plan(task, resources=EnvironmentResources(cpus=2, memory_mb=1024))
+    assert sized.units["main"].resources.cpu == "8"  # a default only fills in what the task leaves unset
 
 
 def test_a_named_identity_is_refused_rather_than_looked_up_in_the_image(tmp_path: Path) -> None:
@@ -133,25 +121,16 @@ def test_a_named_identity_is_refused_rather_than_looked_up_in_the_image(tmp_path
     assert unit.non_root_image_user == "1000:1000" and unit.context.uid == 123
 
 
-def test_resource_policy_is_task_scoped() -> None:
-    base = ResourceDefaults()
-    other = ResourceDefaults.model_validate(
-        {"tasks": {"different": {"services": {"db": {"cpu": "8", "memory": "8Gi"}}}}}
-    )
-    assert base.effective("mine", "db", {}) == other.effective("mine", "db", {})
-    assert base.effective("different", "db", {}) != other.effective("different", "db", {})
-
-
 def test_client_configuration_snapshot_cannot_be_mutated_via_public_accessor() -> None:
+    from pydantic import ValidationError
+
     from flotilla import Flotilla
     from flotilla.testing.config import config
 
-    original = config(runtime_params={"TOKEN": "original"})
-    fleet = Flotilla(config=original)
-    original.runtime_params["TOKEN"] = "changed"
-    snapshot = fleet.config
-    snapshot.runtime_params["TOKEN"] = "also-changed"
-    assert fleet.config.runtime_params["TOKEN"] == "original"
+    fleet = Flotilla(config=config())
+    with pytest.raises(ValidationError):
+        fleet.config.transfer.scratch_dir = "/elsewhere"
+    assert fleet.config.transfer.scratch_dir == "/tmp"
 
 
 def test_rl_corpus_memory_alias_is_applied_not_silently_defaulted(tmp_path: Path) -> None:

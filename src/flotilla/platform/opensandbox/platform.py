@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import httpx
 
+from flotilla.backends import DEFAULT_PACING, Pacing
 from flotilla.platform.base import Capabilities, Clock
 from flotilla.platform.opensandbox.base import (
     API_VERSION,
@@ -33,6 +34,7 @@ from flotilla.platform.opensandbox.http import DEFAULT_RETRY, Http, RetryPolicy
 from flotilla.platform.opensandbox.lifecycle import Lifecycle, SandboxApi
 from flotilla.platform.opensandbox.main import MainProcesses
 from flotilla.platform.opensandbox.network import Network, NetworkSettings
+from flotilla.platform.opensandbox.pacing import Gated
 from flotilla.platform.opensandbox.storage import StorageSettings
 
 
@@ -51,7 +53,8 @@ class OpenSandboxPlatform(Lifecycle, MainProcesses, Execution, Files, Network):
         filesystem: FilesystemSettings = UPSTREAM_FILESYSTEM,
         execd: ExecdSettings | None = None,
         workload_http: Callable[[str], Http] | None = None,
-        command_gate: Callable[[], Awaitable[None]] | None = None,
+        clock: Clock,
+        pacing: Pacing = DEFAULT_PACING,
         extensions: Mapping[str, Any] | None = None,
         privileged_extensions: Mapping[str, Any] | None = None,
         create_fields: Mapping[str, Any] | None = None,
@@ -83,7 +86,9 @@ class OpenSandboxPlatform(Lifecycle, MainProcesses, Execution, Files, Network):
         self._api = api
         self._execd_http = execd_http
         self._workload_http = workload_http or execd_http
-        self._command_gate = command_gate
+        self._create_gate = Gated(clock, pacing.create.rate, pacing.create.concurrency)
+        self._delete_gate = Gated(clock, None, pacing.reap.concurrency)
+        self._command_gate = Gated(clock, pacing.exec.rate, pacing.exec.concurrency)
         self._settings = settings
         self._storage = storage
         self._inputs = dict(inputs or {})
@@ -127,10 +132,10 @@ def build(
     transport: httpx.AsyncBaseTransport | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
     execd_port: int = EXECD_PORT,
-    create_timeout_s: float | None = None,
     timeout: httpx.Timeout = DEFAULT_TIMEOUT,
     max_connections: int = DEFAULT_MAX_CONNECTIONS,
-    command_gate: Callable[[], Awaitable[None]] | None = None,
+    create_request_timeout_s: float | None = None,
+    pacing: Pacing = DEFAULT_PACING,
 ) -> OpenSandboxPlatform:
     """Assemble the default server proxy mode: control plane, maintenance commands, and long user commands each get
     their own pool; execd goes via the `/sandboxes/{id}/proxy/{port}` prefix. Call `aclose()` when done.
@@ -183,8 +188,9 @@ def build(
         create_fields=create_fields,
         group_extension=group_extension,
         volume_ownership=volume_ownership,
-        create_timeout_s=create_timeout_s,
+        clock=clock,
+        create_timeout_s=create_request_timeout_s,
         workload_http=lambda iid: proxied(workload, iid),
-        command_gate=command_gate,
+        pacing=pacing,
         close=close,
     )

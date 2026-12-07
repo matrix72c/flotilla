@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from flotilla._version import __version__
-from flotilla.deployment import DatasetPeak, Deployment, TaskValidation
+from flotilla.compose.plan_task import EnvironmentResources
+from flotilla.deployment import Deployment, TaskValidation
 from flotilla.models.plan import TrialPlan
 from flotilla.models.platform import (
     CommandBusy,
@@ -15,26 +16,16 @@ from flotilla.models.platform import (
 )
 from flotilla.runtime.client import Flotilla
 from flotilla.runtime.environment import Environment, Process, Service
-from flotilla.runtime.types import (
-    AdmissionTimeout,
-    CleanupError,
-    CleanupReport,
-    EnvironmentInfo,
-    OpenOptions,
-    ResourceReservation,
-    RuntimeEvent,
-    ServiceInfo,
-)
+from flotilla.runtime.types import CleanupError, CleanupReport, EnvironmentInfo, OpenOptions, RuntimeEvent, ServiceInfo
 
 __all__ = [
-    "AdmissionTimeout",
     "CleanupError",
     "CleanupReport",
     "CommandBusy",
-    "DatasetPeak",
     "Deployment",
     "Environment",
     "EnvironmentInfo",
+    "EnvironmentResources",
     "ErrorCategory",
     "ExecOutcomeUnknown",
     "ExecResult",
@@ -43,7 +34,6 @@ __all__ = [
     "OpenOptions",
     "Process",
     "ProcessStatus",
-    "ResourceReservation",
     "RuntimeEvent",
     "Service",
     "ServiceInfo",

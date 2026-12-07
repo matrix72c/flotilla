@@ -232,12 +232,15 @@ class Lifecycle(_State):
         body["metadata"] = {**spec.labels, "flotilla/create-id": secrets.token_hex(8)}
         key = _label_key(body["metadata"])
         self._pending[key] = unit  # record first: recover by labels if the response is lost
+        await self._create_gate.acquire()
         try:
             iid = await self._api.create(body, timeout=self._create_timeout_s)
         except FlotillaError as exc:
             if exc.category is not ErrorCategory.TRANSIENT:
                 self._pending.pop(key, None)  # platform explicitly rejected: no instance, nothing to reconcile
             raise
+        finally:
+            self._create_gate.release()
         self._units[iid] = self._pending.pop(key, unit)
         return InstanceHandle(iid=iid)
 
@@ -283,7 +286,11 @@ class Lifecycle(_State):
         return state
 
     async def delete(self, iid: str) -> None:
-        await self._api.delete(iid)
+        await self._delete_gate.acquire()
+        try:
+            await self._api.delete(iid)
+        finally:
+            self._delete_gate.release()
         self._forget(iid)
 
     async def list(self, labels: Mapping[str, str]) -> list[InstanceState]:

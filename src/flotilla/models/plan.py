@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from flotilla.models.filesystem import RESERVED_MOUNTS, overlaps, validate_mounts
-from flotilla.models.platform import Sandbox, SharedVolume
+from flotilla.models.platform import ANY_EXTERNAL, ExternalPolicy, Sandbox, SharedVolume
 
 Condition = Literal["service_started", "service_healthy", "service_completed_successfully"]
 
@@ -129,10 +129,10 @@ class TrialPlan:
     networks: Mapping[str, Network] = field(default_factory=dict)
     depends_on: Mapping[str, Mapping[str, Dependency]] = field(default_factory=dict)
     volumes: tuple[TrialVolume, ...] = ()
-    external_units: frozenset[str] = frozenset()  # units granted external access by caller policy
-    #: The environment declares `network_mode = "no-network"`: every unit opens with no egress, and only
-    #: `set_internet` gives the units in `external_units` the caller's policy.
-    offline: bool = False
+    #: Units granted external access: those on at least one non-internal network.
+    external_units: frozenset[str] = frozenset()
+    #: The egress the group opens with (`[environment]`); a phase policy switches it with `set_egress`.
+    external: ExternalPolicy = ANY_EXTERNAL
     # Caller-owned storage: never prepared, seeded, chowned, or deleted by the trial.
     external_mounts: Mapping[str, tuple[SharedVolume, ...]] = field(default_factory=dict)
 

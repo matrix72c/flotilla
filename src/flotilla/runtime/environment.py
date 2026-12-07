@@ -20,6 +20,7 @@ from flotilla.platform.base import (
     ExecAttempt,
     ExecOutcomeUnknown,
     ExecResult,
+    ExternalPolicy,
     FlotillaError,
     ProcessSpec,
     ProcessStatus,
@@ -59,9 +60,9 @@ class Environment:
 
         return await self._client._call(get)
 
-    async def set_internet(self, enabled: bool) -> None:
-        """Restore the original external policy or isolate the environment, keeping its peers."""
-        await self._client._call(lambda manager: manager.set_internet(self.id, enabled))
+    async def set_egress(self, policy: ExternalPolicy) -> None:
+        """Give the environment this phase's egress, keeping its peers."""
+        await self._client._call(lambda manager: manager.set_egress(self.id, policy))
 
     async def check(self) -> None:
         await self._client._call(lambda manager: manager.check(self.id))
@@ -87,7 +88,7 @@ class Service:
         # The default is read on the worker's loop: `client.config` is a deep copy of the whole spec.
         await self._env._client._call(
             lambda manager: manager.terminate(
-                self._env.id, self.name, manager.cfg.timeouts.close if timeout is None else timeout
+                self._env.id, self.name, manager.cfg.runtime.close_timeout_s if timeout is None else timeout
             )
         )
 
@@ -124,8 +125,6 @@ class Service:
             async def execute(run: Run) -> ExecResult:
                 assert run.ready is not None
                 budget = manager.cfg.runtime.exec_default_timeout_s if timeout is None else timeout
-                if budget > manager.cfg.limits.exec_timeout:
-                    raise ValueError("command timeout exceeds limits.exec_timeout")
                 handle = run.ready.handles[self.name]
                 queued = time.monotonic()
                 # Waiting for a slot is the unsent phase of the one budget; once sent, the command gets all of it.

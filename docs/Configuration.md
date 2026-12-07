@@ -8,6 +8,8 @@ This page names each field as a bracketed path, the shape the TOML file itself t
 `[opensandbox.network]` is the network table of `[opensandbox]`, and
 `[inputs.<name>]` one entry of the inputs mapping. Durations are in seconds. Validation errors show field paths without echoing input values.
 
+The file describes one platform. What a task or a caller decides -- a service's size, the network a phase may reach, how many environments run at once -- is not here; see [Task flow](Task_Flow.md) and the [runtime API](Runtime_API.md).
+
 ## Fields
 
 ### `backend` and `[backends.<name>]`
@@ -33,14 +35,37 @@ A configuration contains exactly one backend table: `[opensandbox]` for the buil
 | `max_connections` | `100` | HTTP connections per pool. There are three pools: control plane, internal commands (health probes, connecting services), and user commands. Requests beyond this wait in Flotilla; a command's timeout starts when it is sent, not while it waits |
 | `volume_ownership` | `[]` | Instance classes whose create declares `uid`/`gid`/`mode "0755"` on writable volume entries, so the platform creates the mount point owned by the service instead of root: `"ordinary"` for the ordinary runtime, `"privileged"` for the privileged runtime (a privileged service, or one with devices). Requires a platform that accepts the fields for that class; otherwise the create is refused. A class left out sends no fields for its instances, and the trial gives their volumes an owner itself |
 
+The backend paces its own API calls; the runtime adds no limit of its own, and how many environments are open at once is the caller's decision.
+
+`[opensandbox.create]`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `rate` | `5.0` | Create requests per second, process-wide |
+| `concurrency` | `64` | Concurrent create requests |
+| `request_timeout_s` | `60` | One create request. When no response arrives in time (for example, the gateway drops it under load), the sandbox is looked up by its labels and adopted |
+
+`[opensandbox.reap]`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `concurrency` | `16` | Concurrent deletions |
+
+`[opensandbox.exec]`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `rate` | `500.0` | Command requests per second |
+| `concurrency` | `64` | Concurrent commands in task environments. A command waits for a slot within its own `timeout` and fails unsent (`CAPACITY`, retryable) when it passes |
+
 `[opensandbox.network]`:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `link` | `"cidr"` | How services reach each other: `"cidr"` (policies use sandbox IP ranges) or `"sandbox"` (policies use `sandbox:<id>` targets) |
 | `ingress` | `"deployment"` | Use deployment-provided inbound isolation, or opt into `"sandbox"` identity-based ingress rules on platforms supporting that extension. Requires `link = "sandbox"`; never sent by default to upstream OpenSandbox |
-| `sandbox_cidrs` | `[]` | Sandbox address ranges. Required when `link = "cidr"` |
-| `platform_cidrs` | `[]` | Platform infrastructure ranges excluded from `external = "any"`. Required for `external = "any"` with `link = "cidr"` |
+| `sandbox_cidrs` | `[]` | Sandbox address ranges, used when `link = "cidr"` |
+| `platform_cidrs` | `[]` | Platform infrastructure ranges excluded from an `any` egress policy. A policy cannot ask for `any` under `link = "cidr"` unless these are declared |
 | `max_rules` | `4096` | Maximum rules in one network policy |
 
 Filesystem checks run when the explicitly selected backend protocol can express them. An unsupported dialect is `skipped`; behavior that violates the request is `failed`; unavailable tools or an incomplete test are `error`. There is no protocol or runtime fallback. Configuration selects a path but never grants a capability, including `ingress = "sandbox"`.
@@ -62,12 +87,6 @@ Same keys as `[storage]`. Each section declares a named read-only root for exter
 
 Runtime upload is outside Flotilla.
 
-### `[network]`
-
-| Key | Default | Meaning |
-|---|---|---|
-| `external` | `[]` | Outbound access for services on non-internal networks: `[]` (none), a list of IPs, CIDRs, or host names (`*.example.com` allowed), or the string `"any"`. `link = "sandbox"` does not support `"any"` |
-
 ### `[platform]`
 
 Platform properties a request cannot discover. Everything else a platform either does or refuses, and a refusal at create is a better answer than a stored report; what cannot work that way is a number a request has to be built around, where a wrong value refuses nothing and misbehaves later.
@@ -84,7 +103,7 @@ Platform properties a request cannot discover. Everything else a platform either
 | Key | Default | Meaning |
 |---|---|---|
 | `gc_window` | `180` | Time between GC's two observations: a launch listed without units at both is collected. Must exceed `platform.list_visibility_s` |
-| `trial_ttl` | `1800` | Platform TTL of each service sandbox; renewed while the environment is alive. Sandboxes are not renewed during startup, so each is created with at least the open's startup budget plus `renew_before_s` |
+| `trial_ttl` | `1800` | Platform TTL of each service sandbox; renewed while the environment is alive. Sandboxes are not renewed during startup, so each is created with at least the open's budget plus `renew_before_s` |
 | `renew_before_s` | `600` | Renew a service sandbox when this much TTL remains (capped at `trial_ttl / 2`) |
 | `renew_margin_s` | `120` | Safety margin for renewal (capped at half of `renew_before_s`) |
 
@@ -92,43 +111,12 @@ Platform properties a request cannot discover. Everything else a platform either
 
 | Key | Default | Meaning |
 |---|---|---|
-| `startup_timeout_s` | `1800` | Default `OpenOptions.startup_timeout`: from admission until the environment is ready. Queueing is bounded separately |
 | `run_timeout_s` | `21600` | Upper bound for `OpenOptions.lifetime` |
 | `exec_default_timeout_s` | `300` | Command timeout when none is given |
 | `cancel_confirm_timeout_s` | `15` | One budget for confirming that a timed-out or cancelled command stopped |
 | `check_timeout_s` | `60` | Timeout for health and ownership checks. Health is each instance's state and its main process's, as the backend reports them; a platform that does not answer within this budget leaves health unconfirmed (`TRANSIENT`, retryable), not a lost environment |
+| `close_timeout_s` | `60` | Default timeout for releasing one environment, `fleet.drain()` and `fleet.close()` |
 | `exec_output_limit_bytes` | `8388608` | Maximum captured stdout + stderr per command |
-
-### `[limits]`
-
-Set these from measured platform quotas.
-
-| Key | Default | Meaning |
-|---|---|---|
-| `trial_concurrency` | `512` | Maximum concurrent environments per client |
-| `instance_budget` | `4096` | Maximum sandboxes per client, including startup replacement reservations |
-| `create_rate` | `5.0` | Sandbox create requests per second |
-| `create_concurrency` | `64` | Concurrent create requests |
-| `reap_concurrency` | `16` | Concurrent deletions |
-| `exec_rate` | `500.0` | Command requests per second |
-| `exec_concurrency` | `64` | Concurrent commands in task environments. A command waits for a slot within its own `timeout` and fails unsent (`CAPACITY`, retryable) when it passes |
-| `exec_timeout` | `21600` | Maximum timeout accepted for a single command |
-| `admission_timeout` | `3600` | Default `OpenOptions.admission_timeout`: how long an open waits for a `trial_concurrency` / `instance_budget` slot. On expiry it raises `AdmissionTimeout` (a `TimeoutError`) with the current counts; nothing has been created |
-
-### `[timeouts]`
-
-Per-stage startup deadlines. The whole startup, from admission to ready, is also bounded by `OpenOptions.startup_timeout`.
-
-| Key | Default | Stage |
-|---|---|---|
-| `prepare` | `600` | Writing the content of the trial volumes that start with some, before the trial's instances are created |
-| `create` | `600` | Creating all sandboxes |
-| `create_request` | `60` | One create request. When no response arrives in time (for example, the gateway drops it under load), the sandbox is looked up by its labels and adopted. Must be below `create` |
-| `pending` | `300` | One sandbox staying pending. It is deleted and created again once; if the replacement also stays pending, the open fails. An explicit numeric value must be below `create`; the default is off when `create` is not above it. Set to `None` to disable pending replacement |
-| `connect` | `120` | Connecting the services: peer links and name resolution |
-| `upload` | `300` | Uploading a unit's declared task files into its sandbox |
-| `start_max` | `1800` | Upper bound for starting services and waiting for health gates |
-| `close` | `60` | Default timeout for `fleet.drain()` and `fleet.close()` |
 
 `[process].poll_interval` (default `2`) sets how often background process status is polled.
 
@@ -140,24 +128,6 @@ Client-side transfer settings.
 |---|---|---|
 | `scratch_dir` | `"/tmp"` | Scratch directory inside a sandbox for the runtime API's directory transfers (`upload_dir`, `download_dir`), which pack a tar archive: a canonical absolute path that overlaps no reserved mount. A plan's task files are written file by file and do not use it. A read-only-root sandbox ignores it and keeps its scratch in its `/.flotilla` tmpfs, the one writable directory it is sure to have |
 
-### `[resources]`
-
-```python
-resources=ResourceDefaults(
-    default=Resource(cpu="1", memory="2Gi"),            # every service without an explicit setting
-    services={"main": Resource(cpu="2", memory="4Gi")},  # by service name, for every task
-    tasks={                                              # one service of one task
-        "my-task": TaskResources(services={"db": Resource(cpu="4", memory="8Gi")}),
-    },
-)
-```
-
-Precedence, lowest first: `[resources.default]`, resources declared in the Compose file, `[resources.services.*]`, `[resources.tasks.*]`, and finally `OpenOptions.resources` at runtime.
-
-The CPU and memory settings above do not replace the task's `storage_mb`, `gpus`, `gpu_types`, `tpu`
-or `os`. OpenSandbox sends only CPU and memory in its per-instance resource request and runs Linux;
-it does not accept task-specific disk limits, accelerator requests or a non-Linux OS.
-
 ### `[storage.sandbox]`
 
 How the work storage is reached for file operations: each one (seeding a trial volume with content, a `flotilla gc` listing or removal) runs in a storage sandbox, an ordinary instance, `0.5` CPU and `6Gi`, that mounts the work root and is deleted as soon as the operation ends. Only `[storage]` has one; an input root is mounted, never written.
@@ -166,11 +136,3 @@ How the work storage is reached for file operations: each one (seeding a trial v
 |---|---|---|
 | `image` | required for file operations | Storage image by remote digest (`repo@sha256:...`), built with `flotilla.storage_build.build_storage_image`. Without it the work storage still mounts; seeding a volume fails, and `flotilla gc` collects sandboxes only |
 | `ttl_s` | `600` | TTL requested for each storage sandbox: the bound on one whose deletion fails, since it is deleted when its caller is done. Must not exceed `platform.max_ttl_s` when that is declared |
-
-### `runtime_params` and `[agent_overlay]`
-
-| Key | Meaning |
-|---|---|
-| `runtime_params` | Deployment-wide interpolation values for task Compose files, applied when a task is prepared or inspected; a per-call value for the same name wins |
-| `agent_overlay.env` | Environment variables added to the agent service. `${VAR}` refers to the service's original value, e.g. `PATH = "/opt/tools/bin:${PATH}"` |
-| `agent_overlay.services` | Services that receive the overlay instead of only the main service |

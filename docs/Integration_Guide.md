@@ -29,14 +29,12 @@ fleet = deployment.client(on_event=on_event)
 tasks = Path("/srv/datasets/demo")
 sources = sorted(p.parent for p in tasks.rglob("task.toml"))
 plan = deployment.plan(sources[0])          # resolve one task locally; creates nothing
-budget = deployment.setup_budget()          # worst case from create to started services, seconds:
-                                            # the per-phase timeouts' sum, capped by runtime.startup_timeout_s
-peak = deployment.dataset_peak(sources)     # local reservation maxima; creates nothing
 options = OpenOptions(                      # a runtime layer is a read-only mount from an [inputs.<name>] root:
     external_mounts={
         plan.agent: (SharedVolume(key="node/node22", mount_path="/opt/runtime/node", read_only=True, root="runtimes"),)
     },
     request_id="episode-1",
+    startup_timeout=900,                    # one budget for the whole open
 )
 report = await deployment.validate(sources, sandboxes=True, options=lambda role, plan: ...)
 ```
@@ -91,13 +89,7 @@ digests the task's tags resolve to.
 
 ## Budgeting concurrent work
 
-Before opening many environments, compute what they will reserve. This is local and creates nothing:
-
-```python
-per_episode = fleet.reservation(plan).instances  # services x 2: one active generation plus one for retries
-```
-
-A client keeps no sandbox of its own, so episodes are all a worker pool has to size against `limits.instance_budget` and `limits.trial_concurrency`, especially when one episode opens a main and a verifier environment. These are upper bounds computed locally, not a remote quota check. Flotilla also enforces the limits itself: excess opens wait in its admission queue for up to `admission_timeout` and then raise `AdmissionTimeout`. Time spent queued does not count against `startup_timeout`.
+Nothing in a client queues or reserves: every `open` goes to the platform, and a platform refusing for want of quota is that open's failure (a `CAPACITY` `FlotillaError`). The worker pool is what keeps the total inside the platform's quota. Count the instances one episode needs: one per service, plus the storage sandboxes a trial creates, and a second group when the task grades in a separate verifier environment. How fast requests go out is the backend's own pacing, in `[opensandbox.create]`, `[opensandbox.reap]` and `[opensandbox.exec]`.
 
 ## Running an episode
 
@@ -106,11 +98,9 @@ from flotilla import ErrorCategory, ExecOutcomeUnknown, FlotillaError, OpenOptio
 
 options = OpenOptions(
     request_id=episode_id,         # reported in events and env.info() for correlation
-    admission_timeout=3600,        # waiting for a trial_concurrency / instance_budget slot
-    startup_timeout=900,           # from admission until ready
+    startup_timeout=900,           # one budget for the whole open
     lifetime=3600,                 # starts when the environment is ready
     exec_env={"main": {"OPENAI_BASE_URL": proxy_url}},  # added to every command in that service
-    disable_internet=True,
 )
 try:
     env = await fleet.open(plan, options)
@@ -186,7 +176,7 @@ async def test_episode_releases_its_environment(
     (task / "environment").mkdir(parents=True)
     (task / "task.toml").write_text(f'[environment]\ndocker_image = "{APP}"\n')
     async with Flotilla(config=cfg) as fleet:
-        async with fleet.environment(planned_environment(task, cfg)) as env:
+        async with fleet.environment(planned_environment(task)) as env:
             assert (await env.agent.exec(["true"], timeout=10)).exit_code == 0
     assert fleet.cleanup_report is not None and fleet.cleanup_report.clean
     assert platform.instances() == []
