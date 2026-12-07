@@ -49,7 +49,7 @@ def documented_example(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("document", ["README.md", "docs/Quick_Start.md"])
+@pytest.mark.parametrize("document", ["README.md"])
 async def test_documented_example_runs(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     tmp_path: Path,
@@ -67,19 +67,17 @@ async def test_documented_example_runs(
 
 
 @pytest.mark.asyncio
-async def test_integration_guide_test_example(
-    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], tmp_path: Path
-) -> None:
-    blocks = re.findall(r"```python\n(.*?)```", (ROOT / "docs/Integration_Guide.md").read_text(), re.S)
+async def test_integration_example(deployment: tuple[PlatformConfig, FakePlatform, SharedTree], tmp_path: Path) -> None:
+    blocks = re.findall(r"```python\n(.*?)```", (ROOT / "REFERENCE.md").read_text(), re.S)
     [code] = [block for block in blocks if "def test_" in block]
     namespace: dict[str, object] = {}
-    exec(compile(code, "Integration_Guide.md", "exec"), namespace)
+    exec(compile(code, "REFERENCE.md", "exec"), namespace)
     [test] = [value for name, value in namespace.items() if name.startswith("test_")]
     await test(deployment, tmp_path)  # type: ignore[operator]
 
 
 def test_local_documentation_links_resolve() -> None:
-    paths = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", *ROOT.glob("docs/**/*.md")]
+    paths = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", ROOT / "DESIGN.md", ROOT / "REFERENCE.md"]
     for path in paths:
         for link in re.findall(r"\]\(([^)]+)\)", path.read_text()):
             if "://" in link or link.startswith("#"):

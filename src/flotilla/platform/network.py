@@ -10,7 +10,7 @@ from flotilla.models.platform import ExternalPolicy, InstanceHandle, Topology
 
 @runtime_checkable
 class Network(Protocol):
-    """Connection within a group and egress out of it. See `docs/Writing_a_Backend.md` for the contract."""
+    """Connection within a group and egress out of it. See `DESIGN.md`, chapter 11 for the contract."""
 
     async def connect(self, members: Mapping[str, InstanceHandle], topology: Topology) -> None:
         """Make the topology true before any main process starts: members sharing a network reach each other and

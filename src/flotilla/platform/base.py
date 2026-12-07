@@ -259,7 +259,7 @@ class Capabilities:
 class Platform(Lifecycle, Execution, Files, Network, Protocol):
     """The union of the four boundaries a backend implements: `Lifecycle`, `Execution`, `Files` and `Network`.
 
-    All core calls to the platform go through this protocol. See `docs/Writing_a_Backend.md` for the contract.
+    All core calls to the platform go through this protocol. See `DESIGN.md`, chapter 11 for the contract.
     """
 
     caps: Capabilities

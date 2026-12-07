@@ -8,7 +8,7 @@ from typing import get_args
 
 from flotilla.compose.normalize import _EQUIVALENT, _REJECT, Category
 
-DOC = Path(__file__).resolve().parents[2] / "docs" / "Compose_Support.md"
+DOC = Path(__file__).resolve().parents[2] / "REFERENCE.md"
 CATEGORIES = frozenset(get_args(Category))
 #: `Rejected (<category>[, mixed])`: the category a documented row claims.
 CLAIM = re.compile(r"Rejected \(([a-z-]+)(?:, mixed)?\)")

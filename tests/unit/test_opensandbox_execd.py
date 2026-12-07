@@ -3,7 +3,7 @@
 Runs against `httpx.MockTransport`. Focus: NDJSON event parsing, line-wise output reconstruction, exit
 code/timeout normalization, `env -i` restoring the environment by name only (values go via `envs`), no
 command retries plus an overall deadline, fixed-length multipart upload (avoiding streamed chunking),
-downloading bytes. See docs/backends/opensandbox.md.
+downloading bytes. See REFERENCE.md, the OpenSandbox backend section.
 """
 
 from __future__ import annotations

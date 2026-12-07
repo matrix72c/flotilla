@@ -10,7 +10,7 @@ from flotilla.platform.fileroot import FileRoot
 
 @runtime_checkable
 class Files(Protocol):
-    """Each instance's files. See `docs/Writing_a_Backend.md`.
+    """Each instance's files. See `DESIGN.md`, chapter 11.
 
     `files(handle)` is what the core, the runtime and the flow use. `make_dir`, `write_file` and `read_file` are the
     plain file interface an "exec + files" backend builds its `FileRoot` on (`flotilla.platform.toolkit`); above the

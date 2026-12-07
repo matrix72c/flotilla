@@ -1,4 +1,4 @@
-# Template only: a local Docker daemon. See docs/backends/docker.md.
+# Template only: a local Docker daemon. See REFERENCE.md, the Docker backend section.
 
 backend = "docker"
 
