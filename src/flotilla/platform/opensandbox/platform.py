@@ -34,8 +34,8 @@ from flotilla.platform.opensandbox.http import DEFAULT_RETRY, Http, RetryPolicy
 from flotilla.platform.opensandbox.lifecycle import Lifecycle, SandboxApi
 from flotilla.platform.opensandbox.main import MainProcesses
 from flotilla.platform.opensandbox.network import Network, NetworkSettings
-from flotilla.platform.opensandbox.pacing import Gated
 from flotilla.platform.opensandbox.storage import StorageSettings
+from flotilla.platform.pacing import Gated
 
 
 class OpenSandboxPlatform(Lifecycle, MainProcesses, Execution, Files, Network):

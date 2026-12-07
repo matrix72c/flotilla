@@ -43,6 +43,8 @@ class OpenSandbox(BackendSettings):
         extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False, serialize_by_alias=True
     )
 
+    endpoint: str
+    credential_env: str
     extensions: dict[str, Any] = Field(default_factory=dict)
     privileged_extensions: dict[str, Any] = Field(default_factory=dict)
     network: OpenSandboxNetwork = OpenSandboxNetwork()

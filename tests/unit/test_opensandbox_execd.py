@@ -25,15 +25,14 @@ from flotilla.platform.opensandbox.execd import (
     BUSYBOX,
     Execd,
     ExecdSettings,
-    check_env_keys,
     command_body,
     fold_exec,
     identity_prefix,
     multipart_upload,
     parse_events,
-    wrap_argv,
 )
 from flotilla.platform.opensandbox.http import Http, RetryPolicy
+from flotilla.platform.toolkit import check_env_keys, wrap_argv
 from flotilla.testing.platform import ManualClock
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -721,7 +720,7 @@ def test_home_defaults_follow_execution_user_and_preserve_overrides(
     background: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Execute the wire command, with passwd/id fixtures standing in for the sandbox."""
-    import flotilla.platform.opensandbox.execd as execd_module
+    import flotilla.platform.toolkit.command as command_module
 
     uid_file = tmp_path / "uid"
     passwd = tmp_path / "passwd"
@@ -737,7 +736,7 @@ def test_home_defaults_follow_execution_user_and_preserve_overrides(
         "os.execv(exe, [exe, *args])\n"
     )
     bb.chmod(0o755)
-    monkeypatch.setattr(execd_module, "BUSYBOX", str(bb))
+    monkeypatch.setattr(command_module, "BUSYBOX", str(bb))
 
     def execute(uid: int, explicit: dict[str, str] | None = None) -> dict[str, str]:
         uid_file.write_text(str(uid))

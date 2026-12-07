@@ -29,7 +29,7 @@ from flotilla.platform.base import (
     TaskDevice,
 )
 from flotilla.platform.opensandbox.execd import Execd
-from flotilla.platform.opensandbox.pacing import Gated
+from flotilla.platform.pacing import Gated
 from flotilla.platform.toolkit import BUSYBOX, BUSYBOX_DIR, busybox_binary
 
 if TYPE_CHECKING:
