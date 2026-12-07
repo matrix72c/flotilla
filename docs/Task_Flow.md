@@ -41,8 +41,11 @@ verdict = await run(deployment, fleet, RunConfig(
     run_id="trial-42",
     output_dir=out_dir,
     harnesses={"main": my_harness},  # exactly one per Actor
-    overrides={"actors": {"main": {"timeout_sec": 3600}}},
-    timeouts={"setup": 60, "collect": 300, "verify": 900},  # in place of [verifier].timeout_sec, per phase
+    config={  # task.toml's shape: what it writes replaces the task's field of the same name
+        "actors": {"main": {"timeout_sec": 3600}},
+        "environment": {"services": {"main": {"cpus": 2, "memory_mb": 4096}}},
+        "verifier": {"setup_timeout_sec": 60, "collect_timeout_sec": 300, "timeout_sec": 900},
+    },
 ))
 ```
 
@@ -66,20 +69,20 @@ judged from the task directory, the parameters and the harnesses. Each item belo
 it is, which is the `origin` of the refusal:
 
 - `load_definition` reads the task: its own errors are `TaskError`, found in this order -- read and
-  normalize, merge the overrides, apply the timeout multiplier, check. The
+  normalize, merge the run config, apply the timeout multiplier, check. The
   [inputs](#inputs-what-planning-reads) list what it reads and refuses. `origin` is `task`.
 - Every `${VAR}` has a value in `params` or a default. Those in `[environment].env`, `[verifier].env`
   and the verifier environment's `env` are filled here; each Actor's env and MCP servers are filled
   just before it starts. `task`.
 - The run group, and in `separate` mode the verifier group, each resolve to a `TrialPlan` carrying
-  this run's resources and mounts. `task`.
+  each service's size and this run's mounts. `[environment.services.<name>]` names only services of
+  the run group, and `[verifier.environment.services.<name>]` only services of the verifier group; a
+  verifier group without `[verifier.environment]` takes `[environment]`'s sizes for the services it
+  has. `task`.
 - A task with no `main` service writes both `tests/collect.py` and `tests/verify.py`, because the
   built-ins work on `main`. `task`.
 - `harnesses` binds each Actor exactly once. `flow`. No Actor asks its harness for what the
   harness's `capabilities` do not include: Skills, an MCP transport, MCP headers. `harness`.
-- `timeouts` names only `setup`, `collect` and `verify`, each with a positive number of seconds.
-  `flow`.
-- `resources` names only services the task defines, and each only `cpus` and `memory_mb`. `flow`.
 
 ### The nine steps
 
@@ -88,15 +91,16 @@ it is, which is the `origin` of the refusal:
 | Preparation | 1. Plan | Planning above | nothing to bound |
 | | 2. Open the run group | `fleet.open` with the run's `request_id` | one budget for the whole open: the task's `build_timeout_sec` |
 | | 3. Upload Skills | each Actor's Skills are unpacked as root under its `skills_dir`, before the agent starts | each command's timeout |
-| | 4. Setup | `tests/setup.py(ctx)`, when the task has one | `timeouts.setup`, else `[verifier].timeout_sec` |
+| | 4. Setup | `tests/setup.py(ctx)`, when the task has one | `[verifier].setup_timeout_sec`, else `[verifier].timeout_sec` |
 | Acting | 5. Start the Actors | each Actor is bound -- `user` resolved to `uid:gid` in its service, `${VAR}` in its env and MCP servers filled --; the network is switched to the acting policy when it differs; every harness starts | each command's timeout |
 | | 6. Wait for the Actors | the harnesses run concurrently; the first exception cancels the others. At an Actor's `timeout_sec` the flow cancels its harness, stops every process the harness started in the service with confirmation, and records the Actor's end as `timeout`; the run goes on to be graded | each Actor's `timeout_sec`, enforced by the flow |
-| Grading | 7. Collect | the network is switched to the grading policy; `tests/collect.py(ctx)`, or the built-in collect hooks and artifacts | `timeouts.collect`, else `[verifier].timeout_sec` |
-| | 8. Verify | in `separate` mode the run group is released and the verifier group opened first, with the grading policy; then `tests/verify.py(ctx)`, which reads the evidence with `ctx.artifact(name)` and must return `ctx.result(...)`, or the built-in verifier, which in `separate` mode first puts the saved `artifacts/` back where they were collected from | `timeouts.verify`, else `[verifier].timeout_sec`; the verifier group's `build_timeout_sec` |
+| Grading | 7. Collect | the network is switched to the grading policy; `tests/collect.py(ctx)`, or the built-in collect hooks and artifacts | `[verifier].collect_timeout_sec`, else `[verifier].timeout_sec` |
+| | 8. Verify | in `separate` mode the run group is released and the verifier group opened first, with the grading policy; then `tests/verify.py(ctx)`, which reads the evidence with `ctx.artifact(name)` and must return `ctx.result(...)`, or the built-in verifier, which in `separate` mode first puts the saved `artifacts/` back where they were collected from | `[verifier].timeout_sec`; the verifier group's `build_timeout_sec` |
 | | 9. Verdict and release | `verdict.json` is written, then each group is released | `runtime.close_timeout_s` |
 
-Setup, collect and verify each have their own budget: a run may replace any of the three with
-`timeouts`, and each phase that is not replaced keeps the task's `[verifier].timeout_sec`.
+Setup, collect and verify each have their own budget, all three `task.toml` fields:
+`[verifier].setup_timeout_sec` and `[verifier].collect_timeout_sec`, each defaulting to
+`[verifier].timeout_sec`, which bounds verify. The run config sets them like any other field.
 
 The built-in collect reads the services the Actors ran in first; in `separate` mode it stops those
 services before reading the others, and `ctx.stop()` is available to `tests/collect.py` there for the
@@ -155,17 +159,17 @@ same `output_dir` is removed when the run starts, so none is left behind.
 |---|---|---|
 | Task directory | `task.toml`, `instruction.md`, `environment/`, `tests/` | the task as written |
 | `params` | names to strings | fill `${VAR}` and `${VAR:-default}` in the Compose files and the `env` tables of `[environment]`, `[verifier]` and the verifier environment, each Actor's env and its MCP servers |
-| `overrides` | tables in `task.toml`'s own shape | merged over the task: tables key by key, lists of named tables by name, anything else replaced; `overrides.actors` merges by name and neither adds nor renames an Actor |
-| `timeout_multiplier` | a positive number | multiplies `[agent].timeout_sec`, `[verifier].timeout_sec`, each collect hook's timeout and `build_timeout_sec`; no limit stays no limit |
-| `timeouts` | `setup`, `collect`, `verify` to a positive number of seconds | the budget of that one phase, in place of `[verifier].timeout_sec`; a phase not named keeps the task's value. It changes no file and no table, so `task_hash` is the same with or without it |
-| `resources` | service to `cpus`, `memory_mb` | replaces that service's resources in the plan |
+| `config` | tables in `task.toml`'s own shape | the run's own source of the task's configuration, merged over it: a field it writes replaces the task's field of the same name, anything it leaves out keeps the task's value. Tables merge key by key (`environment.services` per service and field), lists of named tables by name, anything else is replaced; `actors` merges by Actor name and neither adds nor renames an Actor |
+| `timeout_multiplier` | a positive number | multiplies `[agent].timeout_sec` and each Actor's, `[verifier].timeout_sec`, `setup_timeout_sec` and `collect_timeout_sec`, each collect hook's timeout and `build_timeout_sec`; no limit stays no limit |
+| `default_resources` | `cpus`, `memory_mb` | the size of every service that neither its Compose file nor the task sizes |
 | `harnesses` | Actor name to `Harness` | one per Actor; each harness's `mounts` are mounted into every service its Actors run in and, in `separate` mode, into the verifier group's services of the same names |
 
-The result is a `TaskDefinition`: Harbor's `TaskConfig` with the overrides and the multiplier
+The result is a `TaskDefinition`: Harbor's `TaskConfig` with the run config and the multiplier
 applied, one `ActorSpec` per Actor, the `environment_mode` (`shared` or `separate`), the three script
 paths with `None` meaning the built-in, and `task_hash`: the digest of the configuration as it now
-stands, the Actors and every file of the directory. The verdict carries `task_hash`, `overrides` and
-`timeout_multiplier`, so it names exactly the task it graded, and `timeouts` when the run set any.
+stands, the Actors and every file of the directory, so whatever the run config writes is part of it.
+The verdict carries `task_hash`, `config` and `timeout_multiplier`, so it names exactly the task it
+graded.
 
 How a task declares its Actors:
 
@@ -177,8 +181,11 @@ How a task declares its Actors:
   Actor field. `schema_version` is optional metadata; it does not select or enable extensions.
 
 `[environment]` (including the separate verifier's environment) may request `storage_mb`, `gpus`,
-`gpu_types`, `tpu` or `os` for its `main` service. Admission checks the backend's create capabilities;
-requests it cannot express are platform gaps, not malformed tasks. Unset fields and `os = "linux"` need no capability.
+`gpu_types`, `tpu` or `os` for its `main` service. `[environment.services.<name>]` sizes one service
+of that environment with the same field names -- `cpus`, `memory_mb`, `storage_mb`, `gpus`,
+`gpu_types`, `tpu` -- over the size its Compose file declares, field by field; for `main` it applies
+after `[environment]`'s own. Admission checks the backend's create capabilities; requests it cannot
+express are platform gaps, not malformed tasks. Unset fields and `os = "linux"` need no capability.
 
 A trajectory is the conversation an Actor starts from. The Harbor form's Actor takes the task's
 root `trajectory.json` when there is one; an `[[actors]]` entry names its own file with
@@ -212,7 +219,6 @@ image to build from `tests/Dockerfile`; and `tests/collect.py` together with `ar
 | `rewards`, `by_actor`, `evidence` | `scored` | what the verifier returned: the task's rewards, the rewards it gives individual Actors, and the evidence it names |
 | `phase`, `origin`, `reason` | `infra`, `invalid` | the phase the run ended in, whose code failed ([above](#how-a-run-ends)) and why |
 | `retryable` | `infra` | whether the same task may be run again |
-| `overrides`, `timeout_multiplier` | when given | what the run changed against the task directory |
-| `timeouts` | when given | the budgets the run set, in seconds by phase |
+| `config`, `timeout_multiplier` | when given | what the run changed against the task directory |
 
 A key whose value is empty is omitted.

@@ -62,9 +62,9 @@ def test_inconsistent_verdict_leaves_previous_result_untouched(tmp_path: Path, v
     assert path.read_bytes() == b"previous result"
 
 
-def test_invalid_verdict_records_explicit_empty_overrides(tmp_path: Path) -> None:
+def test_invalid_verdict_records_explicit_empty_config(tmp_path: Path) -> None:
     path = tmp_path / "verdict.json"
-    Verdict("invalid", "h", phase="setup", origin="task", reason="unknown service", overrides={}).write(path)
+    Verdict("invalid", "h", phase="setup", origin="task", reason="unknown service", config={}).write(path)
     assert json.loads(path.read_bytes()) == {
         "status": "invalid",
         "task_hash": "h",
@@ -72,13 +72,14 @@ def test_invalid_verdict_records_explicit_empty_overrides(tmp_path: Path) -> Non
         "origin": "task",
         "phase": "setup",
         "reason": "unknown service",
-        "overrides": {},
+        "config": {},
     }
 
 
-def test_timeouts_are_written_only_when_the_run_sets_them(tmp_path: Path) -> None:
+def test_config_is_written_only_when_the_run_sets_it(tmp_path: Path) -> None:
     path = tmp_path / "verdict.json"
-    Verdict("scored", "h", rewards={"reward": 1}, timeouts={"setup": 60}).write(path)
-    assert json.loads(path.read_bytes())["timeouts"] == {"setup": 60}
+    config = {"verifier": {"setup_timeout_sec": 60}}
+    Verdict("scored", "h", rewards={"reward": 1}, config=config).write(path)
+    assert json.loads(path.read_bytes())["config"] == config
     Verdict("scored", "h", rewards={"reward": 1}).write(path)
-    assert "timeouts" not in json.loads(path.read_bytes())
+    assert "config" not in json.loads(path.read_bytes())

@@ -38,7 +38,7 @@ class ActorSpec:
 
 @dataclass(frozen=True)
 class TaskDefinition:
-    """A task after overrides and the timeout multiplier, ready to plan.
+    """A task after the run config and the timeout multiplier, ready to plan.
 
     `config` is the task's `task.toml` as `flotilla.models.harbor` reads it, without `[[actors]]`:
     the verifier, collect hooks, artifacts, phase network policies and environment are read from it.
@@ -56,6 +56,6 @@ class TaskDefinition:
     collect: Path | None
     verify: Path | None
     task_hash: str
-    overrides: Mapping[str, Any] = field(default_factory=dict)
+    run_config: Mapping[str, Any] = field(default_factory=dict)  # what the run config wrote over the task
     timeout_multiplier: float | None = None
     harbor_form: bool = False

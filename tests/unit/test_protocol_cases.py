@@ -24,7 +24,7 @@ from flotilla.testing.harbor_local import attach_local_files
 from flotilla.testing.harness import Command, ScriptedHarness, Step, WaitFor, Write
 from flotilla.testing.planning import APP, FakeConfigs
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
-from flotilla.testing.protocol_task import COLLECT, INSPECT, LEDGER, PICK, SETUP, Warehouse, write_warehouse_task
+from flotilla.testing.protocol_task import COLLECT, INSPECT, LEDGER, PICK, Warehouse, write_warehouse_task
 from flotilla.testing.runtime import deployment as runtime_deployment
 
 pytestmark = pytest.mark.asyncio
@@ -148,7 +148,7 @@ def infra(verdict: dict[str, Any], phase: str, origin: str) -> None:
 
 async def test_storage_limit_is_a_platform_gap_before_create(case: Case) -> None:
     case.harbor("exit 0")
-    verdict = await case.play(overrides={"environment": {"storage_mb": 128}})
+    verdict = await case.play(config={"environment": {"storage_mb": 128}})
     infra(verdict, "environment", "platform")
     assert "storage_mb" in verdict["reason"] and not case.platform.calls["create"]
 
@@ -436,13 +436,13 @@ async def test_header_from_override_also_requires_capability(case: Case) -> None
     limited = ScriptedHarness(case.scripts, case.platform, capabilities=replace(CAPS, mcp_headers=False))
     await case.rejected(
         harnesses={"picker": case.harness, "inspector": limited},
-        overrides={"actors": {"inspector": {"mcp_servers": [extra]}}},
+        config={"actors": {"inspector": {"mcp_servers": [extra]}}},
     )
 
 
 async def test_instruction_override_cannot_leave_package(case: Case) -> None:
     (case.tmp / "other.md").write_text("Other task.")
-    await case.rejected(overrides={"actors": {"picker": {"instruction": "../other.md"}}})
+    await case.rejected(config={"actors": {"picker": {"instruction": "../other.md"}}})
 
 
 @pytest.mark.parametrize("payload", ['{"reward":NaN}', "", '{"reward":"no"}'])
@@ -486,14 +486,45 @@ async def test_phase_network_policy(case: Case) -> None:
     assert {mode for done, _, mode in switches if done} == {"none"}
 
 
-async def test_resources_override_the_units_named(case: Case) -> None:
-    score(await case.play(resources={"desk-a": {"cpus": "2", "memory_mb": "512"}}), 1, 1)
+async def test_service_sizes_in_the_task_and_the_run_config(case: Case) -> None:
+    case.edit("task.toml", "[verifier]\n", "[environment.services.desk-a]\ncpus = 2\nmemory_mb = 512\n\n[verifier]\n")
+    score(await case.play(), 1, 1)
     assert (case.specs["desk-a"].resources.cpu, case.specs["desk-a"].resources.memory) == ("2", "512Mi")
+    # The run config merges field by field: desk-a keeps the task's cpus.
+    sizes = {"desk-a": {"memory_mb": 1024}, "desk-b": {"cpus": 3}}
+    v = await case.play(config={"environment": {"services": sizes}}, output_dir=case.tmp / "merged")
+    score(v, 1, 1)
+    assert (case.specs["desk-a"].resources.cpu, case.specs["desk-a"].resources.memory) == ("2", "1024Mi")
+    assert case.specs["desk-b"].resources.cpu == "3"
+    assert v["config"] == {"environment": {"services": sizes}}
 
 
-async def test_resources_name_defined_services_only(case: Case) -> None:
-    assert (await case.rejected(resources={"nobody": {"cpus": "2"}})).origin == "flow"
-    assert (await case.rejected(resources={"desk-a": {"gpus": "1"}})).origin == "flow"
+async def test_separate_verifier_takes_the_sizes_of_the_services_it_has(case: Case) -> None:
+    case.separate()
+    # The verifier group copies [environment]; desk-a's size applies to the run group, the only one with desk-a.
+    score(await case.play(config={"environment": {"services": {"desk-a": {"cpus": 2}}}}), 1, 1)
+    assert case.specs["desk-a"].resources.cpu == "2"
+    own = {"verifier": {"environment": {"services": {"main": {"memory_mb": 1024}}}}}
+    score(await case.play(config=own, output_dir=case.tmp / "own"), 1, 1)
+    assert case.specs["main"].resources.memory == "1024Mi"
+
+
+async def test_verifier_environment_sizes_name_its_services(case: Case) -> None:
+    case.separate()
+    sizes = {"desk-a": {"cpus": 2}}
+    refused = await case.rejected(config={"verifier": {"environment": {"services": sizes}}})
+    assert refused.origin == "task" and "desk-a" in str(refused)
+
+
+async def test_service_sizes_name_services_of_the_task(case: Case) -> None:
+    refused = await case.rejected(config={"environment": {"services": {"nobody": {"cpus": 2}}}})
+    assert refused.origin == "task" and "nobody" in str(refused)
+
+
+async def test_a_service_gpu_request_is_a_platform_gap_before_create(case: Case) -> None:
+    verdict = await case.play(config={"environment": {"services": {"desk-b": {"gpus": 1}}}})
+    infra(verdict, "environment", "platform")
+    assert "desk-b: deployment cannot request gpus" in verdict["reason"] and not case.platform.calls["create"]
 
 
 async def test_named_actor_user_is_resolved_in_its_service(case: Case) -> None:
@@ -603,24 +634,35 @@ async def test_a_harness_that_raises_timeout_error_is_the_harness(case: Case) ->
     assert v["retryable"] is False and v["reason"] == "the harness raised TimeoutError"
 
 
-async def test_timeouts_replace_one_phase_budget(case: Case) -> None:
-    setup = case.task / "tests/setup.py"
-    setup.write_text("import asyncio\nasync def setup(ctx):\n    await asyncio.Event().wait()\n")
-    v = await case.play(timeouts={"setup": 0.05})
+BLOCK_SETUP = "import asyncio\nasync def setup(ctx):\n    await asyncio.Event().wait()\n"
+
+
+async def test_setup_budget_defaults_to_the_verifier_timeout(case: Case) -> None:
+    (case.task / "tests/setup.py").write_text(BLOCK_SETUP)
+    v = await case.play(config={"verifier": {"timeout_sec": 0.05}})
     infra(v, "setup", "task")
     assert v["retryable"] and v["reason"] == "the phase exceeded its budget (0.05 s)"
-    assert v["timeouts"] == {"setup": 0.05}
-    # A budget is this run's setting, not part of the task: the hash stays the task's own.
-    setup.write_text(SETUP)
-    v = await case.play(timeouts={"verify": 30}, output_dir=case.tmp / "verify")
-    score(v, 1, 1)
-    assert v["timeouts"] == {"verify": 30}
-    assert v["task_hash"] == load_definition(case.task, params=case.config.params).task_hash
+    assert v["config"] == {"verifier": {"timeout_sec": 0.05}}
 
 
-@pytest.mark.parametrize("timeouts", [{"actors": 5}, {"setup": 0}, {"collect": "30"}])
-async def test_bad_timeouts_are_refused(case: Case, timeouts: dict[str, Any]) -> None:
-    assert (await case.rejected(timeouts=timeouts)).origin == "flow"
+async def test_setup_budget_from_the_task_and_the_multiplier(case: Case) -> None:
+    (case.task / "tests/setup.py").write_text(BLOCK_SETUP)
+    case.edit("task.toml", "timeout_sec = 30\n", "timeout_sec = 30\nsetup_timeout_sec = 0.1\n")
+    v = await case.play(timeout_multiplier=0.5)
+    infra(v, "setup", "task")
+    assert v["reason"] == "the phase exceeded its budget (0.05 s)" and v["timeout_multiplier"] == 0.5
+
+
+async def test_collect_budget_from_the_run_config(case: Case) -> None:
+    (case.task / "tests/collect.py").write_text(
+        "import asyncio\nasync def collect(ctx):\n    await asyncio.Event().wait()\n"
+    )
+    v = await case.play(config={"verifier": {"collect_timeout_sec": 0.05}})
+    infra(v, "collect", "task")
+    assert v["reason"] == "the phase exceeded its budget (0.05 s)"
+    # The budget is part of the configuration as merged, so it is part of the hash.
+    config = {"verifier": {"collect_timeout_sec": 0.05}}
+    assert v["task_hash"] == load_definition(case.task, params=case.config.params, run_config=config).task_hash
 
 
 @pytest.mark.parametrize(

@@ -31,9 +31,8 @@ class Verdict:
     origin: Origin | None = None
     reason: str | None = None
     retryable: bool | None = None  # infra only
-    overrides: Mapping[str, Any] | None = None
+    config: Mapping[str, Any] | None = None  # the run config's `task.toml`-shaped table
     timeout_multiplier: float | None = None
-    timeouts: Mapping[str, float] | None = None
 
     def write(self, path: Path) -> None:
         if self.status == "scored":

@@ -13,7 +13,7 @@ import re
 import tomllib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
@@ -47,10 +47,12 @@ def load_definition(
     path: Path,
     *,
     params: Mapping[str, str],
-    overrides: Mapping[str, Any] | None = None,
+    run_config: Mapping[str, Any] | None = None,
     timeout_multiplier: float | None = None,
 ) -> TaskDefinition:
-    """Read, normalize the Harbor form, merge overrides, apply the multiplier, check.
+    """Read, normalize the Harbor form, merge the run config, apply the multiplier, check.
+
+    `run_config` is in `task.toml`'s shape: what it writes replaces the task's field of the same name.
 
     Raises `TaskError` for every planning error of design 4.2 that needs only the task and the
     parameters (harness and platform checks are the caller's).
@@ -63,7 +65,7 @@ def load_definition(
         files = sorted(_files(root))
     except (ValueError, RuntimeError, OSError) as exc:
         raise TaskError(f"task input: {exc}") from exc
-    given = copy.deepcopy(dict(overrides or {}))
+    given = copy.deepcopy(dict(run_config or {}))
     over = copy.deepcopy(given)
     try:
         raw = tomllib.loads(_inside(root, "task.toml", "task.toml").read_text())
@@ -118,7 +120,7 @@ def load_definition(
         collect=scripts["collect"],
         verify=scripts["verify"],
         task_hash=_task_hash(root, config, specs, files),
-        overrides=given,
+        run_config=given,
         timeout_multiplier=timeout_multiplier,
         harbor_form=harbor_form,
     )
@@ -161,14 +163,14 @@ def _actors(value: Any) -> dict[str, dict[str, Any]]:
 
 def _merge_actors(actors: dict[str, dict[str, Any]], over: Any) -> None:
     if not isinstance(over, Mapping):
-        raise TaskError("overrides.actors: expected a table keyed by Actor name")
+        raise TaskError("run config actors: expected a table keyed by Actor name")
     for name, table in over.items():
         if name not in actors:
-            raise TaskError(f"overrides.actors.{name}: the task has no Actor {name!r}")
+            raise TaskError(f"run config actors.{name}: the task has no Actor {name!r}")
         if not isinstance(table, Mapping):
-            raise TaskError(f"overrides.actors.{name}: expected a table")
+            raise TaskError(f"run config actors.{name}: expected a table")
         if table.get("name", name) != name:
-            raise TaskError(f"overrides.actors.{name}.name: an override cannot rename an Actor")
+            raise TaskError(f"run config actors.{name}.name: the run config cannot rename an Actor")
         actors[name] = _merge(actors[name], table)
 
 
@@ -200,7 +202,11 @@ def _check_keys(table: Mapping[str, Any], model: type[BaseModel], where: str) ->
         inner = _model_in(field.annotation)
         if inner is None:
             continue  # a scalar or a free-form table
-        if isinstance(value, Mapping):
+        if get_origin(field.annotation) is dict and isinstance(value, Mapping):
+            for name, item in value.items():  # a table of tables keyed by name, as `[environment.services]`
+                if isinstance(item, Mapping):
+                    _check_keys(item, inner, f"{path}.{name}")
+        elif isinstance(value, Mapping):
             _check_keys(value, inner, path)
         elif isinstance(value, list):
             for i, item in enumerate(value):
@@ -225,14 +231,18 @@ def _check_scope(task: Mapping[str, Any]) -> None:
     for section, keys in (("agent", AGENT_FIELDS), ("environment", ENVIRONMENT_FIELDS)):
         for key in keys:
             if key in _table(task, section):
-                raise TaskError(f"{section}.{key}: an Actor field; write it in each Actor (overrides.actors.<name>)")
+                raise TaskError(f"{section}.{key}: an Actor field; write it in each Actor (actors.<name>)")
 
 
 def _multiply(config: TaskConfig, factor: float) -> None:
-    """The multiplier reaches the four timeouts of 2.2; no limit stays no limit."""
+    """The multiplier reaches every timeout of the task; no limit stays no limit."""
     if config.agent.timeout_sec is not None:
         config.agent.timeout_sec *= factor
     config.verifier.timeout_sec *= factor
+    if config.verifier.setup_timeout_sec is not None:
+        config.verifier.setup_timeout_sec *= factor
+    if config.verifier.collect_timeout_sec is not None:
+        config.verifier.collect_timeout_sec *= factor
     for hook in config.verifier.collect:
         hook.timeout_sec *= factor
     config.environment.build_timeout_sec *= factor
@@ -332,7 +342,7 @@ def _separate_bundles_tests(root: Path, config: TaskConfig) -> bool:
 def _check_services(
     root: Path, config: TaskConfig, specs: tuple[ActorSpec, ...], params: Mapping[str, str], *, implicit_main: bool
 ) -> None:
-    """Actors, collect hooks and artifacts name services of the run group; one Actor per service."""
+    """Actors, service sizes, collect hooks and artifacts name services of the run group; one Actor per service."""
     try:
         run = load_environment(
             root,
@@ -356,6 +366,9 @@ def _check_services(
         if spec.service in owner:
             raise TaskError(f"actors.{spec.name}.service: {spec.service!r} already runs Actor {owner[spec.service]!r}")
         owner[spec.service] = spec.name
+    for name in config.environment.services:
+        if name not in services:
+            raise TaskError(f"environment.services.{name}: the run group has no service {name!r}")
     for i, hook in enumerate(config.verifier.collect):
         if hook.service not in services:
             raise TaskError(f"verifier.collect[{i}].service: the run group has no service {hook.service!r}")

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
-from typing import Any, Literal, get_args
+from typing import Any, Literal
 
 from flotilla.compose.definition import load_definition, substitute
 from flotilla.compose.plan_task import DEFAULT_RESOURCES, EnvironmentResources, UnimplementedCompose
@@ -59,19 +59,22 @@ class _TaskFault(ValueError):
 
 @dataclass(frozen=True)
 class RunConfig:
-    """Design 2.2, with the harness bindings already resolved to one harness per Actor."""
+    """One run: the task, the run-level fields, and `config`, the run's own source of the task's configuration.
+
+    `config` is in `task.toml`'s shape; a field it writes replaces the task's field of the same name and
+    anything it leaves out keeps the task's value. The harness bindings are already resolved to one
+    harness per Actor.
+    """
 
     task: Path
     run_id: str
     output_dir: Path
     harnesses: Mapping[str, Harness]  # Actor name -> harness; keys are exactly the task's Actors
     params: Mapping[str, str] = field(default_factory=dict)
-    resources: Mapping[str, Mapping[str, str]] = field(default_factory=dict)  # service -> cpus, memory_mb
     #: The size of every service whose task declares none.
     default_resources: EnvironmentResources = DEFAULT_RESOURCES
-    overrides: Mapping[str, Any] = field(default_factory=dict)
+    config: Mapping[str, Any] = field(default_factory=dict)
     timeout_multiplier: float | None = None
-    timeouts: Mapping[str, float] = field(default_factory=dict)  # setup, collect, verify -> seconds
 
 
 @dataclass(frozen=True)
@@ -121,10 +124,9 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
     """Refuse everything that needs no sandbox, as `Refused`, before anything is created."""
     platform = deployment.config
     params = dict(config.params)
-    _check_timeouts(config.timeouts)
     try:
         definition = load_definition(
-            config.task, params=params, overrides=config.overrides, timeout_multiplier=config.timeout_multiplier
+            config.task, params=params, run_config=config.config, timeout_multiplier=config.timeout_multiplier
         )
     except TaskError as exc:
         raise Refused(str(exc)) from exc
@@ -138,7 +140,6 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
     except KeyError as exc:
         raise Refused(f"environment: ${{{exc.args[0]}}} has no value in params and no default") from None
 
-    resources = _resources(config.resources)
     mounts = {actor.service: tuple(config.harnesses[actor.name].mounts) for actor in definition.actors}
     root = definition.path
     task = definition.config
@@ -148,7 +149,6 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
         params,
         TaskPaths(root).environment_dir,
         task.environment,
-        resources,
         mounts,
         config.default_resources,
         implicit_main=definition.harbor_form,
@@ -168,14 +168,14 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
             params,
             separate.directory,
             separate.config,
-            resources,
             mounts,
             config.default_resources,
             implicit_main=True,
         )
-    unknown = set(resources) - set(run.plan.units) - set(verifier.plan.units if verifier else ())
-    if unknown:
-        raise Refused(f"resources name services the task does not define: {sorted(unknown)}", origin="flow")
+        if task.verifier.environment is not None:
+            for name in task.verifier.environment.services:
+                if name not in verifier.plan.units:
+                    raise Refused(f"verifier.environment.services.{name}: the verifier group has no service {name!r}")
     # The opening policy is admission's; the acting and grading phases switch to theirs later, so check them here.
     # A separate verifier group is only ever graded in, so it opens with the grading policy.
     declared = _phase_policy(task.environment)
@@ -201,7 +201,6 @@ def _group(
     params: Mapping[str, str],
     directory: Path,
     environment: EnvironmentConfig,
-    resources: Mapping[str, dict[str, str]],
     mounts: Mapping[str, tuple[SharedVolume, ...]],
     default_resources: EnvironmentResources,
     *,
@@ -225,11 +224,7 @@ def _group(
         plan = deployment.plan_environment(task, definition.path, default_resources=default_resources)
         known = set(plan.units)
         plan = with_options(
-            plan,
-            OpenOptions(
-                resources={name: value for name, value in resources.items() if name in known},
-                external_mounts={name: value for name, value in mounts.items() if name in known},
-            ),
+            plan, OpenOptions(external_mounts={name: value for name, value in mounts.items() if name in known})
         )
         plan.validate()
     except UnimplementedCompose as exc:
@@ -256,31 +251,15 @@ def _check_capabilities(name: str, actor: ActorSpec, capabilities: HarnessCapabi
             )
 
 
-def _resources(requested: Mapping[str, Mapping[str, str]]) -> dict[str, dict[str, str]]:
-    """`resources.<service>` = `cpus`, `memory_mb`, in the shape a plan's units take."""
-    overrides = {}
-    for service, values in requested.items():
-        if unknown := set(values) - {"cpus", "memory_mb"}:
-            raise Refused(f"resources.{service}: only cpus and memory_mb, got {sorted(unknown)}", origin="flow")
-        overrides[service] = {
-            **({"cpu": str(values["cpus"])} if "cpus" in values else {}),
-            **({"memory": f"{values['memory_mb']}MiB"} if "memory_mb" in values else {}),
-        }
-    return overrides
-
-
-def _check_timeouts(requested: Mapping[str, Any]) -> None:
-    """`timeouts.<phase>` = a budget in seconds, replacing `[verifier].timeout_sec` for that one phase."""
-    for phase, budget in requested.items():
-        valid = phase in get_args(ScriptPhase) and type(budget) in (int, float) and budget > 0
-        if not valid:
-            raise Refused(f"timeouts.{phase}: setup, collect or verify, each in positive seconds", origin="flow")
-
-
-def _budgets(definition: TaskDefinition, config: RunConfig) -> dict[str, float]:
-    """Each script phase's budget: the run's own for that phase, else the task's `[verifier].timeout_sec`."""
-    default = definition.config.verifier.timeout_sec
-    return {phase: config.timeouts.get(phase, default) for phase in get_args(ScriptPhase)}
+def _budgets(definition: TaskDefinition) -> dict[str, float]:
+    """Each script phase's budget: `[verifier].setup_timeout_sec` and `collect_timeout_sec`, each defaulting
+    to `[verifier].timeout_sec`, which also bounds verify."""
+    verifier = definition.config.verifier
+    return {
+        "setup": verifier.timeout_sec if verifier.setup_timeout_sec is None else verifier.setup_timeout_sec,
+        "collect": verifier.timeout_sec if verifier.collect_timeout_sec is None else verifier.collect_timeout_sec,
+        "verify": verifier.timeout_sec,
+    }
 
 
 def _bound(definition: TaskDefinition, params: Mapping[str, str]) -> TaskDefinition:
@@ -318,7 +297,7 @@ async def _execute(
 ) -> Verdict:
     definition, out = plans.definition, config.output_dir
     task = definition.config
-    budgets = _budgets(definition, config)
+    budgets = _budgets(definition)
     actors = {actor.name: actor.service for actor in definition.actors}
     reports: dict[str, ActorReport] = {}
     phase: Phase = "environment"
@@ -400,9 +379,8 @@ async def _execute(
         result.rewards,
         result.by_actor,
         result.evidence,
-        overrides=config.overrides or None,
+        config=config.config or None,
         timeout_multiplier=config.timeout_multiplier,
-        timeouts=dict(config.timeouts) or None,
     )
 
 
@@ -575,7 +553,7 @@ def _unscored(
                 # out of a harness is the harness's own failure, like any other exception it raises.
                 retryable = False
                 origin, reason = "harness", str(exc) or "the harness raised TimeoutError"
-            elif budget := _budgets(definition, config).get(phase):
+            elif budget := _budgets(definition).get(phase):
                 origin, reason = "task", str(exc) or f"the phase exceeded its budget ({budget:g} s)"
             else:
                 origin, reason = running, str(exc) or "the phase ran out of time"
@@ -597,9 +575,8 @@ def _unscored(
         origin=origin,
         reason=reason,
         retryable=retryable,
-        overrides=config.overrides or None,
+        config=config.config or None,
         timeout_multiplier=config.timeout_multiplier,
-        timeouts=dict(config.timeouts) or None,
     )
 
 
