@@ -201,16 +201,17 @@ def env_aliases(env_keys: Sequence[str]) -> dict[str, str]:
     }
 
 
-def wrap_argv(argv: Sequence[str], env_keys: Sequence[str]) -> list[str]:
+def wrap_argv(argv: Sequence[str], env_keys: Sequence[str], redirects: str = "") -> list[str]:
     """Wrap with `env -i` to clear the inherited env, bring back only `env_keys` by name, then exec the argv.
 
     Values reach sh's env via the request `envs`; sh expands `K="$K"` for `env -i`; `$0` is `flotilla`, `"$@"` the
     original argv. A name sh cannot reference is quoted and reads its value from its alias (`env_aliases`). The
-    script holds only names, never values. Keys are sorted (deterministic).
+    script holds only names, never values. Keys are sorted (deterministic). `redirects` (`redirections`) is
+    applied by the outermost shell, so the streams it opens pass through every `exec` to the argv.
     """
     aliases = sorted(env_aliases(env_keys).items())
     assigns = "".join(f'{shlex.quote(key)}="${alias}" ' for key, alias in aliases)
-    command = f'exec {BUSYBOX} env -i {assigns}"$@"'
+    command = f'exec {BUSYBOX} env -i {assigns}"$@"{redirects}'
     if "HOME" not in env_keys:
         # Resolve inside the cleared environment, after execd applies uid/gid.
         # Never reuse the daemon's HOME or load a login shell. Read passwd on
@@ -222,8 +223,14 @@ def wrap_argv(argv: Sequence[str], env_keys: Sequence[str]) -> list[str]:
             "'$3 == uid {print $6; exit}' /etc/passwd 2>/dev/null)\"; "
             f'exec "$0" env -i HOME="${{HOME:-/}}" {assigns}"$@"'
         )
-        command = f'exec {BUSYBOX} env -i {carried}{BUSYBOX} sh -c {shlex.quote(defaults)} {BUSYBOX} "$@"'
+        command = f'exec {BUSYBOX} env -i {carried}{BUSYBOX} sh -c {shlex.quote(defaults)} {BUSYBOX} "$@"{redirects}'
     return [BUSYBOX, "sh", "-c", command, "flotilla", *argv]
+
+
+def redirections(proc: ProcessSpec) -> str:
+    """The shell redirections of `proc`'s standard streams, each path quoted, with a leading space."""
+    pairs = (("<", proc.stdin), (">", proc.stdout), ("2>", proc.stderr))
+    return "".join(f" {op}{shlex.quote(path)}" for op, path in pairs if path is not None)
 
 
 def multipart_upload(path: str, data: bytes, mode: int) -> tuple[str, bytes]:
@@ -529,7 +536,7 @@ def command_body(proc: ProcessSpec, *, background: bool) -> dict[str, Any]:
     The wrapped command is sent as `argv`.
     """
     check_env_keys(proc.env)
-    argv = wrap_argv(proc.argv, list(proc.env))
+    argv = wrap_argv(proc.argv, list(proc.env), redirections(proc))
     body: dict[str, Any] = {"cwd": proc.cwd, "background": background, "uid": proc.uid, "gid": proc.gid, "argv": argv}
     if proc.env:
         aliases = env_aliases(list(proc.env))
