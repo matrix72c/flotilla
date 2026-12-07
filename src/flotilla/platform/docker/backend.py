@@ -61,7 +61,8 @@ class DockerBackend:
             sysctls=True,
             dns=True,
             stop_signal=True,
-            file_owner_needs=frozenset(),
+            # Root's file commands (stat, list, remove, tar, chown, chmod) on files of other identities.
+            file_owner_needs=frozenset({"CHOWN", "DAC_OVERRIDE", "FOWNER"}),
             max_transfer_bytes=TRANSFER_LIMIT_BYTES,
         )
 

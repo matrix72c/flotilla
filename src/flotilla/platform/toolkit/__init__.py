@@ -13,7 +13,6 @@ from flotilla.platform.toolkit.sandbox_root import (
     EXECD_OUTPUT_DIR,
     TRANSFER_LIMIT_BYTES,
     InstanceRoot,
-    RootCommand,
     SandboxRoot,
     busybox_binary,
 )
@@ -25,7 +24,6 @@ __all__ = [
     "EXECD_OUTPUT_DIR",
     "TRANSFER_LIMIT_BYTES",
     "InstanceRoot",
-    "RootCommand",
     "SandboxRoot",
     "busybox_binary",
     "check_env_keys",

@@ -178,7 +178,7 @@ def test_capabilities_offer_what_create_maps_and_nothing_it_cannot() -> None:
     assert caps.external_forms == {"none", "any"}
     assert (caps.readonly_rootfs, caps.native_tmpfs, caps.tty, caps.stdin_open, caps.restart) == (False,) * 5
     assert caps.link and caps.link_udp and caps.shared_volume and caps.privileged and caps.stop_signal
-    assert caps.file_owner_needs == frozenset()
+    assert caps.file_owner_needs == {"CHOWN", "DAC_OVERRIDE", "FOWNER"}
 
 
 def test_opensandbox_still_requires_its_endpoint_and_credential() -> None:
@@ -361,7 +361,7 @@ async def test_exec_runs_exactly_the_argv_identity_cwd_and_env() -> None:
     result = await platform_on(fake).exec(InstanceHandle("c1"), PROC, attempt=attempt)
     assert (result.exit_code, result.stdout, result.stderr, result.timed_out) == (3, b"out", b"err", False)
     (body,) = fake.exec_bodies
-    assert (body["User"], body["WorkingDir"], body["Privileged"]) == ("1000:1000", "/app", False)
+    assert (body["User"], body["WorkingDir"]) == ("1000:1000", "/app") and "Privileged" not in body
     assert sorted(body["Env"]) == ["FLOTILLA_ENV_0=c", "K=v"]
     assert body["Cmd"][:3] == [BUSYBOX, "sh", "-c"] and body["Cmd"][-2:] == ["echo", "hi"]
     assert "env -i" in " ".join(body["Cmd"]) and "v" not in body["Cmd"]
@@ -404,7 +404,8 @@ async def test_a_timed_out_command_is_stopped_with_its_session_and_confirmed() -
     assert result.timed_out
     kills = [b["Cmd"] for b in fake.exec_bodies if b["Cmd"][1] == "pkill"]
     assert kills == [[BUSYBOX, "pkill", "-KILL", "-s", "42"]]
-    assert all(b["Privileged"] and b["User"] == "0:0" for b in fake.exec_bodies[1:])
+    # Signalled and confirmed as the command's own identity, which needs no capability; nothing is privileged.
+    assert all(b["User"] == "1000:1000" and "Privileged" not in b for b in fake.exec_bodies)
 
 
 @pytest.mark.asyncio
@@ -476,8 +477,9 @@ async def test_the_main_process_starts_after_its_volumes_are_granted_and_stops_w
     handle = await clock.run(platform.create(spec(main=main, mounts=(volume,))))
     assert (await platform.state(handle)).status == "created"
     await clock.run(platform.start(handle))
-    grants = [b["Cmd"] for b in fake.exec_bodies if b["Privileged"]]
-    assert [cmd[-5:] for cmd in grants] == [
+    grants = [b for b in fake.exec_bodies if {"chown", "chmod"} & set(b["Cmd"])]
+    assert all(b["User"] == "0:0" and "Privileged" not in b for b in grants)
+    assert [b["Cmd"][-5:] for b in grants] == [
         [BUSYBOX, "chown", "1000:1000", "--", "/data"],
         ["chmod", "-R", "a+rwX", "--", "/data"],
     ]
@@ -550,13 +552,13 @@ async def test_write_file_and_read_file_go_through_the_archive_api() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_file_root_runs_its_commands_as_root_with_every_capability() -> None:
+async def test_the_file_root_runs_its_commands_as_root_with_the_containers_own_capabilities() -> None:
     fake = FakeDocker()
     fake.on("POST", r"/exec/\w+/start", lambda r: httpx.Response(200, content=frames(b"644 7 8 3 regular file\n")))
     stat = await platform_on(fake).files(InstanceHandle("c1")).stat("etc/app.conf")
     assert stat is not None and (stat.mode, stat.uid, stat.gid, stat.kind) == (0o644, 7, 8, "file")
     (body,) = fake.exec_bodies
-    assert (body["Privileged"], body["User"]) == (True, "0:0")
+    assert body["User"] == "0:0" and "Privileged" not in body
 
 
 # Network
@@ -644,6 +646,40 @@ def test_planning_on_docker_refuses_an_allowlist(tmp_path: Path) -> None:
     with pytest.raises(Refused) as refused:
         plan_run(docker_config(), FakeConfigs(), task, RunConfig(run_id="r", output_dir=tmp_path / "out"))
     assert refused.value.origin == "platform" and "egress 'allowlist'" in str(refused.value)
+
+
+COMPOSE_DROPPING = """\
+services:
+  main:
+    user: "1000:1000"
+    cap_drop: [{caps}]
+    volumes: ["./input:/input:ro"]
+"""
+
+
+@pytest.mark.parametrize(("dropped", "refused"), [("ALL", True), ("FOWNER", True), ("NET_RAW, SYS_CHROOT", False)])
+def test_admission_refuses_uploads_whose_file_operations_lose_a_capability(
+    tmp_path: Path, dropped: str, refused: bool
+) -> None:
+    from flotilla.flow.run import Refused, RunConfig
+    from flotilla.flow.run import plan as plan_run
+    from flotilla.testing.planning import FakeConfigs
+
+    task = tmp_path / "task"
+    (task / "environment/input").mkdir(parents=True)
+    (task / "environment/input/data.txt").write_text("x")
+    (task / "instruction.md").write_text("x\n")
+    (task / "tests").mkdir()
+    (task / "tests/test.sh").write_text("#!/bin/sh\n")
+    (task / "task.toml").write_text('[environment]\ndocker_image = "img@sha256:' + "c" * 64 + '"\n')
+    (task / "environment/docker-compose.yaml").write_text(COMPOSE_DROPPING.format(caps=dropped))
+    config = RunConfig(run_id="r", output_dir=tmp_path / "out")
+    if not refused:
+        plan_run(docker_config(), FakeConfigs(), task, config)
+        return
+    with pytest.raises(Refused) as error:
+        plan_run(docker_config(), FakeConfigs(), task, config)
+    assert error.value.origin == "platform" and "require capabilities removed by cap_drop" in str(error.value)
 
 
 def test_the_example_platform_file_loads() -> None:

@@ -8,8 +8,13 @@ session of everything the command starts, which is how a stop reaches the whole 
 confirmed (`pgrep -s` finds nothing, and Docker reports the exec ended). A background command's combined output
 goes to `RUN_DIR/<token>.out`.
 
-A command's ID is `<exec ID>.<token>`: everything the status, the output and a stop need, so any client can
-address a command another started.
+No command of the backend's own has more privilege than the container: the root ones run as uid 0 with the
+container's capabilities, and a stop signals, and reads the output of, a command as that command's own identity,
+which needs no capability at all. A process that changed identity cannot be signalled that way; its stop is then
+unconfirmed, which gives the environment up.
+
+A command's ID is `<exec ID>.<token>.<uid>.<gid>`: everything the status, the output and a stop need, so any
+client can address a command another started.
 """
 
 from __future__ import annotations
@@ -47,16 +52,18 @@ POLL_S = 0.1
 class CommandId:
     exec_id: str
     token: str
+    uid: int
+    gid: int
 
     def __str__(self) -> str:
-        return f"{self.exec_id}.{self.token}"
+        return f"{self.exec_id}.{self.token}.{self.uid}.{self.gid}"
 
     @classmethod
     def parse(cls, text: str) -> CommandId | None:
-        exec_id, _, token = text.partition(".")
-        if not (exec_id.isalnum() and token.isalnum()):
+        parts = text.split(".")
+        if len(parts) != 4 or not all(part.isalnum() for part in parts) or not all(p.isdigit() for p in parts[2:]):
             return None
-        return cls(exec_id, token)
+        return cls(parts[0], parts[1], int(parts[2]), int(parts[3]))
 
 
 def signal_name(signal: str) -> str:
@@ -110,18 +117,15 @@ class Commands:
 
     # Foreground
 
-    async def exec(
-        self, iid: str, proc: ProcessSpec, *, attempt: ExecAttempt | None = None, privileged: bool = False
-    ) -> ExecResult:
+    async def exec(self, iid: str, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
         """Run `proc` and return its result. `proc.timeout_s` bounds the wait before it is sent, then starts again
         as its deadline; past that the command is stopped and confirmed (`timed_out=True`), or the outcome is
-        unknown. `privileged` keeps every capability whatever the container dropped: for the backend's own root
-        commands, never for a workload's."""
+        unknown."""
         if proc.timeout_s is None:
             raise ValueError("exec requires ProcessSpec.timeout_s (only a timeout can end a foreground command)")
         attempt = attempt if attempt is not None else ExecAttempt()
         sent = asyncio.Event()
-        work = asyncio.ensure_future(self._foreground(iid, proc, attempt, sent, privileged))
+        work = asyncio.ensure_future(self._foreground(iid, proc, attempt, sent))
         timer = asyncio.ensure_future(_budget(self._clock, sent, proc.timeout_s))
         try:
             await asyncio.wait({work, timer}, return_when=asyncio.FIRST_COMPLETED)
@@ -141,12 +145,10 @@ class Commands:
             timer.cancel()
             await asyncio.gather(work, timer, return_exceptions=True)
 
-    async def _foreground(
-        self, iid: str, proc: ProcessSpec, attempt: ExecAttempt, sent: asyncio.Event, privileged: bool
-    ) -> ExecResult:
+    async def _foreground(self, iid: str, proc: ProcessSpec, attempt: ExecAttempt, sent: asyncio.Event) -> ExecResult:
         await self._gate.acquire()
         try:
-            command = await self._create(iid, proc, background=False, privileged=privileged)
+            command = await self._create(iid, proc, background=False)
             attempt.command_id = str(command)
             attempt.sent = True
             sent.set()
@@ -189,7 +191,7 @@ class Commands:
         attempt = attempt if attempt is not None else ExecAttempt()
         await self._gate.acquire()
         try:
-            command = await self._create(iid, proc, background=True, privileged=False)
+            command = await self._create(iid, proc, background=True)
             attempt.command_id = str(command)
             attempt.sent = True
             try:
@@ -219,7 +221,9 @@ class Commands:
         command = CommandId.parse(command_id)
         if command is None or nbytes <= 0:
             return b""
-        result = await self.plain(iid, (BUSYBOX, "tail", "-c", str(nbytes), f"{RUN_DIR}/{command.token}.out"))
+        result = await self.plain(
+            iid, (BUSYBOX, "tail", "-c", str(nbytes), f"{RUN_DIR}/{command.token}.out"), as_=command
+        )
         return result.stdout if result.exit_code == 0 else b""
 
     # Stopping
@@ -243,15 +247,15 @@ class Commands:
                     return False
                 if pid is None:
                     pid = await self._pid(iid, command.token)
-                alive = status.running or (pid is not None and await self._session_alive(iid, pid))
+                alive = status.running or (pid is not None and await self._session_alive(iid, command, pid))
                 if not alive:
                     return True
                 now = self._clock.monotonic()
                 if pid is not None and signalled_at is None:
-                    await self._kill(iid, pid, signal)
+                    await self._kill(iid, command, pid, signal)
                     signalled_at = now
                 elif pid is not None and not killed and signalled_at is not None and now >= signalled_at + grace:
-                    await self._kill(iid, pid, "KILL")
+                    await self._kill(iid, command, pid, "KILL")
                     killed = True
                 await self._clock.sleep(POLL_S)
         except FlotillaError:
@@ -273,20 +277,27 @@ class Commands:
             return None
         return pid if pid > 1 else None  # 1 is the container's init: a pid file naming it was not written by us
 
-    async def _session_alive(self, iid: str, pid: int) -> bool:
-        result = await self.plain(iid, (BUSYBOX, "pgrep", "-s", str(pid)))
+    async def _session_alive(self, iid: str, command: CommandId, pid: int) -> bool:
+        result = await self.plain(iid, (BUSYBOX, "pgrep", "-s", str(pid)), as_=command)
         return result.exit_code == 0
 
-    async def _kill(self, iid: str, pid: int, signal: str) -> None:
-        await self.plain(iid, (BUSYBOX, "pkill", f"-{signal_name(signal)}", "-s", str(pid)))
+    async def _kill(self, iid: str, command: CommandId, pid: int, signal: str) -> None:
+        await self.plain(iid, (BUSYBOX, "pkill", f"-{signal_name(signal)}", "-s", str(pid)), as_=command)
 
-    async def plain(self, iid: str, argv: Sequence[str], *, timeout_s: float = PLAIN_TIMEOUT_S) -> ExecResult:
-        """One of the backend's own short root commands, unwrapped and ungated so a stop can always be sent;
-        bounded locally, never stopped remotely (it is BusyBox reading or signalling processes)."""
+    async def plain(
+        self,
+        iid: str,
+        argv: Sequence[str],
+        *,
+        as_: CommandId | None = None,
+        timeout_s: float = PLAIN_TIMEOUT_S,
+    ) -> ExecResult:
+        """One of the backend's own short commands, unwrapped and ungated so a stop can always be sent; bounded
+        locally, never stopped remotely (it is BusyBox reading or signalling processes). As root with the
+        container's own capabilities, or as the identity of command `as_`."""
         body = {
             "Cmd": list(argv),
-            "User": "0:0",
-            "Privileged": True,
+            "User": "0:0" if as_ is None else f"{as_.uid}:{as_.gid}",
             "Env": [ROOT_PATH],
             "AttachStdout": True,
             "AttachStderr": True,
@@ -296,7 +307,7 @@ class Commands:
             created = await self._api.json(
                 "POST", f"{container_path(iid)}/exec", "create exec", json_body=body, ok=(201,)
             )
-            command = CommandId(_exec_id(created), "plain")
+            command = CommandId(_exec_id(created), "plain", 0, 0)
             output = Demux(self._output_limit)
             async with self._api.stream(
                 f"/exec/{command.exec_id}/start", "start exec", json_body={"Detach": False, "Tty": False}
@@ -316,7 +327,7 @@ class Commands:
 
     # Docker exec
 
-    async def _create(self, iid: str, proc: ProcessSpec, *, background: bool, privileged: bool) -> CommandId:
+    async def _create(self, iid: str, proc: ProcessSpec, *, background: bool) -> CommandId:
         """Create the exec; nothing runs until it is started."""
         check_env_keys(proc.env)
         token = secrets.token_hex(8)
@@ -328,7 +339,6 @@ class Commands:
             "Env": [f"{aliases[key]}={value}" for key, value in proc.env.items()],
             "User": f"{proc.uid}:{proc.gid}",
             "WorkingDir": proc.cwd,
-            "Privileged": privileged,
             "AttachStdout": not background,
             "AttachStderr": not background,
         }
@@ -336,7 +346,7 @@ class Commands:
         created = await self._api.json(
             "POST", f"{container_path(iid)}/exec", "create exec", json_body=body, ok=(201,), quiet=True
         )
-        return CommandId(_exec_id(created), token)
+        return CommandId(_exec_id(created), token, proc.uid, proc.gid)
 
     async def _inspect(self, command: CommandId) -> ProcessStatus:
         try:

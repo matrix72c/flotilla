@@ -8,8 +8,9 @@ from `create` on, and `start` runs the service's main process as a tracked backg
 `AutoRemove`, goes with it.
 
 Files go in and out through the archive API, owner and mode in the tar headers, with no command and no
-capability of the container's; what needs a command (`stat`, `list`, `remove`, fetching a tree) runs as root
-through BusyBox with every capability (`InstanceRoot` with a privileged exec). The archive API works on the
+capability of the container's; what needs a command (`stat`, `list`, `remove`, fetching a tree, making a volume
+writable) runs as root through BusyBox (`InstanceRoot`) with the container's own capabilities and no more: it
+needs `CHOWN`, `DAC_OVERRIDE` and `FOWNER` (`Capabilities.file_owner_needs`). The archive API works on the
 container's own filesystem and its bind mounts, not on a tmpfs or a read-only root, so neither is offered.
 """
 
@@ -448,16 +449,12 @@ class DockerPlatform:
         proc = ProcessSpec(
             argv=argv, uid=0, gid=0, cwd="/", env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}, timeout_s=timeout_s
         )
-        return await self._commands.exec(iid, proc, privileged=True)
-
-    async def _root_command(self, handle: InstanceHandle, proc: ProcessSpec) -> ExecResult:
-        """The file root's own commands: as root with every capability, whatever the container dropped."""
-        return await self._commands.exec(handle.iid, proc, privileged=True)
+        return await self._commands.exec(iid, proc)
 
     # Files
 
     def files(self, handle: InstanceHandle) -> FileRoot:
-        return InstanceRoot(self, handle, clock=self._clock, limit=self.caps.max_transfer_bytes, run=self._root_command)
+        return InstanceRoot(self, handle, clock=self._clock, limit=self.caps.max_transfer_bytes)
 
     async def make_dir(self, handle: InstanceHandle, path: str, *, mode: int, uid: int, gid: int) -> None:
         """Only the missing directories go into the archive: an entry for an existing one would reset its owner

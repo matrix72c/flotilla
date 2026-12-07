@@ -9,7 +9,7 @@ import importlib.resources
 import logging
 import posixpath
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Coroutine, Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -52,9 +52,6 @@ _KINDS: dict[str, FileKind] = {
     "symbolic link": "link",
 }
 
-#: How a file root runs its root commands: the platform's `exec`, or one the backend gives for its own maintenance.
-RootCommand = Callable[[InstanceHandle, ProcessSpec], Awaitable[ExecResult]]
-
 # Files `put_tree` writes at once: enough to hide the latency of single requests, few enough to bound the file
 # data in flight (each file is read whole).
 PARALLEL_WRITES = 8
@@ -92,9 +89,7 @@ class SandboxRoot:
     Every request goes straight to the platform. Ownership and permission changes and existence checks run as
     root commands with `timeout_s` each; `tool_env` is added to the environment of `execute`; `label` names the
     sandbox in error messages. `busybox=True` runs those commands through the instance's BusyBox, the one tool a
-    unit is sure to have; otherwise they are the image's own tools. `run` runs those commands instead of the
-    platform's `exec`: a backend whose plain `exec` keeps the instance's dropped capabilities passes one that does
-    not, so a file operation works whatever the instance dropped.
+    unit is sure to have; otherwise they are the image's own tools.
 
     Failures raise `FlotillaError` without a stage, the platform's own errors as it raised them (see
     `FileRoot`).
@@ -112,7 +107,6 @@ class SandboxRoot:
         label: str = "sandbox",
         busybox: bool = False,
         limit: int | None = TRANSFER_LIMIT_BYTES,
-        run: RootCommand | None = None,
     ) -> None:
         if not posixpath.isabs(prefix):
             raise ValueError(f"prefix must be absolute: {prefix!r}")
@@ -125,7 +119,6 @@ class SandboxRoot:
         self._label = label
         self._busybox = busybox
         self._limit = limit
-        self._run_root = run
 
     def path(self, key: str) -> str:
         """Absolute path of `key` inside the sandbox."""
@@ -339,8 +332,7 @@ class SandboxRoot:
             timeout_s=self._timeout_s if timeout_s is None else timeout_s,
         )
 
-        run = self._platform.exec if self._run_root is None else self._run_root
-        result = await run(self.handle, proc)
+        result = await self._platform.exec(self.handle, proc)
         if check and result.exit_code != 0:
             stderr = result.stderr.decode(errors="replace").strip()[-500:]
             raise FlotillaError(
@@ -367,18 +359,9 @@ class InstanceRoot(SandboxRoot):
         clock: Clock | None = None,
         timeout_s: float = 300.0,
         limit: int | None = TRANSFER_LIMIT_BYTES,
-        run: RootCommand | None = None,
     ) -> None:
         super().__init__(
-            platform,
-            handle,
-            "/",
-            clock=clock,
-            timeout_s=timeout_s,
-            label="instance",
-            busybox=True,
-            limit=limit,
-            run=run,
+            platform, handle, "/", clock=clock, timeout_s=timeout_s, label="instance", busybox=True, limit=limit
         )
 
     async def write(self, key: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:

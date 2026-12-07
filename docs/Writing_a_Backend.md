@@ -21,7 +21,9 @@ Before writing code, check that the platform can do the following. Flotilla does
 A backend that needs the instance to retain Linux capabilities for non-root file ownership must
 list them in `Capabilities.file_owner_needs`. An empty set means ownership does not depend on the
 instance retaining capabilities. OpenSandbox declares `SETUID` and `SETGID`: execd writes as the
-requested uid:gid, not as a platform-side copier that assigns ownership afterwards. The target
+requested uid:gid, not as a platform-side copier that assigns ownership afterwards. Docker declares `CHOWN`,
+`DAC_OVERRIDE` and `FOWNER`: its writes need none, but the root commands of its file root (`stat`, `remove`,
+fetching a tree, making a volume writable) act on files of other identities. The target
 identity still needs permission to write in the destination directory. Admission rejects a non-root
 upload when the security options drop a required capability; it does not add capabilities back.
 
@@ -220,7 +222,7 @@ Never include raw response bodies, credentials, environment values, or command o
 4. Trees: `put_tree` takes regular files and directories and keeps their permission bits; `get_tree` follows Harbor's rules (`unpack_dir`): links inside the tree are kept, links leaving it and special files are skipped one by one and returned, `exclude` globs are relative to the tree.
 5. The largest file or archive one operation carries is `Capabilities.max_transfer_bytes` (None: no limit); the core does not assume one.
 
-`make_dir`, `write_file` and `read_file` are the plain file interface below it: a directory with any missing parents, a file whose parent exists, both with numeric `uid`, `gid` and `mode`, and raw bytes back. None of them may run a command. An "exec + files" platform builds its `FileRoot` on them and on BusyBox commands with [`flotilla/platform/toolkit/`](../src/flotilla/platform/toolkit/) (`InstanceRoot`), as OpenSandbox and Docker do; a backend whose plain `exec` keeps the instance's dropped capabilities gives `InstanceRoot` a `run` that does not (Docker: a privileged exec), so file operations do not depend on them; volume preparation still calls them directly until storage is its own layer.
+`make_dir`, `write_file` and `read_file` are the plain file interface below it: a directory with any missing parents, a file whose parent exists, both with numeric `uid`, `gid` and `mode`, and raw bytes back. None of them may run a command. An "exec + files" platform builds its `FileRoot` on them and on BusyBox commands with [`flotilla/platform/toolkit/`](../src/flotilla/platform/toolkit/) (`InstanceRoot`), as OpenSandbox and Docker do; those commands run with the instance's own capabilities and no more, so the ones they need are `Capabilities.file_owner_needs` (Docker: `CHOWN`, `DAC_OVERRIDE`, `FOWNER`); volume preparation still calls them directly until storage is its own layer.
 
 **Storage.** `spec.mounts` is a tuple of `SharedVolume(key, mount_path, read_only, root, writers)`. `key` is a path relative to the storage root (`""` means the root itself, mounted by a storage sandbox). `root` is `"work"` (`[storage]`) or the name of an `[inputs.<name>]` root; input volumes are always read-only. `writers` is every `(uid, gid)` that writes the volume, across all the instances mounting it; read-only mounts have none. When an instance's main process starts, each writer must be able to read and write what the volume holds (content seeded before any instance existed, owned by the one writer or by root) and create entries in it: mount point owner, permissions and user-namespace mapping are yours. A volume's directory may already exist (seeded) or be created by the platform with the first instance that mounts it. Compile each volume against its root's settings and reject unknown names. Mount exactly these and nothing else: anything extra is a `no_auto_mount` security gap.
 

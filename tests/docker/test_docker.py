@@ -359,11 +359,13 @@ async def test_an_expired_container_removes_itself_and_renew_extends_it(platform
 
 
 @pytest.mark.asyncio
-async def test_files_and_stops_work_when_the_container_dropped_every_capability(
+async def test_files_and_stops_work_with_the_capabilities_they_need_and_the_workload_keeps_only_its_own(
     platform: tuple[Platform, str], tmp_path: Path
 ) -> None:
     p, label = platform
-    handle = await p.create(_spec(label, security=SecurityOptions(cap_drop=frozenset({"ALL"}))))
+    # Admission refuses a task whose file operations lose a needed capability; with them kept, files work.
+    security = SecurityOptions(cap_drop=frozenset({"ALL"}), cap_add=frozenset({"CHOWN", "DAC_OVERRIDE", "FOWNER"}))
+    handle = await p.create(_spec(label, security=security))
     root = p.files(handle)
     await root.mkdir("work/private", mode=0o700, uid=1000, gid=1000)
     await root.write("work/private/secret.txt", b"only mine", mode=0o600, uid=1000, gid=1000)
@@ -372,12 +374,15 @@ async def test_files_and_stops_work_when_the_container_dropped_every_capability(
     assert await root.list("work/private") == ["secret.txt"]
     assert await root.get_tree("work", tmp_path / "fetched") == []
     assert (tmp_path / "fetched/private/secret.txt").read_bytes() == b"only mine"
-    denied = await p.exec(handle, _proc(("cat", "/work/private/secret.txt")))
-    assert denied.exit_code != 0  # a workload's root keeps the capabilities the task dropped
-    started = await p.spawn(handle, _proc(("sh", "-c", "sleep 300 & sleep 300"), timeout_s=30.0))
-    await p.stop_process(handle, started, timeout=10.0)
-    remaining = await p.exec(handle, _proc(("/.flotilla/bin/busybox", "pgrep", "sleep")))
-    assert remaining.exit_code == 1
+    assert (await p.exec(handle, _proc(("cat", "/work/private/secret.txt")))).exit_code == 0
+    # A workload keeps only the capabilities the task gave it: MKNOD is not one, so no device nodes.
+    denied = await p.exec(handle, _proc(("/.flotilla/bin/busybox", "mknod", "/work/node", "b", "7", "0")))
+    assert denied.exit_code != 0
+    if os.geteuid() == 0:  # signalled as the command's own identity; only a root test process owns its processes
+        started = await p.spawn(handle, _proc(("sh", "-c", "sleep 300 & sleep 300"), timeout_s=30.0))
+        await p.stop_process(handle, started, timeout=10.0)
+        remaining = await p.exec(handle, _proc(("/.flotilla/bin/busybox", "pgrep", "sleep")))
+        assert remaining.exit_code == 1
     await root.remove("work")
     assert await root.stat("work") is None
 
