@@ -9,9 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from harbor.models.task.task import Task
-from harbor.models.trial.paths import TrialPaths
-from harbor.verifier.verifier import Verifier
 
 from flotilla.compose.definition import load_definition
 from flotilla.config import PlatformConfig
@@ -19,7 +16,6 @@ from flotilla.core.labels import ROLE, ROLE_UNIT, UNIT
 from flotilla.deployment import Deployment
 from flotilla.flow.harness import ActorReport, HarnessCapabilities
 from flotilla.flow.run import Refused, RunConfig, run
-from flotilla.integrations.harbor import FlotillaEnvironment
 from flotilla.models.platform import ExternalPolicy, InstanceHandle, InstanceSpec, ProcessSpec, SharedVolume
 from flotilla.models.task import ActorSpec
 from flotilla.platform.base import ErrorCategory, FlotillaError
@@ -285,7 +281,7 @@ async def test_actors_cannot_share_service(case: Case) -> None:
     await case.rejected()
 
 
-async def test_harbor_single_actor_matches_harbor_verifier(case: Case) -> None:
+async def test_harbor_single_actor_reads_the_evidence_and_the_reward(case: Case) -> None:
     case.harbor(
         'test "$(cat audit/final.json)" = \'{"box":"B-19","released":true}\' && '
         "printf '{\"reward\":1}' >logs/verifier/reward.json"
@@ -294,24 +290,7 @@ async def test_harbor_single_actor_matches_harbor_verifier(case: Case) -> None:
     case.scripts["main"].append(Write(LEDGER, ledger))
     v = await case.play()
     assert v["status"] == "scored" and set(v["actors"]) == {"main"}
-    task = Task(case.task)
-    paths = TrialPaths(case.tmp / "harbor")
-    async with case.deployment.client() as fleet:
-        env = await fleet.open(case.deployment.plan(case.task))
-        await env.service("main").write_file(LEDGER, ledger)
-        view = FlotillaEnvironment.view(
-            env,
-            cfg=case.deployment.config,
-            environment_dir=case.task / "environment",
-            environment_name="warehouse",
-            session_id="reference",
-            trial_paths=paths,
-            task_env_config=task.config.environment,
-        )
-        await view.start()
-        reference = await Verifier(task, paths, view).verify()
-        await env.release()
-    assert v["rewards"] == reference.rewards == {"reward": 1}
+    assert v["rewards"] == {"reward": 1}
 
 
 async def test_harbor_single_actor_in_separate_mode(case: Case) -> None:

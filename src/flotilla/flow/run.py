@@ -10,18 +10,16 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Literal, get_args
 
-from harbor.models.task.config import EnvironmentConfig, MCPServerConfig, NetworkMode
-from harbor.models.task.paths import TaskPaths
-from harbor.models.task.verifier_mode import resolve_verifier_environment_definition
-
 from flotilla.compose.definition import load_definition, substitute
 from flotilla.compose.plan_task import UnimplementedCompose
 from flotilla.compose.task import TaskError, load_environment
+from flotilla.compose.verifier import resolve_verifier_environment
 from flotilla.config import PlatformConfig
 from flotilla.core.waiting import Expired, within
 from flotilla.deployment import Deployment
 from flotilla.flow.harness import ActorReport, Harness, HarnessCapabilities
 from flotilla.flow.verdict import Origin, Phase, Verdict
+from flotilla.models.harbor import EnvironmentConfig, MCPServerConfig, NetworkMode, TaskPaths
 from flotilla.models.plan import ExecContext, TrialPlan
 from flotilla.models.platform import ErrorCategory, FlotillaError, SharedVolume
 from flotilla.models.task import ActorSpec, TaskDefinition
@@ -152,7 +150,7 @@ def _plan(deployment: Deployment, config: RunConfig) -> _Plans:
         )
     verifier = None
     if definition.environment_mode == "separate":
-        separate = resolve_verifier_environment_definition(task, TaskPaths(root))
+        separate = resolve_verifier_environment(task, TaskPaths(root))
         assert separate is not None, "separate mode always resolves a verifier environment"
         verifier = _group(
             deployment, definition, params, separate.directory, separate.config, resources, mounts, implicit_main=True
@@ -333,9 +331,7 @@ async def _execute(
             await _run_script("collect", definition.collect, environment, definition, actors, out, budgets["collect"])
             running = "flow"
         else:
-            await asyncio.wait_for(
-                harbor_collect(definition, environment, out, config=plans.platform), budgets["collect"]
-            )
+            await asyncio.wait_for(harbor_collect(definition, environment, out), budgets["collect"])
 
         phase = "verify"
         if plans.verifier is not None:
@@ -359,7 +355,7 @@ async def _execute(
             result = graded
         else:
             result = await asyncio.wait_for(
-                harbor_verify(definition, environment, out, config=plans.platform, timeout=budgets["verify"]),
+                harbor_verify(definition, environment, out, timeout=budgets["verify"]),
                 budgets["verify"],
             )
     except Exception as failure:

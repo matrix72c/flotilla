@@ -6,14 +6,13 @@ import json
 from pathlib import Path
 
 import pytest
-from harbor.models.task.task import Task
 
 from flotilla import Flotilla
 from flotilla.compose.definition import load_definition
 from flotilla.compose.harbor_source import task_environments
 from flotilla.config import PlatformConfig
 from flotilla.core import labels
-from flotilla.models.task import ActorSpec, EnvironmentMode, TaskDefinition
+from flotilla.models.task import TaskDefinition
 from flotilla.platform.base import ExecResult, ProcessSpec
 from flotilla.testing.harbor_local import attach_local_files
 from flotilla.testing.planning import APP, planned_task
@@ -45,18 +44,8 @@ def units(platform: FakePlatform) -> list[str]:
     return [iid for iid in platform.iids() if platform.spec_of(iid).labels.get(labels.ROLE) == labels.ROLE_UNIT]
 
 
-def definition(path: Path, mode: EnvironmentMode) -> TaskDefinition:
-    actor = ActorSpec(name="main", service="main", instruction="", timeout_sec=None, user=None)
-    return TaskDefinition(
-        path=path,
-        config=Task(path, disable_verification=True).config,
-        actors=(actor,),
-        environment_mode=mode,
-        setup=None,
-        collect=None,
-        verify=None,
-        task_hash="hash",
-    )
+def definition(path: Path) -> TaskDefinition:
+    return load_definition(path, params={})
 
 
 @pytest.mark.asyncio
@@ -69,15 +58,15 @@ async def test_shared_task_collects_and_verifies_in_main(
     harness = Grader(platform, monkeypatch)
     path = prepared_source(tmp_path, name="shared", verifier=False, shared_verifier=True)
     out = tmp_path / "out"
-    task = definition(path, "shared")
+    task = definition(path)
     async with Flotilla(config=cfg) as fleet:
         main = await fleet.open(planned_task(path, cfg, environments=task_environments)["main"])
         (agent_iid,) = units(platform)
         answer = harness.leave_answer(agent_iid)
-        await harbor_collect(task, main, out, config=cfg)
+        await harbor_collect(task, main, out)
         assert (out / "artifacts/logs/artifacts/answer.txt").read_bytes() == answer
         assert units(platform) == [agent_iid]
-        result = await harbor_verify(task, main, out, config=cfg, timeout=30)
+        result = await harbor_verify(task, main, out, timeout=30)
         assert result.rewards == {"reward": 1.0, "extra": 0.5}
         assert json.loads((out / "verifier/reward.json").read_text()) == {"reward": 1.0, "extra": 0.5}
         assert harness.files[(agent_iid, "/tests/test.sh")]
@@ -94,18 +83,18 @@ async def test_separate_task_stops_main_then_verifies_with_the_artifacts(
     harness = Grader(platform, monkeypatch)
     path = prepared_source(tmp_path, name="separate", verifier=True)
     out = tmp_path / "out"
-    task = definition(path, "separate")
+    task = definition(path)
     async with Flotilla(config=cfg) as fleet:
         plans = planned_task(path, cfg, environments=task_environments)
         main = await fleet.open(plans["main"])
         (agent_iid,) = units(platform)
         answer = harness.leave_answer(agent_iid)
-        await harbor_collect(task, main, out, config=cfg)
+        await harbor_collect(task, main, out)
         assert (out / "artifacts/logs/artifacts/answer.txt").read_bytes() == answer
         assert units(platform) == []  # the Actor service was terminated before grading
         verifier = await fleet.open(plans["verifier"])
         (verifier_iid,) = units(platform)
-        result = await harbor_verify(task, verifier, out, config=cfg, timeout=30)
+        result = await harbor_verify(task, verifier, out, timeout=30)
         assert result.rewards == {"reward": 1.0, "extra": 0.5}
         assert harness.files[(verifier_iid, "/logs/artifacts/answer.txt")] == answer
         await verifier.release()
@@ -122,11 +111,11 @@ async def test_tests_that_write_no_reward_are_infra(
     harness = Grader(platform, monkeypatch)
     harness.reward = None
     path = prepared_source(tmp_path, name="silent", verifier=False, shared_verifier=True)
-    task = definition(path, "shared")
+    task = definition(path)
     async with Flotilla(config=cfg) as fleet:
         main = await fleet.open(planned_task(path, cfg, environments=task_environments)["main"])
         with pytest.raises(Infra, match="No reward file"):
-            await harbor_verify(task, main, tmp_path / "out", config=cfg, timeout=30)
+            await harbor_verify(task, main, tmp_path / "out", timeout=30)
         await main.release()
 
 
@@ -153,13 +142,13 @@ async def separate_verify(
     harness = Grader(platform, monkeypatch)
     path = prepared_source(tmp_path, name="manifest", verifier=True)
     out = tmp_path / "out"
-    task = definition(path, "separate")
+    task = definition(path)
     async with Flotilla(config=cfg) as fleet:
         plans = planned_task(path, cfg, environments=task_environments)
         main = await fleet.open(plans["main"])
         (agent_iid,) = units(platform)
         harness.leave_answer(agent_iid)
-        await harbor_collect(task, main, out, config=cfg)
+        await harbor_collect(task, main, out)
         manifest = out / "artifacts/manifest.json"
         if entries is None:
             manifest.unlink()
@@ -171,7 +160,7 @@ async def separate_verify(
         verifier = await fleet.open(plans["verifier"])
         (verifier_iid,) = units(platform)
         try:
-            await harbor_verify(task, verifier, out, config=cfg, timeout=30)
+            await harbor_verify(task, verifier, out, timeout=30)
         finally:
             await verifier.release()
             await main.release()
@@ -249,14 +238,14 @@ async def test_reward_files_are_parsed_by_harbor(
     harness = Grader(platform, monkeypatch)
     harness.reward, harness.reward_file = data, name
     path = prepared_source(tmp_path, name="rewards", verifier=False, shared_verifier=True)
-    task = definition(path, "shared")
+    task = definition(path)
     async with Flotilla(config=cfg) as fleet:
         main = await fleet.open(planned_task(path, cfg, environments=task_environments)["main"])
         if expected is None:
             with pytest.raises(Infra):
-                await harbor_verify(task, main, tmp_path / "out", config=cfg, timeout=30)
+                await harbor_verify(task, main, tmp_path / "out", timeout=30)
         else:
-            result = await harbor_verify(task, main, tmp_path / "out", config=cfg, timeout=30)
+            result = await harbor_verify(task, main, tmp_path / "out", timeout=30)
             assert result.rewards == expected
         await main.release()
 
@@ -294,15 +283,15 @@ async def test_ordinary_task_grades_real_evidence(
         try:
             if quantity is not None:
                 await group.service("main").write_file("/evidence/quantity.txt", quantity)
-            await harbor_collect(task, group, out, config=cfg)
+            await harbor_collect(task, group, out)
             if mode == "separate":
                 await group.release()
                 group = await fleet.open(plans["verifier"])
             if score is None:
                 with pytest.raises(Infra, match="No reward file"):
-                    await harbor_verify(task, group, out, config=cfg, timeout=30)
+                    await harbor_verify(task, group, out, timeout=30)
             else:
-                result = await harbor_verify(task, group, out, config=cfg, timeout=30)
+                result = await harbor_verify(task, group, out, timeout=30)
                 assert result.rewards == {"reward": score}
                 assert (out / "artifacts/evidence/quantity.txt").read_bytes() == quantity
         finally:
@@ -319,14 +308,14 @@ async def test_unbound_placeholders_are_refused_before_the_host_environment_is_r
     cfg, platform, _ = deployment
     harness = Grader(platform, monkeypatch)
     path = prepared_source(tmp_path, name="unbound", verifier=False, shared_verifier=True)
-    task = definition(path, "shared")
+    task = definition(path)
     async with Flotilla(config=cfg) as fleet:
         main = await fleet.open(planned_task(path, cfg, environments=task_environments)["main"])
         task.config.verifier.env = {"TOKEN": "${FLOTILLA_FAKE_HOST_VALUE}"}
         with pytest.raises(ValueError, match="unbound"):
-            await harbor_verify(task, main, tmp_path / "out", config=cfg, timeout=30)
+            await harbor_verify(task, main, tmp_path / "out", timeout=30)
         task.config.environment.env = {"TOKEN": "${FLOTILLA_FAKE_HOST_VALUE}"}
         with pytest.raises(ValueError, match="unbound"):
-            await harbor_collect(task, main, tmp_path / "out", config=cfg)
+            await harbor_collect(task, main, tmp_path / "out")
         assert harness.verification_specs == []
         await main.release()

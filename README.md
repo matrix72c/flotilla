@@ -107,18 +107,7 @@ so a caller can check a whole set of tasks before spending a sandbox on any of i
 opens the plan and releases it on exit. The task's own files are uploaded into each sandbox before
 its services start. This is the runtime. `flotilla.flow.run` wraps it into a whole run -- the Actors
 through a harness you supply, then collect, verify and `verdict.json`; see
-[task flow](docs/Task_Flow.md) -- and harbor's own trial machinery drives the same runtime in its loop.
-
-Harbor drives the same lifecycle itself, in place of this loop:
-
-```sh
-harbor run --env flotilla.integrations.harbor:FlotillaTaskEnvironment \
-  --ek config=platform.toml \
-  --path /srv/tasks/example/ds/demo
-```
-
-See [running harbor trials](docs/Integration_Guide.md#running-harbor-trials) for what the environment
-does per trial.
+[task flow](docs/Task_Flow.md).
 
 ## Features
 
@@ -131,8 +120,8 @@ does per trial.
 
 ## Get started
 
-Flotilla runs on **Linux x86_64 with Python 3.12**. A task's `task.toml` is Harbor's format, so
-`harbor` is a required dependency; nothing needs Docker, a Compose binary or a GPU stack. A
+Flotilla runs on **Linux x86_64 with Python 3.12**. A task's `task.toml` is Harbor's format, which
+Flotilla reads itself; nothing needs Harbor, Docker, a Compose binary or a GPU stack. A
 deployment's one-time setup is in the [deployment guide](docs/Deployment.md).
 
 ```sh
@@ -149,7 +138,7 @@ Then pick a path:
 |---|---|
 | One Linux machine with Docker, and want to try it | [Local quick start](docs/Local_Quick_Start.md): run OpenSandbox and Flotilla on one machine |
 | Deployment values from whoever runs your sandbox platform | [Quick start](docs/Quick_Start.md): write a task and run it from Python |
-| Harbor tasks such as Terminal-Bench | [Running tasks](docs/Native_Tasks.md): run Harbor-format tasks from Python, or drive them with `harbor run` itself |
+| Harbor tasks such as Terminal-Bench | [Running tasks](docs/Native_Tasks.md): run Harbor-format tasks from Python |
 | A sandbox platform to set up for your team | [Deployment guide](docs/Deployment.md) |
 
 ## Documentation
@@ -170,14 +159,14 @@ Then pick a path:
 
 **Extending Flotilla**
 
-- [SDK surface](docs/SDK.md): what may be imported from `flotilla`, `flotilla.flow`, `flotilla.verifier`, `flotilla.integrations.harbor`, and `flotilla.testing`, and the stability commitments.
-- [Integration guide](docs/Integration_Guide.md): use Flotilla from an evaluation runner or RL framework, or run harbor trials directly.
+- [SDK surface](docs/SDK.md): what may be imported from `flotilla`, `flotilla.flow`, `flotilla.verifier` and `flotilla.testing`, and the stability commitments.
+- [Integration guide](docs/Integration_Guide.md): use Flotilla from an evaluation runner or RL framework.
 - [Writing a backend](docs/Writing_a_Backend.md): support another sandbox platform.
 - [Architecture](docs/Architecture.md): internals and terminology.
 
 ## Status
 
-Flotilla is alpha software. The supported targets are Linux x86_64, Python 3.12, the OpenSandbox backend with execd release 1.1.1 or later, and released Harbor (`harbor>=0.26.0,<0.27`) for harbor-driven trials. APIs and configuration may change between minor versions before 1.0; the commit history records each change.
+Flotilla is alpha software. The supported targets are Linux x86_64, Python 3.12 and the OpenSandbox backend with execd release 1.1.1 or later. APIs and configuration may change between minor versions before 1.0; the commit history records each change.
 
 ## Contributing
 

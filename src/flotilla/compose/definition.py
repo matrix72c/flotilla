@@ -15,22 +15,22 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, get_args
 
-from harbor.models.task.config import (
-    AgentConfig,
-    ArtifactConfig,
-    EnvironmentConfig,
-    NetworkMode,
-    TaskConfig,
-)
-from harbor.models.task.paths import TaskPaths
-from harbor.models.task.verifier_mode import resolve_task_verifier_mode, resolve_verifier_environment_definition
 from pydantic import BaseModel, ValidationError
 
 from flotilla.compose.model import MAIN, Finding
 from flotilla.compose.parse import ComposeError, read_document
 from flotilla.compose.paths import confined, valid_name
 from flotilla.compose.task import TaskError, load_environment
-from flotilla.models.task import ActorSpec, TaskDefinition
+from flotilla.compose.verifier import resolve_verifier_environment, verifier_environment_mode
+from flotilla.models.harbor import (
+    AgentConfig,
+    ArtifactConfig,
+    EnvironmentConfig,
+    NetworkMode,
+    TaskConfig,
+    TaskPaths,
+)
+from flotilla.models.task import ActorSpec, EnvironmentMode, TaskDefinition
 
 # The Harbor fields an Actor takes over from `[agent]` and `[environment]` (design 4.1, 4.6).
 AGENT_FIELDS = ("timeout_sec", "user")
@@ -97,7 +97,7 @@ def load_definition(
     )
 
     _check_unsupported(root, config)
-    environment_mode = resolve_task_verifier_mode(config).value
+    environment_mode: EnvironmentMode = verifier_environment_mode(config).value
     bundled = environment_mode == "separate" and _separate_bundles_tests(root, config)
     if scripts["verify"] is None and not bundled and not _inside(root, "tests/test.sh", "tests/test.sh").is_file():
         raise TaskError(
@@ -320,7 +320,7 @@ def _check_unsupported(root: Path, config: TaskConfig) -> None:
 def _separate_bundles_tests(root: Path, config: TaskConfig) -> bool:
     """Harbor's choice of the separate verifier environment; True when its image carries the tests."""
     try:
-        definition = resolve_verifier_environment_definition(config, TaskPaths(root))
+        definition = resolve_verifier_environment(config, TaskPaths(root))
     except ValueError as exc:
         raise TaskError(f"verifier environment: {exc}") from exc
     if definition is None or not definition.bundled_tests:

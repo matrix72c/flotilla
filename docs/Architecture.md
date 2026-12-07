@@ -35,10 +35,10 @@ Bottom up; each layer may import the layers below it, and the import contracts i
 | `compose` | Task resolution: Compose project in, `TrialPlan` out; offline and stateless | `compose resolves tasks and nothing else`, `offline path (compose) does not call the platform` |
 | `runtime` | Admission, environment handles, monitoring, the maintenance loop | `runtime does not plan or grade tasks`, `runtime does not import adapters`, `runtime does not inspect` |
 | `config` | The platform spec; plans tasks lazily through `plan_for` | the `compose` and `runtime` contracts above, read from below |
-| `deployment` | The consumer entry point; wraps `config` in `plan`, `plan_environment`, clients, validation | `integrations, cli, and testing are outermost` |
+| `deployment` | The consumer entry point; wraps `config` in `plan`, `plan_environment`, clients, validation | `cli and testing are outermost` |
 | `verifier` | The grading SDK: what `tests/setup.py`, `collect.py` and `verify.py` import | `verifier does not depend on flow` |
 | `flow` | One task's run end to end: planning with the consumer's harnesses, the nine steps, the verdict | listed by the `core`, `models`, `compose` and `runtime` contracts |
-| integrations, cli, testing | Consumers of the whole stack; nothing internal imports them | same contract |
+| cli, testing | Consumers of the whole stack; nothing internal imports them | same contract |
 
 Two edges are deliberately lazy rather than forbidden: `config` imports `compose` and
 `deployment` imports `compose.task` only inside the functions that need them, so importing a
@@ -64,10 +64,9 @@ flowchart LR
     Flow --> API
     Flow --> Verifier[verifier: grading SDK]
     Harness[Consumer's harness] --> Flow
-    Harbor[Harbor adapter] --> Open
 ```
 
-`compose` reads a task directory and resolves it into a `TrialPlan`: it loads the Compose project itself, normalizes it into Flotilla's supported subset with a finding per rejected field, and reads each image's config from the registry, pinning a tag to the digest it names. `compose/definition.py` reads the task's `task.toml` into a `TaskDefinition` — its Actors, its grading scripts and the checks that need no platform — which `flow` then plans per environment. `PlatformConfig.plan_for` is the single planning entry point — it binds a task to the platform's shape and resources — and `Deployment.plan` wraps it for consumers. This is a local computation, so it writes nothing and can be run over a whole dataset before any sandbox exists. A task graded in a separate verifier environment is two plans, opened one after the other. `flotilla.flow.run` drives the whole of one run over this stack -- planning with the consumer's harnesses, opening, the Actors, collect, verify, the verdict ([Task flow](Task_Flow.md)); the harbor adapter drives the same runtime in harbor's own loop. See [Running tasks](Native_Tasks.md) for the task-file trust boundary.
+`compose` reads a task directory and resolves it into a `TrialPlan`: it loads the Compose project itself, normalizes it into Flotilla's supported subset with a finding per rejected field, and reads each image's config from the registry, pinning a tag to the digest it names. `compose/definition.py` reads the task's `task.toml` into a `TaskDefinition` — its Actors, its grading scripts and the checks that need no platform — which `flow` then plans per environment. `PlatformConfig.plan_for` is the single planning entry point — it binds a task to the platform's shape and resources — and `Deployment.plan` wraps it for consumers. This is a local computation, so it writes nothing and can be run over a whole dataset before any sandbox exists. A task graded in a separate verifier environment is two plans, opened one after the other. `flotilla.flow.run` drives the whole of one run over this stack -- planning with the consumer's harnesses, opening, the Actors, collect, verify, the verdict ([Task flow](Task_Flow.md)). See [Running tasks](Native_Tasks.md) for the task-file trust boundary.
 
 `runtime` owns admission, environment handles, monitoring, and cleanup. Each client has one maintenance loop in a separate thread. Diagnostic callbacks use a bounded dispatcher thread; local file reads use owned thread work that is joined when the client closes.
 

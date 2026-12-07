@@ -4,8 +4,7 @@ What a consumer, and an extension package built on Flotilla, may import -- and w
 may rely on. The surface is `import flotilla` for the runtime, `flotilla.flow.run` (`RunConfig`,
 `run`), `flotilla.flow.harness` (`Harness`, `ActorReport`, `HarnessCapabilities`) and
 `flotilla.flow.verdict` (`Verdict`) for running a task end to end, `flotilla.verifier` (`Infra`,
-`Result`) for the scripts that grade one, `flotilla.integrations.harbor` for
-running harbor trials, and `flotilla.testing` for contract tests. Modules below those are
+`Result`) for the scripts that grade one, and `flotilla.testing` for contract tests. Modules below those are
 internal: the import contracts in `pyproject.toml` pin
 the layer graph, not module layouts, so deep imports move without notice. [Task flow](Task_Flow.md)
 uses each of the flow's names.
@@ -37,18 +36,6 @@ uses each of the flow's names.
 | `ResourceReservation` | The admission budget of one environment, locally computed |
 | `RuntimeEvent` | One diagnostic event, delivered best-effort to `on_event` |
 
-## Imported from `flotilla.integrations.harbor`
-
-| Symbol | What it is |
-|---|---|
-| `FlotillaTaskEnvironment` | The environment a harbor trial runs on: resolves its own task and role, opens and releases its own environment, and the per-process fleet |
-| `FlotillaTaskOptions` | Its `--ek` options: `config` as a TOML path |
-| `FlotillaEnvironment` | A borrowed view over one live handle: exec, file transfer, service stops |
-| `shutdown` | Close every fleet this process opened; harbor's CLI may rely on exit instead |
-
-The module is not re-exported at the top level -- `import flotilla` stays harbor-free -- and
-its names import harbor itself, which is a required dependency of the distribution.
-
 ## `flotilla.testing`
 
 Contract-test doubles for downstreams, shipped in the wheel behind the `testing` extra:
@@ -65,9 +52,6 @@ them. Within that, the commitments below are what an extension can plan around:
 - The tables above. Names are added without notice; a removal or a signature change shows in
   these tables' history, and every table is checked against its package's `__all__` by a unit
   test, so the doc and the surface cannot drift apart silently.
-- The harbor adapter's ownership contract: each environment instance resolves its own task and
-  role and releases exactly what it opened; grading stays in harbor's own loop.
-  An extension that drives a trial through harbor keeps working when the internals change.
 - `flotilla.flow.run`'s result: a graded run is a `scored` verdict, any other end is an `infra` or
   `invalid` verdict naming its phase, and only a `scored` verdict carries rewards.
   [Task flow](Task_Flow.md) lists what each status means.

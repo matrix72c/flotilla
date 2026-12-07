@@ -1,14 +1,13 @@
-"""A task as the protocol reads it: Harbor's `TaskConfig`, its Actors, and the scripts that grade it."""
+"""A task as the protocol reads it: its Actors, its config, and the scripts that grade it."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
-if TYPE_CHECKING:
-    from harbor.models.task.config import MCPServerConfig, TaskConfig
+from flotilla.models.harbor import MCPServerConfig, TaskConfig
 
 EnvironmentMode = Literal["shared", "separate"]
 
@@ -41,8 +40,9 @@ class ActorSpec:
 class TaskDefinition:
     """A task after overrides and the timeout multiplier, ready to plan.
 
-    `config` is Harbor's own model without `[[actors]]`: the verifier, collect hooks, artifacts,
-    phase network policies and environment are read from it. A script path that is None means
+    `config` is the task's `task.toml` as `flotilla.models.harbor` reads it, without `[[actors]]`:
+    the verifier, collect hooks, artifacts, phase network policies and environment are read from it.
+    A script path that is None means
     the built-in: Harbor's collect hooks and artifacts for `collect`, Harbor's `test.sh` for
     `verify`, nothing for `setup`. `harbor_form` is True for a task without `[[actors]]`, whose
     Compose input is read over Harbor's implicit `main` service.

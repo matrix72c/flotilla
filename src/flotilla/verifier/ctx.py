@@ -14,10 +14,10 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Any, Literal
 
-from harbor.models.trial.artifact_manifest import ArtifactManifestEntry
 from pydantic import TypeAdapter, ValidationError
 
 from flotilla.compose.paths import confined
+from flotilla.models.harbor import ArtifactManifestEntry
 from flotilla.models.platform import ExecResult, FlotillaError
 from flotilla.models.task import EnvironmentMode
 from flotilla.runtime.environment import Environment, Service

@@ -71,9 +71,8 @@ runs. The task files each service declares are uploaded before its services star
 The environment starts services according to the task's dependency and healthcheck rules, using the
 resolved application UID/GID/env/cwd. This is the runtime. To run a whole task -- an agent through
 your harness, then the tests and a verdict -- use `flotilla.flow.run`; see
-[task flow](Task_Flow.md). Harbor's own trial machinery drives the same runtime in its loop; see
-[running harbor trials](Integration_Guide.md#running-harbor-trials). Closing waits for confirmed
-cleanup. Infrastructure and cleanup failures are not task scores.
+[task flow](Task_Flow.md). Closing waits for confirmed cleanup. Infrastructure and cleanup failures
+are not task scores.
 
 ## Commands and files
 

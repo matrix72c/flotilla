@@ -47,13 +47,13 @@ jobs:
           cd /tmp/flotilla-source
           uv sync --all-groups --frozen
           uv run pytest
-      - name: Install the wheel and import the adapter
+      - name: Install the wheel and import the flow
         run: |
           uv venv /tmp/flotilla-wheel --python 3.12
           uv pip install --python /tmp/flotilla-wheel/bin/python dist/*.whl
           cd /tmp
           /tmp/flotilla-wheel/bin/flotilla --help
-          /tmp/flotilla-wheel/bin/python -c 'from flotilla.integrations.harbor import FlotillaEnvironment'
+          /tmp/flotilla-wheel/bin/python -c 'import flotilla.flow.run, flotilla.verifier.harbor'
 
 
   # Opt-in: this runner owns its deployment file and dedicated sandbox credentials.

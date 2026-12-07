@@ -6,12 +6,10 @@ import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
-from harbor.models.task.config import TaskConfig
-from harbor.models.task.paths import TaskPaths
-from harbor.models.task.verifier_mode import resolve_verifier_environment_definition
-
 from flotilla.compose.paths import confined
 from flotilla.compose.task import HarborTask, TaskError, load_environment
+from flotilla.compose.verifier import resolve_verifier_environment
+from flotilla.models.harbor import StepConfig, TaskConfig, TaskPaths
 
 
 def task_environments(
@@ -19,7 +17,7 @@ def task_environments(
     *,
     compose_environment: Mapping[str, str] | None = None,
 ) -> list[HarborTask]:
-    """Resolve main and separate verifier contexts using Harbor's own inheritance rules."""
+    """Resolve the main and separate verifier contexts: the mode inheritance and image precedence of 4.1."""
     try:
         raw = tomllib.loads(confined(path, "task.toml").read_text())
         raw.pop("schema_version", None)
@@ -33,8 +31,9 @@ def task_environments(
                 compose_environment=compose_environment,
             )
         ]
-        for step in config.steps or [None]:
-            definition = resolve_verifier_environment_definition(config, TaskPaths(path), step)
+        steps: list[StepConfig | None] = list(config.steps or ()) or [None]
+        for step in steps:
+            definition = resolve_verifier_environment(config, TaskPaths(path), step)
             if definition is None:
                 continue
             definitions.append(
