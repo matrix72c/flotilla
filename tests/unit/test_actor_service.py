@@ -11,7 +11,8 @@ import pytest
 from flotilla.config import PlatformConfig
 from flotilla.flow.harness import ActorService
 from flotilla.models.platform import InstanceHandle, ProcessSpec
-from flotilla.platform.opensandbox.execd import BUSYBOX, command_body, wrap_argv
+from flotilla.platform.opensandbox.execd import BUSYBOX, command_body
+from flotilla.platform.toolkit import wrap_argv
 from flotilla.runtime.client import Fleet
 from flotilla.testing.environments import FixtureRequest, environment
 from flotilla.testing.platform import FakePlatform, SharedTree

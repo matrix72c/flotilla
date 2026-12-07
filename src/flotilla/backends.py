@@ -68,14 +68,19 @@ DEFAULT_PACING = Pacing()
 
 
 class BackendSettings(BaseModel):
-    """Fields every backend table has. Backends subclass this for their own keys; unknown keys are rejected."""
+    """Fields every backend table may have. Backends subclass this for their own keys; unknown keys are rejected.
+
+    `endpoint` and `credential_env` are for a backend reached over HTTP with a credential; one that needs them
+    declares them again without a default (OpenSandbox does), and one that needs neither (a local Docker daemon)
+    leaves them unset.
+    """
 
     # hide_input_in_errors: validation errors do not echo input, so a misplaced credential (e.g. unknown field
     # credential = "ak:sk") never reaches terminals or logs. Errors still carry the field path and reason.
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False)
 
-    endpoint: str  # identifies the deployment
-    credential_env: str
+    endpoint: str | None = None  # identifies the deployment
+    credential_env: str | None = None  # None: the backend needs no credential
 
     @field_validator("endpoint")
     @classmethod

@@ -195,7 +195,7 @@ source_modules = [
   "flotilla.client",
   "flotilla.inspect",
 ]
-forbidden_modules = ["flotilla.platform.opensandbox", "flotilla.registry"]
+forbidden_modules = ["flotilla.platform.opensandbox", "flotilla.platform.docker", "flotilla.registry"]
 allow_indirect_imports = true  # through config
 
 # Compose is pure task resolution: models and leaf utilities in, plans out. It reads the image configs

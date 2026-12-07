@@ -42,6 +42,7 @@ from flotilla.platform.base import (
     Platform,
     check_root_name,
 )
+from flotilla.platform.docker.backend import DockerBackend
 from flotilla.platform.opensandbox import ExecdSettings, NetworkSettings, StorageSettings
 from flotilla.platform.opensandbox.backend import OpenSandboxBackend
 from flotilla.platform.opensandbox.filesystem import FilesystemSettings
@@ -242,6 +243,8 @@ class PlatformConfig(_Model):
         conflict, not overwritten.
         """
         name = self.backend_settings.credential_env
+        if name is None:
+            return  # the backend needs no credential
         value = read_env_file(path).get(name, "")
         if not value:
             raise ValueError(f"credential file {path} does not set {name} (platform credential)")
@@ -251,9 +254,12 @@ class PlatformConfig(_Model):
         os.environ[name] = value
 
     def credential(self, environ: Mapping[str, str] | None = None) -> str:
-        """Read the platform credential from the environment; the error names only the variable."""
+        """Read the platform credential from the environment; the error names only the variable. A backend that
+        needs no credential gets the empty string."""
         env = os.environ if environ is None else environ
         name = self.backend_settings.credential_env
+        if name is None:
+            return ""
         value = env.get(name, "")
         if not value:
             raise ConfigError([f"environment variable {name} is not set (platform credential)"])
@@ -352,7 +358,7 @@ def read_env_file(path: str | Path) -> dict[str, str]:
 _BACKEND_NAME = re.compile(r"[a-z][a-z0-9_-]*")
 
 #: The in-tree backend table: registering a backend means adding it here.
-BACKENDS: dict[str, Backend[Any]] = {BUILTIN: OpenSandboxBackend()}
+BACKENDS: dict[str, Backend[Any]] = {BUILTIN: OpenSandboxBackend(), "docker": DockerBackend()}
 
 
 def backend_of(name: str) -> Backend[Any]:

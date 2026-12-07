@@ -1,0 +1,19 @@
+# Template only: a local Docker daemon. See docs/backends/docker.md.
+
+backend = "docker"
+
+[backends.docker]
+socket = "/var/run/docker.sock"
+
+[storage]
+volumes = "host"
+# A directory on the Docker host: volumes are bind mounts of directories below it.
+host_path = "/srv/flotilla"
+
+[storage.sandbox]
+# Any image in the daemon with sh, mkdir, rm, ls, chown, chmod and sleep.
+image = "python:3.12-slim"
+
+[platform]
+# A container is listed as soon as it exists.
+list_visibility_s = 1.0

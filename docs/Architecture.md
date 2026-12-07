@@ -11,7 +11,7 @@
 | Trial | Flotilla's internal unit for one environment's sandboxes, labels, and lifecycle |
 | Launch | One running Flotilla client process; every resource it creates carries its launch ID |
 | Storage sandbox | A temporary sandbox of the storage image, mounting a directory of shared storage for the moments a process has to act on it directly: a trial creates one on its own trial directory to arrange a volume no unit's root can; `flotilla gc` creates one on the work root. Deleted as soon as its caller is done with it |
-| BusyBox | The pinned static binary shipped in the package; an "exec + files" backend (OpenSandbox) writes it into every unit at `/.flotilla/bin/busybox` once it runs, runs every command through it and builds the unit's `FileRoot` on it (`flotilla.platform.toolkit`) |
+| BusyBox | The pinned static binary shipped in the package; an "exec + files" backend (OpenSandbox, Docker) writes it into every unit at `/.flotilla/bin/busybox` once it runs, runs every command through it and builds the unit's `FileRoot` on it (`flotilla.platform.toolkit`) |
 | Dataset | A directory of task directories; ordinary files, named by the run rather than declared in a spec |
 | Upload | A file or directory the client writes into a sandbox itself: a single-file source, a bind source with one reference or all references read-only, and Compose secrets and configs |
 | Actor | A role that runs one agent process in one service; a task without `[[actors]]` has one, `main` |
@@ -30,7 +30,7 @@ contracts keep the rules the order alone does not:
 | Layer | What it owns |
 |---|---|
 | `models`, `_io` | The vocabulary every layer passes around (plans, verification shapes, errors), and the owned thread work for local file I/O |
-| `platform`, `backends`, `registry`, `share` | The sandbox contract: the `Lifecycle`, `Execution`, `Files` and `Network` protocols, composed into `Platform` by `platform.base`; the backends behind it and the `Backend` protocol that builds one (`backends`); the registry client the built-in backend reads image configs with (`registry`); and the toolkit "exec + files" backends share (`platform.toolkit`: BusyBox, `SandboxRoot`) with the BusyBox binary it ships (`share`) |
+| `platform`, `backends`, `registry`, `share` | The sandbox contract: the `Lifecycle`, `Execution`, `Files` and `Network` protocols, composed into `Platform` by `platform.base`; the backends behind it and the `Backend` protocol that builds one (`backends`); the registry client the built-in backend reads image configs with (`registry`); and the toolkit "exec + files" backends share (`platform.toolkit`: BusyBox, the `env -i` command wrapper, `SandboxRoot`) with the BusyBox binary it ships (`share`) |
 | `storage` | Where shared volumes live: the `Storage` protocol (a `FileRoot` keyed from the storage root, and mount descriptions) and its drivers; the work storage on OpenSandbox runs each file operation in a storage sandbox (`storage.sandbox`) |
 | `compose` | Task resolution: the task directory in, `TrialPlan` out; offline and stateless (contract `compose is offline`) |
 | `core` | Trial lifecycle: labels, renewal, reconciliation, cleanup, transfers, admission |
@@ -75,7 +75,7 @@ flowchart LR
 
 `runtime` owns environments, their service handles, monitoring, and cleanup, and opens environments only inside a run; how many environments are open at once is the caller's decision, and the backend paces its own requests. Each client has one maintenance loop in a separate thread. Diagnostic callbacks use a bounded dispatcher thread; local file reads use owned thread work that is joined when the client closes.
 
-`backends` defines the settings table and the `Backend` protocol; `BACKENDS` in the `flotilla/config` package selects the platform: the built-in OpenSandbox backend or another in-tree backend, and every caller (runtime, GC) constructs it through `PlatformConfig.build_platform`. The OpenSandbox backend runs few listings at a time and pauses for a growing interval after repeated failures, so a listing the platform keeps failing cannot hold the connections that create, get and renew need. See [Writing a backend](Writing_a_Backend.md).
+`backends` defines the settings table and the `Backend` protocol; `BACKENDS` in the `flotilla/config` package selects the platform: the built-in OpenSandbox backend, the Docker backend for a local daemon ([Docker backend](backends/docker.md)), or another in-tree backend, and every caller (runtime, GC) constructs it through `PlatformConfig.build_platform`. The OpenSandbox backend runs few listings at a time and pauses for a growing interval after repeated failures, so a listing the platform keeps failing cannot hold the connections that create, get and renew need. See [Writing a backend](Writing_a_Backend.md).
 
 `core` depends on the Platform protocol and the injected Clock, and keeps no sandbox of its own: every instance it creates is a trial's unit. Launch and trial labels allow reconciliation after uncertain creates; a create response timeout does not imply that creation failed. A unit whose create failed is deleted and recreated after growing waits (30 s doubling to 240 s); the trial fails when the waits run out or the failure is not retryable. Startup gates on the dependencies' actual state. Cleanup completes only after deletion is confirmed.
 

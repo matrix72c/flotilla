@@ -1,6 +1,6 @@
 # Writing a backend
 
-A backend connects Flotilla to one sandbox platform. Everything above it is platform-independent: Compose parsing, task resolution, storage sandboxes, file publication, network-policy planning, health gates, renewal, cleanup, and GC all go through the `Platform` protocol, the union of four boundary protocols under [`flotilla/platform/`](../src/flotilla/platform/): `Lifecycle` ([`lifecycle.py`](../src/flotilla/platform/lifecycle.py)), `Execution` ([`execution.py`](../src/flotilla/platform/execution.py)), `Files` ([`files.py`](../src/flotilla/platform/files.py)) and `Network` ([`network.py`](../src/flotilla/platform/network.py)), composed in [`base.py`](../src/flotilla/platform/base.py). The built-in backend is OpenSandbox ([`flotilla/platform/opensandbox/`](../src/flotilla/platform/opensandbox/)), split along the same four boundaries, registered in the `BACKENDS` table in the `flotilla/config` package; adding a key to that table is the whole registration mechanism.
+A backend connects Flotilla to one sandbox platform. Everything above it is platform-independent: Compose parsing, task resolution, storage sandboxes, file publication, network-policy planning, health gates, renewal, cleanup, and GC all go through the `Platform` protocol, the union of four boundary protocols under [`flotilla/platform/`](../src/flotilla/platform/): `Lifecycle` ([`lifecycle.py`](../src/flotilla/platform/lifecycle.py)), `Execution` ([`execution.py`](../src/flotilla/platform/execution.py)), `Files` ([`files.py`](../src/flotilla/platform/files.py)) and `Network` ([`network.py`](../src/flotilla/platform/network.py)), composed in [`base.py`](../src/flotilla/platform/base.py). The built-in backend is OpenSandbox ([`flotilla/platform/opensandbox/`](../src/flotilla/platform/opensandbox/)), split along the same four boundaries; the Docker backend ([`flotilla/platform/docker/`](../src/flotilla/platform/docker/)) is a second, smaller example. Both are registered in the `BACKENDS` table in the `flotilla/config` package; adding a key to that table is the whole registration mechanism.
 
 Read [Architecture](Architecture.md) first for the terminology (launch, trial, storage sandbox).
 
@@ -21,7 +21,9 @@ Before writing code, check that the platform can do the following. Flotilla does
 A backend that needs the instance to retain Linux capabilities for non-root file ownership must
 list them in `Capabilities.file_owner_needs`. An empty set means ownership does not depend on the
 instance retaining capabilities. OpenSandbox declares `SETUID` and `SETGID`: execd writes as the
-requested uid:gid, not as a platform-side copier that assigns ownership afterwards. The target
+requested uid:gid, not as a platform-side copier that assigns ownership afterwards. Docker declares `CHOWN`,
+`DAC_OVERRIDE` and `FOWNER`: its writes need none, but the root commands of its file root (`stat`, `remove`,
+fetching a tree, making a volume writable) act on files of other identities. The target
 identity still needs permission to write in the destination directory. Admission rejects a non-root
 upload when the security options drop a required capability; it does not add capabilities back.
 
@@ -86,18 +88,20 @@ storage=Storage(volumes="host", host_path="/mnt/shared/flotilla"),
 # reaper, network, limits, ... are the same for every backend.
 ```
 
-The table is validated by your settings model, which subclasses `BackendSettings`. The base class provides the two fields every backend needs and rejects unknown keys:
+The table is validated by your settings model, which subclasses `BackendSettings`. The base class rejects unknown keys and provides two optional fields; a backend that needs them declares them again without a default (`endpoint: str`, `credential_env: str`), as OpenSandbox does, and one that needs neither leaves them unset, as Docker does (it narrows both to `None`, so its table refuses them):
 
 | Field | Meaning |
 |---|---|
 | `endpoint` | `http(s)` URL identifying the deployment |
-| `credential_env` | Name of the environment variable holding the credential. Flotilla reads it and passes the value to `build` |
+| `credential_env` | Name of the environment variable holding the credential. Flotilla reads it and passes the value to `build`; unset, `build` gets the empty string |
 
 ```python
 from flotilla.backends import BackendSettings
 
 
 class MyCloudSettings(BackendSettings):
+    endpoint: str
+    credential_env: str
     region: str
     instance_class: str = "standard"
 ```
@@ -218,7 +222,7 @@ Never include raw response bodies, credentials, environment values, or command o
 4. Trees: `put_tree` takes regular files and directories and keeps their permission bits; `get_tree` follows Harbor's rules (`unpack_dir`): links inside the tree are kept, links leaving it and special files are skipped one by one and returned, `exclude` globs are relative to the tree.
 5. The largest file or archive one operation carries is `Capabilities.max_transfer_bytes` (None: no limit); the core does not assume one.
 
-`make_dir`, `write_file` and `read_file` are the plain file interface below it: a directory with any missing parents, a file whose parent exists, both with numeric `uid`, `gid` and `mode`, and raw bytes back. None of them may run a command. An "exec + files" platform builds its `FileRoot` on them and on BusyBox commands with [`flotilla/platform/toolkit/`](../src/flotilla/platform/toolkit/) (`InstanceRoot`), as OpenSandbox does; volume preparation still calls them directly until storage is its own layer.
+`make_dir`, `write_file` and `read_file` are the plain file interface below it: a directory with any missing parents, a file whose parent exists, both with numeric `uid`, `gid` and `mode`, and raw bytes back. None of them may run a command. An "exec + files" platform builds its `FileRoot` on them and on BusyBox commands with [`flotilla/platform/toolkit/`](../src/flotilla/platform/toolkit/) (`InstanceRoot`), as OpenSandbox and Docker do; those commands run with the instance's own capabilities and no more, so the ones they need are `Capabilities.file_owner_needs` (Docker: `CHOWN`, `DAC_OVERRIDE`, `FOWNER`); volume preparation still calls them directly until storage is its own layer.
 
 **Storage.** `spec.mounts` is a tuple of `SharedVolume(key, mount_path, read_only, root, writers)`. `key` is a path relative to the storage root (`""` means the root itself, mounted by a storage sandbox). `root` is `"work"` (`[storage]`) or the name of an `[inputs.<name>]` root; input volumes are always read-only. `writers` is every `(uid, gid)` that writes the volume, across all the instances mounting it; read-only mounts have none. When an instance's main process starts, each writer must be able to read and write what the volume holds (content seeded before any instance existed, owned by the one writer or by root) and create entries in it: mount point owner, permissions and user-namespace mapping are yours. A volume's directory may already exist (seeded) or be created by the platform with the first instance that mounts it. Compile each volume against its root's settings and reject unknown names. Mount exactly these and nothing else: anything extra is a `no_auto_mount` security gap.
 
@@ -259,7 +263,7 @@ is created.
 3. **Reference behavior.** `flotilla.testing.platform.FakePlatform` is an in-memory `Platform` used by Flotilla's own runtime tests. Compare its behavior to yours when a contract is unclear.
 4. **A real deployment.** Open a single-service and a multi-service task with the [library quick start](Quick_Start.md), and confirm that `cleanup_report.clean` is true and that an independent listing of the platform shows no labeled instances afterwards.
 
-The opt-in real-platform contracts in `tests/contract/` currently construct OpenSandbox clients directly and do not yet run against third-party backends.
+The opt-in real-platform contracts in `tests/contract/` construct OpenSandbox clients directly. `tests/docker/` is the Docker backend's opt-in suite against a real daemon: whole tasks through `Flotilla(config).run`, egress, isolation between environments, expiry and file operations, each test checking that nothing it labelled is left; it is a template for a suite of your own.
 
 ## Checklist
 

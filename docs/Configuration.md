@@ -16,10 +16,20 @@ The file describes one platform. What a task or a caller decides -- a service's 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `backend` | `"opensandbox"` | Sandbox backend. The built-in `opensandbox` backend reads `[opensandbox]`; any other name must be a backend registered in the `BACKENDS` table in the `flotilla/config` package |
-| `[backends.<name>]` | | The selected third-party backend's settings, validated by that backend. Every backend table has `endpoint` and `credential_env` with the same meaning as in `[opensandbox]` |
+| `backend` | `"opensandbox"` | Sandbox backend. The built-in `opensandbox` backend reads `[opensandbox]`; `docker` reads `[backends.docker]`; any other name must be a backend registered in the `BACKENDS` table in the `flotilla/config` package |
+| `[backends.<name>]` | | The selected backend's settings, validated by that backend. `endpoint` and `credential_env` mean what they mean in `[opensandbox]`, for a backend that has them |
 
 A configuration contains exactly one backend table: `[opensandbox]` for the built-in backend, or `[backends.<name>]` matching `backend`. See [Writing a backend](Writing_a_Backend.md).
+
+### `[backends.docker]`
+
+A local Docker daemon ([Docker backend](backends/docker.md)). It has no `endpoint` and no `credential_env`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `socket` | `"/var/run/docker.sock"` | Absolute path of the daemon's unix socket |
+
+`[backends.docker.create]`, `[backends.docker.reap]` and `[backends.docker.exec]` take the keys and defaults of `[opensandbox.create]`, `[opensandbox.reap]` and `[opensandbox.exec]` below. `[storage]` and every `[inputs.<name>]` must be `volumes = "host"` with an absolute `host_path` on the Docker host.
 
 ### `[opensandbox]` (required for the built-in backend)
 
