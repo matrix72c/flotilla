@@ -14,6 +14,9 @@ connects them under an explicit network policy, runs the task's agent through a 
 image's config from the registry and writes nothing it later reads back. There is no build step, no Compose or Docker
 executable, and no dataset staging area.
 
+![One trial: the task directory, the deployment file and the run config go through a local plan, then
+four phases act on one sandbox per service, and the trial ends in a Reward](docs/overview.svg)
+
 ## Example
 
 A task is a directory with a `task.toml` and an `environment/` directory. A multi-service task has a Compose file
