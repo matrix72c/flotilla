@@ -148,10 +148,10 @@ left behind.
 
 ## Documentation
 
-- [DESIGN.md](DESIGN.md) — the design: task protocol, platform contract, storage, planning, one run, the interface
-  and layers, how to add a backend (Chinese).
-- [REFERENCE.md](REFERENCE.md) — look-up material: Compose keys and task layout, deployment fields, the client and
-  harness API, the CLI, backend mechanics, and what a deployment must provide.
+- [DESIGN.md](DESIGN.md) / [DESIGN_zh.md](DESIGN_zh.md) — the design: task protocol, platform contract, storage,
+  planning, one run, the interface and layers, how to add a backend.
+- [REFERENCE.md](REFERENCE.md) / [REFERENCE_zh.md](REFERENCE_zh.md) — look-up material: Compose keys and task layout,
+  deployment fields, the client and harness API, the CLI, backend mechanics, and what a deployment must provide.
 
 ## Status
 
