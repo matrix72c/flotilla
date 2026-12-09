@@ -108,3 +108,21 @@ async def test_rate_limiter_spacing_and_burst(clock: ManualClock) -> None:
 
     await clock.run(asyncio.gather(*(take() for _ in range(6))))
     assert times == [0.0, 0.0, 0.0, 0.5, 1.0, 1.5]
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_is_not_delayed_by_cancelled_waiters(clock: ManualClock) -> None:
+    # A crowd waits and all but its first member gives up: none of them held a slot, so the next caller waits for one
+    # interval, not for the crowd.
+    limiter = RateLimiter(clock, 5.0)
+
+    async def take() -> float:
+        await limiter.acquire()
+        return clock.monotonic()
+
+    crowd = [asyncio.create_task(take()) for _ in range(100)]
+    await clock.run(crowd[0])
+    for task in crowd[1:]:
+        task.cancel()
+    await asyncio.gather(*crowd[1:], return_exceptions=True)
+    assert await clock.run(take()) == 0.2

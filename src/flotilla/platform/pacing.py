@@ -10,8 +10,8 @@ from flotilla.platform.base import Clock
 class RateLimiter:
     """First-come-first-served rate limiter admitting `rate` per second with bursts of `burst`.
 
-    Each `acquire` reserves a time slot and waits until it; cancelled reservations are not returned (later
-    callers are only slightly delayed, the rate is never exceeded).
+    A caller waits until the limiter's next free moment and then takes it. Nothing is reserved in advance, so a
+    caller that stops waiting costs the others nothing, and two admits are never closer than `1 / rate`.
     """
 
     def __init__(self, clock: Clock, rate: float, *, burst: int = 1) -> None:
@@ -23,11 +23,9 @@ class RateLimiter:
         self._next = float("-inf")
 
     async def acquire(self) -> None:
-        now = self._clock.monotonic()
-        slot = max(self._next, now - self._slack)
-        self._next = slot + self._interval
-        if slot > now:
-            await self._clock.sleep(slot - now)
+        while (left := self._next - self._clock.monotonic()) > 0:
+            await self._clock.sleep(left)
+        self._next = max(self._next, self._clock.monotonic() - self._slack) + self._interval
 
 
 class Gated:
