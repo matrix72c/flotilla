@@ -247,7 +247,6 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, object], list[Result]
         launch_id,
         Deleter(platform, clock),
         close_timeout_s=cfg.runtime.close_timeout_s,
-        create_request_timeout_s=cfg.pacing().create.request_timeout_s,
     )
     out: dict[str, object] = {"deployment": launch_id}
     results: list[Result] = []

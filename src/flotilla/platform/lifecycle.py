@@ -16,11 +16,12 @@ class Lifecycle(Protocol):
     async def create(self, spec: InstanceSpec) -> InstanceHandle:
         """Create an instance. Not idempotent; the core does not retry but reconciles.
 
-        On error the platform may already have accepted the request. Backends must report "unknown whether the
-        platform received it" (5xx, dropped connection, timeout) as `transient` -- only then does the core
-        reconcile by labels to recover the instance; other categories are reported as "no usable instance", but
-        release still sweeps by labels. The call may be cancelled (the core cancels in-flight creates when a
-        launch is stopped).
+        The call waits in the backend's own pacing before the request is sent, with no deadline from the core; the
+        backend times out the request itself once it is sent. On error the platform may already have accepted the
+        request. Backends must report "unknown whether the platform received it" (5xx, dropped connection,
+        timeout) as `transient` -- only then does the core reconcile by labels to recover the instance; other
+        categories are reported as "no usable instance", but release still sweeps by labels. The call may be
+        cancelled while waiting or in flight (the core cancels in-flight creates when a launch is stopped).
         """
         ...
 

@@ -847,7 +847,8 @@ admission queue and does not wait for a slot on the caller's behalf:
 - the caller controls concurrency itself.
 
 Pacing the platform API (the create rate, concurrency, the list rate limit, execution concurrency) is the backend's
-implementation and configuration (3.1, item 2).
+implementation and configuration (3.1, item 2). A create waits in that pacing with no deadline from the core;
+the request timeout starts when the request is sent.
 
 ### 7.3 Two layers of configuration
 

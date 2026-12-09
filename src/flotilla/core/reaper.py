@@ -54,14 +54,12 @@ class Reaper:
         deleter: Deleter,
         *,
         close_timeout_s: float = 60.0,
-        create_request_timeout_s: float = 60.0,
     ) -> None:
         self._platform = platform
         self._clock = clock
         self._launch_id = launch_id
         self._deleter = deleter
         self._close_timeout_s = close_timeout_s
-        self._create_timeout_s = create_request_timeout_s  # per create request; exceeding it is an unknown outcome
         self._trials: dict[str, _Trial] = {}
         self._reaping: set[asyncio.Task[None]] = set()
         self._closed = asyncio.Event()  # set by `close`: nothing more is created, in flight or queued
@@ -217,16 +215,16 @@ class Reaper:
         )
 
     async def _create(self, trial: _Trial, unit: str, spec: InstanceSpec) -> InstanceHandle:
-        """Send and record one create. An unknown outcome is reconciled by labels. The backend paces itself."""
+        """Send and record one create. An unknown outcome is reconciled by labels.
+
+        The backend paces itself, so a create may wait in the backend's queue with no deadline here; the request
+        timeout starts when the backend sends the request.
+        """
         if trial.released.is_set() or self._closed.is_set():
             raise self._not_sent(trial, "create")
         try:
-            handle = await within(
-                self._clock,
-                self._create_timeout_s,
-                self._platform.create(spec),
-                abort=(self._closed,),
-            )
+            create = self._platform.create(spec)
+            handle = await within(self._clock, None, create, abort=(self._closed,))
         except Aborted:
             # The platform may have accepted a create whose answer was cut off: the sweep on release removes it.
             self._uncertain(trial)

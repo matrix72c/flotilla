@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 
 import pytest
 
@@ -20,7 +21,6 @@ from flotilla.platform.base import (
 from flotilla.testing.platform import FakePlatform, ManualClock, SharedTree
 
 LAUNCH = "L1"
-CREATE_REQUEST_TIMEOUT_S = 60.0
 VIS = 30.0  # list_visibility_s from the conftest capability declaration
 
 
@@ -152,12 +152,18 @@ async def test_reconcile_ignores_known_instances_of_same_unit(
 
 
 @pytest.mark.asyncio
-async def test_request_timeout_is_uncertain(platform: FakePlatform, clock: ManualClock, reaper: Reaper) -> None:
+@pytest.mark.parametrize("phase", ["before", "after"])
+async def test_slow_create_is_waited_for(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper, phase: Literal["before", "after"]
+) -> None:
+    # The backend's own request timeout is what turns a lost answer into a transient error. A create that is merely
+    # slow, before or after it takes effect, is waited for: the core sets no deadline and does not reconcile it.
     reaper.track("t1")
-    platform.set_latency("create", CREATE_REQUEST_TIMEOUT_S + 1)
-    with pytest.raises(FlotillaError) as exc:
-        await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
-    assert exc.value.category is ErrorCategory.TRANSIENT
+    platform.set_latency("create", 3600.0, phase=phase)
+    lists = platform.calls["list"]
+    handle = await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
+    assert _units(platform) == [handle.iid]
+    assert platform.calls["list"] == lists
 
 
 @pytest.mark.asyncio
@@ -240,18 +246,6 @@ async def test_sweep_deletes_instance_reconcile_gave_up_on(
     reaper.release("t1")
     await _drain(clock, reaper, "t1")
     assert orphan not in _units(platform)
-
-
-@pytest.mark.asyncio
-async def test_create_effect_then_timeout_is_reconciled(
-    platform: FakePlatform, clock: ManualClock, reaper: Reaper
-) -> None:
-    # Took effect on the platform, response not back within the request deadline: reconcile as unknown outcome and find
-    # the instance.
-    reaper.track("t1")
-    platform.set_latency("create", CREATE_REQUEST_TIMEOUT_S + 1, phase="after")
-    handle = await clock.run(reaper.create("t1", "web", _spec("t1", "web")))
-    assert _units(platform) == [handle.iid]
 
 
 @pytest.mark.asyncio

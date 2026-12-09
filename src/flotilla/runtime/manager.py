@@ -93,7 +93,6 @@ class Manager:
             self.launch_id,
             self.deleter,
             close_timeout_s=cfg.runtime.close_timeout_s,
-            create_request_timeout_s=cfg.pacing().create.request_timeout_s,
         )
         self.runs: dict[str, Run] = {}
         self.active = 0

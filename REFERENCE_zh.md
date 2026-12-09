@@ -290,7 +290,7 @@ Compose `network_mode: none` 还会把服务排除在对端链接之外，所以
 |---|---|---|
 | `rate` | `5.0` | 每秒 create 请求数，进程级 |
 | `concurrency` | `64` | 并发 create 请求数 |
-| `request_timeout_s` | `60` | 单个 create 请求。响应丢失时按标签对账并收养该实例 |
+| `request_timeout_s` | `60` | 单个 create 请求，从发出时算起，等 `rate` 的时间不计。响应丢失时按标签对账并收养该实例 |
 
 `[opensandbox.reap]`：
 

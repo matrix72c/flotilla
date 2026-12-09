@@ -9,6 +9,7 @@ NDJSON streams and file semantics are covered in `test_opensandbox_execd.py`.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import ipaddress
 import json
@@ -19,6 +20,9 @@ import httpx
 import pytest
 
 from flotilla.backends import CreatePacing, ExecPacing, Pacing, ReapPacing
+from flotilla.core import labels
+from flotilla.core.deletion import Deleter
+from flotilla.core.reaper import Reaper
 from flotilla.platform.base import (
     Capabilities,
     ErrorCategory,
@@ -143,7 +147,40 @@ def _with_create(handler: Handler, *ids: str) -> Handler:
     return wrapped
 
 
+def _reaper_spec(unit: str) -> InstanceSpec:
+    return dataclasses.replace(_spec(unit), labels={labels.LAUNCH: "L", labels.TRIAL: "t", labels.UNIT: unit})
+
+
 # ───────────────────────────── create ─────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_creates_waiting_for_the_rate_limit_outlive_the_request_timeout(
+    clock: ManualClock, caps: Capabilities
+) -> None:
+    # A burst of 21 creates at 2 a second against a 5 s request timeout: the ones still waiting for the rate limit
+    # at 5 s are sent in their turn and answered. The timeout covers a request once sent, not the wait before it, and
+    # the reaper adds no deadline of its own.
+    pacing = Pacing(
+        create=CreatePacing(rate=2.0, concurrency=64, request_timeout_s=5.0),
+        reap=ReapPacing(concurrency=16),
+        exec=ExecPacing(rate=10_000, concurrency=64),
+    )
+    sent: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/sandboxes" and request.method == "POST", request
+        sent.append(clock.monotonic())
+        return httpx.Response(200, json={"id": f"sb-{len(sent)}"})
+
+    platform = _platform(handler, clock, caps=caps, pacing=pacing)
+    reaper = Reaper(platform, clock, "L", Deleter(platform, clock))
+    reaper.track("t")
+    handles = await clock.run(
+        asyncio.gather(*(reaper.create("t", unit, _reaper_spec(unit)) for unit in (f"u{i}" for i in range(21))))
+    )
+    assert {handle.iid for handle in handles} == {f"sb-{i}" for i in range(1, 22)}
+    assert sent == [i / 2 for i in range(21)]
 
 
 @pytest.mark.asyncio
