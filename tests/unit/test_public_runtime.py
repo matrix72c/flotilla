@@ -76,16 +76,13 @@ async def test_cancel_open_reclaims_late_creation(deployment: tuple[PlatformConf
 async def test_lost_create_response_is_adopted_within_the_create_stage(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:
-    # The platform creates the sandbox but its response never arrives in time. The request deadline, not the whole
-    # create stage, decides when to look the sandbox up by labels and adopt it.
+    # The platform creates the sandbox but its answer is lost (the backend's request timeout, a dropped connection):
+    # the create stage looks the sandbox up by labels and adopts it instead of failing the opening.
     cfg, platform, _ = deployment
-    assert cfg.opensandbox is not None
-    opensandbox = cfg.opensandbox.model_copy(
-        update={"create": cfg.opensandbox.create.model_copy(update={"request_timeout_s": 0.1})}
-    )
-    cfg = cfg.model_copy(update={"opensandbox": opensandbox})
     async with Fleet(config=cfg) as fleet:
-        platform.set_latency("create", 30.0, phase="after")
+        platform.inject_create_then_fail(
+            FlotillaError("create response lost", category=ErrorCategory.TRANSIENT, retryable=True)
+        )
         began = time.monotonic()
         async with environment(fleet, RunRequest(task(), "lost-response", timeout=5)) as env:
             assert time.monotonic() - began < 2

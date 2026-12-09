@@ -328,7 +328,7 @@ Exactly one backend table may be present.
 |---|---|---|
 | `rate` | `5.0` | Create requests per second, process-wide |
 | `concurrency` | `64` | Concurrent create requests |
-| `request_timeout_s` | `60` | One create request. A lost response is reconciled by labels and the instance adopted |
+| `request_timeout_s` | `60` | One create request, counted from when it is sent; waiting for `rate` is not counted. A lost response is reconciled by labels and the instance adopted |
 
 `[opensandbox.reap]`:
 
