@@ -6,45 +6,171 @@
 
 [English](README.md) | [中文](README_zh.md)
 
-**把一个多服务 Compose 任务，作为一次隔离的试验（trial）跑在沙盒平台上。**
+**在只提供单容器的沙盒平台上跑多智能体、多服务的 Harbor 任务：每个服务一个沙盒，不用 Docker-in-Docker。**
 
-Flotilla 读一个任务目录，把它解析成每个服务一个沙盒，把任务自己的文件写进去，按显式网络策略把它们连起来，
-用你提供的 harness 跑任务里的 agent，判分，写 `verdict.json`，再删掉自己建的东西。规划是一次本地计算：
-只读任务自己的文件和 registry 里每个镜像的配置，不写任何之后还要读回的东西。没有构建步骤，不需要 Compose 或
-Docker 可执行文件，也没有数据集搬运区。
+Flotilla 直接读 Harbor 任务目录。它给每个 Compose 服务开一个独立沙盒，按任务的网络策略把它们连起来，每个 Actor
+跑一个 agent。开发者和评审者、拣货员和质检员可以在同一个环境里同时干活，各自打分。它是一套 agentic RL 训练栈的
+环境层，按同时几百个 trial 在途来设计。
 
 ![一次 trial：任务目录、部署文件和运行配置先经过本地规划，然后四个阶段作用于每个服务一个的沙盒，最终得到 Reward](docs/overview.svg)
 
-## 示例
+## 为什么用 Flotilla
 
-任务是含 `task.toml` 和 `environment/` 目录的目录。多服务任务在那里放一个 Compose 文件；单服务任务可以在
-`task.toml` 里用 `[environment].docker_image` 直接指定镜像。镜像先发布、按 digest 引用，什么都不构建：
+如果你在云沙盒平台上跑 Harbor 任务，大概碰到过这些：
 
-```text
-task/
-  instruction.md
-  tests/test.sh            # Harbor 的判分脚本
-  task.toml
-  environment/
-    docker-compose.yaml
+| | Harbor 跑在 E2B、Modal、Daytona、GKE 上 | Flotilla |
+|---|---|---|
+| 多服务任务 | 在一个沙盒里跑 `docker compose`（Docker-in-Docker） | 每个服务一个沙盒，由 Flotilla 连起来 |
+| 平台要允许什么 | 沙盒里能跑 Docker daemon | 普通容器，加命令和文件接口 |
+| 服务的资源与网络 | 所有服务挤在一个沙盒的 CPU 和内存里；Modal 的 DinD 模式下共用一个主机网络 | 每个服务各有规格；服务之间在任务的网络上按名字互访，和 Compose 一样 |
+| 每个 trial 几个 agent | 一个 | 多个 Actor，每个服务一个，各有自己的 instruction、Skills、MCP server 和时限 |
+| 奖励 | 按 trial | 按 trial，也按 Actor |
+
+Flotilla 不是 Harbor 的分叉，也不 import 它。任务格式由 Flotilla 自己逐字段实现（支持和拒绝哪些字段见
+[DESIGN_zh.md](DESIGN_zh.md)）。镜像已发布并写在任务里的 Harbor 任务，不用改就能跑。Harbor 的 agent 集合和数据集
+registry 照用，真正跑任务的地方用 Flotilla。
+
+## 一个任务里放几个 agent
+
+在 `task.toml` 里加 `[[actors]]`。每个 Actor 跑在一个服务里，其余服务是 sidecar。
+
+```toml
+# task.toml
+[task]
+name = "demo/review-a-fix"
+
+[verifier]
+timeout_sec = 600
+
+[[actors]]
+name = "developer"
+service = "dev"
+instruction = "instructions/develop.md"
+workdir = "/repo"
+timeout_sec = 1800
+
+[[actors]]
+name = "reviewer"
+service = "review"
+instruction = "instructions/review.md"
+workdir = "/repo"
+timeout_sec = 1800
+skills_dir = "/skills"
+skills = ["skills/code-review"]     # 评审者启动前传到 /skills
 ```
 
 ```yaml
+# environment/docker-compose.yaml
 services:
-  main:
-    image: alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc   # alpine:3.20
+  dev:                                   # 开发者的沙盒
+    image: registry.example.com/demo/app:1.4
+    volumes: [repo:/repo]
     depends_on:
-      cache:
-        condition: service_healthy
-  cache:
-    image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe    # redis:7-alpine
+      db: {condition: service_healthy}
+  review:                                # 评审者的沙盒，同一个仓库
+    image: registry.example.com/demo/app:1.4
+    volumes: [repo:/repo]
+  db:                                    # 两边都能用 `db` 访问的 sidecar
+    image: postgres:16
+    environment: {POSTGRES_PASSWORD: demo}
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "pg_isready", "-U", "postgres"]
       interval: 2s
-      retries: 15
+      retries: 30
+volumes:
+  repo: {}
 ```
 
-部署是一个平台的 TOML 文件。运行沙盒平台的人把它的值给你；把文件放在其它配置旁边，schema 会告诉你缺什么：
+这是三个沙盒、两个沙盒共享的一个卷和一个网络。两个 Actor 都停下之后，`tests/collect.py` 保存证据，
+`tests/verify.py` 据此打分；两者都能访问每个服务，所以每个 Actor 各得一份奖励：
+
+```python
+# tests/collect.py
+async def collect(ctx):
+    await ctx.actor("reviewer").save("/repo/REVIEW", "review.txt")
+```
+
+```python
+# tests/verify.py
+async def verify(ctx):
+    tests = await ctx.service("dev").run(["make", "-C", "/repo", "test"], timeout=300)
+    fixed = int(tests.exit_code == 0)
+    review = ctx.artifact("review.txt")
+    approved = review is not None and review.read_text().strip() == "approve"
+    right = int(approved == bool(fixed))
+    return ctx.result(
+        {"fixed": fixed},
+        by_actor={"developer": {"reward": fixed}, "reviewer": {"reward": right}},
+    )
+```
+
+agent 由你提供。harness 是一个对象，负责在 Actor 的服务里启动你的 agent 进程；每个 Actor 绑一个，然后运行：
+
+```python
+import asyncio
+import time
+from pathlib import Path
+
+from flotilla import ActorReport, Flotilla, HarnessCapabilities, PlatformConfig, RunConfig
+
+
+class MyAgent:
+    capabilities = HarnessCapabilities(skills=True)  # Actor 要的能力超出这里，规划就拒绝
+    mounts = ()
+
+    async def run(self, actor, service, out):
+        started = time.monotonic()
+        done = await service.exec(["my-agent", "--prompt", actor.instruction], cwd=actor.workdir, env=dict(actor.env))
+        return ActorReport("completed" if done.exit_code == 0 else "failed", time.monotonic() - started)
+
+
+async def main():
+    async with Flotilla(PlatformConfig.from_toml("platform.toml")) as client:
+        run = RunConfig(
+            run_id="review-1",
+            output_dir=Path("runs/review-1"),
+            harnesses={"developer": MyAgent(), "reviewer": MyAgent()},
+        )
+        verdict = await client.run(Path("tasks/review-a-fix"), run)
+    print(verdict.status, verdict.rewards, verdict.by_actor)
+
+
+asyncio.run(main())
+```
+
+没写 `[[actors]]` 的 Harbor 任务就是一个名为 `main` 的 Actor；绑 `harnesses={"main": ...}`，别的都不用变。
+
+## 你能得到什么
+
+- **基础设施出错不会变成 0 分。** trial 的结局是 `scored`、`infra` 或 `invalid`，只有 `scored` 带奖励。每个失败
+  都写明阶段、是谁的代码出的错（`task`、`harness`、`platform`、`flow`），以及重跑有没有用。沙盒挂了，不会作为 0
+  进入训练数据。
+- **花沙盒之前先检查整个数据集。** 规划是本地计算：只读任务文件和 registry 里每个镜像的配置。
+  `flotilla inspect --config platform.toml TASK...` 按运行时的方式规划每个任务，有任务打不开就以非零退出，并指出
+  卡住它的字段。
+- **Compose 由 Flotilla 自己解析。** `depends_on` 的健康条件、healthcheck、网络与别名、卷、bind 挂载、`env_file`、
+  `.env` 插值、资源上限、`user`。每个字段事先归为支持、近似或拒绝。不需要 `docker compose` 二进制。
+- **天然可复现。** 什么都不构建。tag 在规划时钉成 digest，verdict 里记着评分时任务内容的 hash。
+- **不泄漏、不重放。** 每个沙盒带属主标签，每个删除都确认后清理才算完成，`flotilla gc` 收掉崩溃进程留下的东西。
+  命令从不重发；结果确认不了时，这个环境作废。
+- **为 RL rollout 设计。** 同时跑多少 trial 由调用方决定。后端自己给 create、delete 和命令请求限速，客户端给沙盒
+  续租，Actor 的时限由 Flotilla 执行，不靠 agent 自觉。
+- **后端可插拔。** 生产用 OpenSandbox，本机和测试用 Docker。新后端实现一套协议即可（见
+  [DESIGN_zh.md](DESIGN_zh.md) 第 11 章）。
+
+## 开始
+
+Flotilla 运行在 **Linux x86_64 + Python 3.12**，不需要 Harbor、Docker、Compose 二进制或 GPU 栈。
+
+```sh
+git clone https://github.com/matrix72c/flotilla.git
+cd flotilla
+python -m pip install .
+```
+
+从本仓库或由固定 commit 构建的 wheel 安装。**不要裸跑 `pip install flotilla`**：PyPI 上的同名包是无关项目。
+
+平台运维方给你一份部署文件：
 
 ```toml
 # platform.toml
@@ -64,89 +190,20 @@ host_path = "/shared"
 image = "registry.example.com/team/flotilla-storage@sha256:..."
 ```
 
-harness 驱动 Actor：它就是你的 agent 进程，拿到那一个服务的文件与执行。
-
-```python
-import asyncio
-import time
-from pathlib import Path
-
-from flotilla import ActorReport, Flotilla, HarnessCapabilities, PlatformConfig, RunConfig
-
-
-class Ping:
-    """一个 harness：Actor 的进程，这里就是 Actor 服务里的一条命令。"""
-
-    capabilities = HarnessCapabilities()
-    mounts = ()
-
-    async def run(self, actor, service, out):
-        started = time.monotonic()
-        pong = await service.exec(["redis-cli", "-h", "cache", "ping"], timeout=30)
-        print(pong.stdout.decode().strip())
-        return ActorReport("completed" if pong.exit_code == 0 else "failed", time.monotonic() - started)
-
-
-async def main():
-    config = PlatformConfig.from_toml("platform.toml")
-    async with Flotilla(config) as client:
-        run = RunConfig(run_id="demo-1", output_dir=Path("runs/demo-1"), harnesses={"main": Ping()})
-        verdict = await client.run(Path("tasks/demo/redis"), run)
-    print(verdict.status, verdict.rewards)
-
-
-asyncio.run(main())
-```
-
-`client.run` 规划任务目录、每个服务开一个沙盒、在服务启动前把任务自己的文件传进去、通过各自的 harness 跑每个
-Actor，然后 collect、verify、写 `verdict.json` 并释放一切。`client.plan(task_dir, run_config)` 只是规划这一步，
-所以可以在为一个任务花掉沙盒之前先把整个数据集检查一遍。
-
-## 特性
-
-- **Compose 语义，提前检查。** `depends_on` 的健康条件、healthcheck、网络、别名、卷、bind 挂载、`env_file`、
-  `.env` 插值、资源上限和 `user`。每个字段被归为支持、近似或拒绝；被拒字段以字段路径在创建任何东西之前让任务
-  失败。Compose 由 Flotilla 自己解析——不需要 `docker compose` 二进制——`flotilla inspect` 在本地显示结果。
-- **显式隔离。** 网络策略由任务的网络与阶段编译而来：无、allowlist 或 any。兑现它们是沙盒平台的事；Flotilla 只发
-  策略，不测量它是否生效。
-- **确认的清理。** 每个沙盒和目录都带属主标签。丢失的 create 响应会被对账，清理只有在它拥有的每个删除都确认后
-  才算干净，`flotilla gc` 收掉崩溃进程留下的东西。
-- **不悄悄重放。** 命令从不发两次。`timed_out=True` 表示远端进程已确认停止；确认不了时得到
-  `ExecOutcomeUnknown`，环境作废。
-- **面向大量并发环境。** 同时开多少由调用方决定；后端给自己的 create、delete 和命令请求限速，客户端为它开的
-  每个环境续租并套用每服务资源默认值。
-- **后端可插拔。** 内置 OpenSandbox；Docker 后端在本地 daemon 上跑任务，用于开发和测试。新后端实现一套协议，
-  在 `BACKENDS` 表里登记。
-
-## 开始
-
-Flotilla 运行在 **Linux x86_64 + Python 3.12**。它自己读 Harbor 的 `task.toml`；不需要 Harbor、Docker、
-Compose 二进制或 GPU 栈。
-
-```sh
-git clone https://github.com/matrix72c/flotilla.git
-cd flotilla
-python -m pip install .
-```
-
-发行名、import 名和 CLI 都是 `flotilla`。从本仓库或由固定 commit 构建的 wheel 安装；**不要裸跑
-`pip install flotilla`**，那会选中一个无关的公开 PyPI 项目。
-
-任务的镜像必须已发布到平台能拉取的地方，按 digest 或按 tag（tag 在规划时钉住）。`flotilla inspect --config
-platform.toml TASK...` 按一次运行会用的方式规划整个数据集，有任务打不开就以非零退出。`flotilla gc --config
-platform.toml` 收掉崩溃客户端留下的 launch。
+把任务的镜像发布到平台能拉取的地方，对数据集跑一遍 `flotilla inspect`，然后用 `client.run` 跑 trial。每个 trial
+在输出目录里写 `verdict.json`，每个 Actor 的文件在 `actor/<name>/`，收集到的证据在 `artifacts/`。
 
 ## 文档
 
-- [DESIGN_zh.md](DESIGN_zh.md) / [DESIGN.md](DESIGN.md) — 设计：任务协议、平台契约、存储、规划、一次运行、
-  对外接口与分层、如何新增后端。
+- [DESIGN_zh.md](DESIGN_zh.md) / [DESIGN.md](DESIGN.md) — 设计：任务协议及其扩展、平台契约、存储、规划、一次
+  trial、对外接口与分层、如何新增后端。
 - [REFERENCE_zh.md](REFERENCE_zh.md) / [REFERENCE.md](REFERENCE.md) — 查表材料：Compose 字段与任务布局、部署
-  文件字段、客户端与 harness API、CLI、后端机制，以及部署方必须提供什么。
+  文件字段、客户端与 harness API、判分脚本、CLI、后端机制。
 
 ## 状态
 
 Flotilla 是 alpha 软件。支持的目标是 Linux x86_64、Python 3.12 和 OpenSandbox 后端（execd release 1.1.1 及以上）。
-1.0 之前 API 与配置可能在小版本间变化；每次变化都记在提交历史里。
+多步 Harbor 任务（`[[steps]]`）暂不支持。1.0 之前 API 与配置可能在小版本间变化。
 
 ## 参与
 
