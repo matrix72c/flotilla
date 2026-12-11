@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,6 @@ import pytest
 from flotilla.config import PlatformConfig
 from flotilla.platform.base import ExecAttempt, ExecResult, InstanceHandle, ProcessSpec
 from flotilla.testing.config import toml_file
-from flotilla.testing.planning import APP
 from flotilla.testing.platform import FakePlatform, SharedTree
 from flotilla.testing.runtime import deployment as deployment
 
@@ -22,18 +22,20 @@ def documented_example(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    document: str,
 ) -> None:
-    """Real planning and a real run over a real task directory; fake only the platform and registry."""
+    """Real planning and a real run over the task the document shows; fake only the platform and registry."""
     cfg, platform, _tree = deployment
-    task = tmp_path / "tasks" / "demo" / "redis"
-    (task / "environment").mkdir(parents=True)
-    (task / "instruction.md").write_text("Check connectivity.\n")
-    (task / "tests").mkdir()
-    (task / "tests/test.sh").write_text("#!/bin/sh\nexit 0\n")
-    (task / "task.toml").write_text(f'[environment]\ndocker_image = "{APP}"\n')
-    (task / "environment/docker-compose.yaml").write_text(
-        f'services:\n  main: {{}}\n  cache:\n    image: {APP}\n    command: ["/bin/true"]\n'
-    )
+    text = (ROOT / document).read_text()
+    task = tmp_path / "tasks" / "review-a-fix"
+    # Each task file is the code block whose first line is a comment naming it.
+    for name in ("task.toml", "environment/docker-compose.yaml", "tests/collect.py", "tests/verify.py"):
+        [body] = re.findall(rf"```\w+\n# {re.escape(name)}\n(.*?)```", text, re.S)
+        (task / name).parent.mkdir(parents=True, exist_ok=True)
+        (task / name).write_text(body)
+    for name in ("instructions/develop.md", "instructions/review.md", "skills/code-review/SKILL.md"):
+        (task / name).parent.mkdir(parents=True, exist_ok=True)
+        (task / name).write_text("Do the work.\n")
     # The examples load the platform from the file a site would ship; write the one they name.
     toml_file(cfg, tmp_path / "platform.toml")
     monkeypatch.chdir(tmp_path)
@@ -41,8 +43,11 @@ def documented_example(
     original = platform.exec
 
     async def execute(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
-        if proc.argv[0] == "redis-cli":
-            return ExecResult(0, b"PONG\n", b"")
+        if proc.argv[0] == "my-agent":
+            await platform.write_file(handle, "/repo/REVIEW", b"approve\n", mode=0o644, uid=0, gid=0)
+            return ExecResult(0, b"", b"")
+        if proc.argv[0] == "make":
+            return ExecResult(0, b"", b"")
         return await original(handle, proc, attempt=attempt)
 
     monkeypatch.setattr(platform, "exec", execute)
@@ -56,14 +61,22 @@ async def test_documented_example_runs(
     monkeypatch: pytest.MonkeyPatch,
     document: str,
 ) -> None:
-    documented_example(deployment, tmp_path, monkeypatch)
+    documented_example(deployment, tmp_path, monkeypatch, document)
     blocks = re.findall(r"```python\n(.*?)```", (ROOT / document).read_text(), re.S)
     [code] = [block for block in blocks if "async def main" in block]
     namespace: dict[str, Any] = {}
     exec(compile(code.replace("asyncio.run(main())", ""), document, "exec"), namespace)
+    tree = deployment[2]
+    before = tree.dirs | tree.files
     await namespace["main"]()
+    verdict = json.loads((tmp_path / "runs/review-1/verdict.json").read_text())
+    assert verdict["status"] == "scored", verdict
+    assert verdict["rewards"] == {"fixed": 1}
+    assert verdict["by_actor"] == {"developer": {"reward": 1}, "reviewer": {"reward": 1}}
     assert deployment[1].instances() == []
-    assert not any(key.startswith("launches/") for key in deployment[2].dirs | deployment[2].files)
+    # The shared volume stays under launches/<launch>/ until `flotilla gc` collects it; nothing else is left.
+    left = (tree.dirs | tree.files) - before
+    assert left and all(key == "launches" or key.startswith("launches/") for key in left), left
 
 
 @pytest.mark.asyncio
