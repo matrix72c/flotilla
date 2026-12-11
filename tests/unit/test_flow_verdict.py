@@ -12,6 +12,7 @@ def test_infra_before_first_actor_has_no_score(tmp_path: Path) -> None:
     Verdict("infra", "hash", phase="environment", origin="platform", reason="unavailable", retryable=True).write(path)
     assert json.loads(path.read_bytes()) == {
         "actors": {},
+        "durations": {},
         "origin": "platform",
         "phase": "environment",
         "reason": "unavailable",
@@ -26,6 +27,7 @@ def test_zero_score_and_empty_evidence_are_not_absent(tmp_path: Path) -> None:
     Verdict("scored", "hash", {"picker": ActorReport("completed", 2)}, {"packed": 0}, evidence={}).write(path)
     assert json.loads(path.read_bytes()) == {
         "actors": {"picker": {"reason": "completed", "duration_sec": 2}},
+        "durations": {},
         "evidence": {},
         "rewards": {"packed": 0},
         "status": "scored",
@@ -69,6 +71,7 @@ def test_invalid_verdict_records_explicit_empty_config(tmp_path: Path) -> None:
         "status": "invalid",
         "task_hash": "h",
         "actors": {},
+        "durations": {},
         "origin": "task",
         "phase": "setup",
         "reason": "unknown service",

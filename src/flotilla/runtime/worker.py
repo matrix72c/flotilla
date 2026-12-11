@@ -9,6 +9,8 @@ import threading
 from collections.abc import Callable, Coroutine
 from typing import Any
 
+from opentelemetry import context
+
 from flotilla._io import finish_past_cancel
 
 
@@ -40,9 +42,16 @@ class Worker:
             raise RuntimeError("Flotilla clients cannot cross process boundaries")
         if not self.thread.is_alive() or self.loop.is_closed():
             raise RuntimeError("Flotilla background loop is closed")
+        # The loop's tasks start from the loop thread's context; the caller's current span goes with the call, so
+        # what the call does on the loop nests under it.
+        caller = context.get_current()
 
         async def invoke() -> T:
-            return await factory()
+            token = context.attach(caller)
+            try:
+                return await factory()
+            finally:
+                context.detach(token)
 
         return asyncio.run_coroutine_threadsafe(invoke(), self.loop)
 

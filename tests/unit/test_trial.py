@@ -8,6 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 from flotilla.core import labels
 from flotilla.core.deletion import Deleter
@@ -614,6 +616,40 @@ async def test_non_retryable_create_error_is_not_recreated(
     with pytest.raises(FlotillaError) as exc:
         await clock.run(_new_trial(platform, clock, reaper, _three()).start())
     assert (exc.value.stage, exc.value.category) == ("create", ErrorCategory.IMAGE)
+
+
+@pytest.mark.asyncio
+async def test_each_stage_is_a_span_and_a_recreation_is_an_event_of_create(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell, spans: InMemorySpanExporter
+) -> None:
+    created: list[str] = []
+
+    def fail_first_db(iid: str, spec: InstanceSpec) -> None:
+        if spec.labels.get(labels.UNIT) == "db":
+            created.append(iid)
+            if len(created) == 1:
+                platform.set_status(iid, InstanceStatus.TERMINAL, reason="Failed")
+
+    platform.on_create = fail_first_db
+    await clock.run(_new_trial(platform, clock, reaper, _three()).start())
+    finished = {span.name: span for span in spans.get_finished_spans()}
+    assert list(finished) == ["create", "connect", "start"]
+    [recreate] = finished["create"].events
+    assert recreate.name == "recreate" and recreate.attributes is not None
+    assert recreate.attributes["flotilla.service"] == "db"
+    assert recreate.attributes["flotilla.wait_s"] == RECREATE_DELAYS_S[0]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stage_span_carries_the_error_category(
+    platform: FakePlatform, clock: ManualClock, reaper: Reaper, shell: Shell, spans: InMemorySpanExporter
+) -> None:
+    platform.inject_fault("create", FlotillaError("no image", category=ErrorCategory.IMAGE, retryable=False))
+    with pytest.raises(FlotillaError):
+        await clock.run(_new_trial(platform, clock, reaper, _three()).start())
+    [create] = spans.get_finished_spans()
+    assert create.name == "create" and create.status.status_code is StatusCode.ERROR
+    assert create.attributes is not None and create.attributes["error.type"] == "image"
 
 
 @pytest.mark.asyncio

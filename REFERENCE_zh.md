@@ -469,6 +469,28 @@ harness 返回带 `completed`、`max_turns` 或 `failed` 的 `ActorReport`；没
 内部计数。事件是尽力而为的观测，永远不是生命周期确认，慢回调不会拖慢续租或清理。事件字段里不出现 argv、输出、环境值或
 凭据。
 
+### Span
+
+一次运行的各阶段是全局 tracer 上的 OpenTelemetry span（只依赖 `opentelemetry-api`）。宿主进程装 tracer provider、决定
+span 发到哪里；没装时它们什么也不做。每个 span 在阶段开始时开始，挂在那一刻的当前 span 下面，所以调用方在 `client.run`
+外面把自己的 span 设为当前，运行就挂在它下面；`sandbox.release` 总挂在打开该组时的当前 span 下，不管是谁释放的。
+
+| Span | 覆盖什么 | 属性 |
+|---|---|---|
+| `sandbox.queue` | 从打开请求到准入 | `flotilla.environment_id`、`flotilla.task` |
+| `sandbox.open` | 从准入到组就绪或打开失败。子 span 是计划需要的各步：`prepare`、`create`、`connect`、`upload`、`start`；`create` 每重建一次带一个 `recreate` 事件（`flotilla.service`、`error.type`、`flotilla.wait_s`） | `flotilla.environment_id`、`flotilla.task`、`flotilla.recreated`（create 失败后重建过的单元） |
+| `flow.setup`、`flow.collect`、`flow.verify` | 一个脚本阶段，内置的取证与判分也算；它跑的命令是下面的 `sandbox.exec` span | `flotilla.timed_out`（阶段用完了预算） |
+| `actor.<name>` | 一个 Actor，从 harness 开始到结束 | `flotilla.service`、`flotilla.end_reason` |
+| `sandbox.exec` | 一条前台命令，从等执行槽到拿到结果 | `flotilla.environment_id`、`flotilla.service`、`flotilla.timeout_s`、`flotilla.slot_wait_s`、`flotilla.exit_code`、`flotilla.timed_out` |
+| `sandbox.cancel` | 确认被取消或被停止的命令已经停下 | `flotilla.environment_id`、`flotilla.service`、`flotilla.outcome`（`confirmed`；确认不了而回收了环境时是 `released`） |
+| `sandbox.release` | 释放一组，直到清理确认完成或留下未完成；后台重试各是一个 span | `flotilla.environment_id`、`flotilla.task`、`flotilla.outcome`（`clean`、`incomplete`） |
+
+因失败结束的 span 状态为 `ERROR`，带 `error.type`：`FlotillaError` 的类别或异常类名；不记录消息。取消不算失败。和事件一样，
+span 不带 argv、输出、环境值或凭据。
+
+同样的测量也在事件和 verdict 里：`admitted` 事件的 `elapsed_s` 是排队等待，每一步有同名事件，`execution_admitted` 带执行槽
+等待，`cleanup_finished` 带释放耗时；`Verdict.durations` 是各脚本阶段的秒数，`ActorReport.duration_sec` 是各 Actor 的。
+
 ## 判分脚本
 
 任务的 `tests/verify.py`（以及任务声明时，`tests/setup.py`、`tests/collect.py`）从 `flotilla.verifier` 导入：

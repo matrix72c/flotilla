@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
 
+from flotilla import _trace
 from flotilla.compose.definition import load_definition, substitute
 from flotilla.compose.plan_task import (
     DEFAULT_RESOURCES,
@@ -338,6 +340,7 @@ async def _execute(fleet: Fleet, config: RunConfig, plans: Plan, groups: list[En
     budgets = _budgets(definition)
     actors = {actor.name: actor.service for actor in definition.actors}
     reports: dict[str, ActorReport] = {}
+    durations: dict[str, float] = {}
     phase: Phase = "environment"
     running: Origin = "flow"  # whose code is executing; set while the runtime, a task script or a harness runs
     try:
@@ -351,7 +354,8 @@ async def _execute(fleet: Fleet, config: RunConfig, plans: Plan, groups: list[En
         phase = "setup"
         if definition.setup is not None:
             running = "task"
-            await _run_script("setup", definition.setup, environment, definition, actors, out, budgets["setup"])
+            with _timed("setup", durations):
+                await _run_script("setup", definition.setup, environment, definition, actors, out, budgets["setup"])
             running = "flow"
 
         phase = "actors"
@@ -378,12 +382,15 @@ async def _execute(fleet: Fleet, config: RunConfig, plans: Plan, groups: list[En
         grading = _phase_policy(task.verifier, declared)
         if grading != acting:
             await environment.set_egress(grading)
-        if definition.collect is not None:
-            running = "task"
-            await _run_script("collect", definition.collect, environment, definition, actors, out, budgets["collect"])
-            running = "flow"
-        else:
-            await asyncio.wait_for(harbor_collect(definition, environment, out), budgets["collect"])
+        with _timed("collect", durations):
+            if definition.collect is not None:
+                running = "task"
+                await _run_script(
+                    "collect", definition.collect, environment, definition, actors, out, budgets["collect"]
+                )
+                running = "flow"
+            else:
+                await asyncio.wait_for(harbor_collect(definition, environment, out), budgets["collect"])
 
         phase = "verify"
         if plans.verifier is not None:
@@ -394,22 +401,23 @@ async def _execute(fleet: Fleet, config: RunConfig, plans: Plan, groups: list[En
             environment = await _open(fleet, plans.verifier, config.run_id)
             groups.append(environment)
             running = "flow"
-        if definition.verify is not None:
-            running = "task"
-            graded = await _run_script(
-                "verify", definition.verify, environment, definition, actors, out, budgets["verify"]
-            )
-            running = "flow"
-            if not isinstance(graded, Result):
-                raise _TaskFault(f"tests/verify.py returned {type(graded).__name__}; it must return ctx.result(...)")
-            result = graded
-        else:
-            result = await asyncio.wait_for(
-                harbor_verify(definition, environment, out, timeout=budgets["verify"]),
-                budgets["verify"],
-            )
+        with _timed("verify", durations):
+            if definition.verify is not None:
+                running = "task"
+                graded = await _run_script(
+                    "verify", definition.verify, environment, definition, actors, out, budgets["verify"]
+                )
+                running = "flow"
+            else:
+                graded = await asyncio.wait_for(
+                    harbor_verify(definition, environment, out, timeout=budgets["verify"]),
+                    budgets["verify"],
+                )
+        if not isinstance(graded, Result):
+            raise _TaskFault(f"tests/verify.py returned {type(graded).__name__}; it must return ctx.result(...)")
+        result = graded
     except Exception as failure:
-        return _unscored(config, definition, reports, phase, running, failure)
+        return _unscored(config, definition, reports, durations, phase, running, failure)
     return Verdict(
         "scored",
         definition.task_hash,
@@ -417,9 +425,30 @@ async def _execute(fleet: Fleet, config: RunConfig, plans: Plan, groups: list[En
         result.rewards,
         result.by_actor,
         result.evidence,
+        durations=durations,
         config=config.config or None,
         timeout_multiplier=config.timeout_multiplier,
     )
+
+
+@contextmanager
+def _timed(phase: ScriptPhase, durations: dict[str, float]) -> Iterator[None]:
+    """One script phase as the span `flow.<phase>`, its duration into `durations` whether it ends or fails.
+
+    `flotilla.timed_out` says whether the phase ran out of its budget; the commands it ran are `sandbox.exec`
+    spans beneath it, with their exit codes.
+    """
+    began = monotonic()
+    timed_out = False
+    with _trace.span(f"flow.{phase}") as current:
+        try:
+            yield
+        except TimeoutError:
+            timed_out = True
+            raise
+        finally:
+            durations[phase] = monotonic() - began
+            current.set_attribute("flotilla.timed_out", timed_out)
 
 
 def _phase_policy(
@@ -504,13 +533,15 @@ async def _act(
     `timeout` and the run goes on to be graded, as Harbor grades an agent that timed out.
     """
     service = ActorService(environment.service(actor.service))
-    began = clock.monotonic()
-    try:
-        report = await within(clock, actor.timeout_sec, harness.run(actor, service, out / "actor" / actor.name))
-    except Expired:
-        for process in service._processes:
-            await process.stop()
-        report = ActorReport("timeout", clock.monotonic() - began)
+    with _trace.span(f"actor.{actor.name}", {"flotilla.service": actor.service}) as acting:
+        began = clock.monotonic()
+        try:
+            report = await within(clock, actor.timeout_sec, harness.run(actor, service, out / "actor" / actor.name))
+        except Expired:
+            for process in service._processes:
+                await process.stop()
+            report = ActorReport("timeout", clock.monotonic() - began)
+        acting.set_attribute("flotilla.end_reason", report.reason)
     reports[actor.name] = report
 
 
@@ -548,6 +579,7 @@ def _unscored(
     config: RunConfig,
     definition: TaskDefinition,
     reports: Mapping[str, ActorReport],
+    durations: Mapping[str, float],
     phase: Phase,
     running: Origin,
     failure: Exception,
@@ -595,6 +627,7 @@ def _unscored(
         "infra" if retryable is not None else "invalid",
         definition.task_hash,
         reports,
+        durations=durations,
         phase=phase,
         origin=origin,
         reason=reason,
