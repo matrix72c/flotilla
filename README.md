@@ -11,8 +11,7 @@ per service, no Docker-in-Docker.**
 
 Flotilla reads Harbor task directories as they are. It gives every Compose service its own sandbox, wires them
 together under the task's network policy, and runs one agent per Actor, so a developer and a reviewer, or a picker
-and an inspector, work in the same environment at the same time and are scored separately. It is the environment
-layer of an agentic RL training stack and is built for hundreds of trials in flight at once.
+and an inspector, work in the same environment at the same time and are scored separately.
 
 ![One trial: the task directory, the deployment file and the run config go through a local plan, then
 four phases act on one sandbox per service, and the trial ends in a Reward](docs/overview.svg)
