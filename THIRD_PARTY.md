@@ -4,7 +4,7 @@ The Flotilla wheel contains this project's Python modules, its Apache-2.0 licens
 
 | Component | Distribution boundary | Source / version |
 |---|---|---|
-| HTTPX, Pydantic, PyYAML, `pathspec` | Installed dependencies of the base package | PyPI distributions resolved in `uv.lock`; license files remain in their distributions |
+| HTTPX, Pydantic, PyYAML, `pathspec`, OpenTelemetry API | Installed dependencies of the base package | PyPI distributions resolved in `uv.lock`; license files remain in their distributions |
 | Harbor, derived code | Wheel and source distribution (`src/flotilla/models/harbor.py`, `src/flotilla/compose/verifier.py`, `src/flotilla/verifier/harbor_compat.py`) | Harbor 0.26.0, Apache-2.0; license text at `LICENSES/harbor-Apache-2.0.txt`, sources listed in `NOTICE` |
 | BusyBox static | Wheel and source distribution (`flotilla/share/bin/busybox`), and the storage image | Alpine `busybox-static-1.36.1-r31.apk`; binary SHA256 `6d4ae568988ee24beb9dac4afdac4df67f90bbaed6ca47628da35ff5eb632a4c` |
 

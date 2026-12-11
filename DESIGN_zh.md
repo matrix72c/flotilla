@@ -102,12 +102,13 @@ Reward
   failure       非 scored 时有：phase、origin、reason、retryable
   task_hash     判的是哪一版任务
   actors        每个 Actor 的结束原因与耗时
+  durations     跑过的各脚本阶段的耗时（setup、collect、verify）
 ```
 
 - **没有分不是零分。** `infra` / `invalid` 没有 `rewards`，调用方只能丢弃或重跑。
 - `verdict.json` 是 `Reward` 的落盘形态，作为输出目录里的副作用保留，不是主接口。它带 `status`、`task_hash`、
   结束到的每个 Actor、`scored` 时的 `rewards`/`by_actor`/`evidence`、非 `scored` 时的 `phase`/`origin`/`reason`
-  （`infra` 还有 `retryable`），以及运行配置写过的 `config` 与 `timeout_multiplier`；空键省略。
+  （`infra` 还有 `retryable`）、`durations`，以及运行配置写过的 `config` 与 `timeout_multiplier`；空键省略。
 - 输出目录的布局：
 
 ```text
@@ -855,6 +856,8 @@ Flotilla 不探测平台，也不按探测结果拒绝任务。每个平台都�
   `create_outcome_unknown`、`delete_unconfirmed`、`in_progress`）。
 - `on_event` 收到结构化诊断事件，在独立线程上回调（回调要线程安全）。事件是尽力而为的观测，不是生命周期确认；
   不含 argv、输出、环境值或凭据。
+- 一次运行的各阶段也是 OpenTelemetry span，走 API 的全局 tracer：tracer provider 由宿主进程装，没装时 span 什么也不做。
+  它们挂在调用 `run` 时的当前 span 下；有哪些 span、带什么属性见 [REFERENCE_zh.md](REFERENCE_zh.md#span)。
 
 ### 9.3 harness 拿到的句柄
 

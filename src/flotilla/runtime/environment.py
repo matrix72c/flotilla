@@ -12,6 +12,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from flotilla import _trace
 from flotilla._io import owned_io
 from flotilla.core import volumes
 from flotilla.models.identity import resolve_user
@@ -126,30 +127,35 @@ class Service:
                 assert run.ready is not None
                 budget = manager.cfg.runtime.exec_default_timeout_s if timeout is None else timeout
                 handle = run.ready.handles[self.name]
-                queued = time.monotonic()
-                # Waiting for a slot is the unsent phase of the one budget; once sent, the command gets all of it.
-                try:
-                    async with asyncio.timeout(budget):
-                        await manager.exec_slots.acquire()
-                except TimeoutError:
-                    raise unsent() from None
-                try:
-                    manager.emit(
-                        "execution_admitted", self._env.id, service=self.name, elapsed_s=time.monotonic() - queued
-                    )
-                    manager.get(self._env.id, self.name)
-                    proc = self._spec(run, proc_args, budget, cwd, env, uid, gid)
+                attributes = {"flotilla.environment_id": self._env.id, "flotilla.service": self.name}
+                with _trace.span("sandbox.exec", {**attributes, "flotilla.timeout_s": budget}) as executing:
+                    queued = time.monotonic()
+                    # Waiting for a slot is the unsent phase of the one budget; once sent, the command gets all of it.
                     try:
-                        return await manager.platform.exec(handle, proc, attempt=attempt)
-                    except asyncio.CancelledError:
-                        await manager.cancel_execution(self._env.id, handle, attempt)
-                        raise
-                    except FlotillaError as exc:
-                        if not refused_before_effect(exc) and (attempt.sent or isinstance(exc, ExecOutcomeUnknown)):
-                            await manager.release(self._env.id)
-                        raise
-                finally:
-                    manager.exec_slots.release()
+                        async with asyncio.timeout(budget):
+                            await manager.exec_slots.acquire()
+                    except TimeoutError:
+                        raise unsent() from None
+                    try:
+                        waited = time.monotonic() - queued
+                        executing.set_attribute("flotilla.slot_wait_s", waited)
+                        manager.emit("execution_admitted", self._env.id, service=self.name, elapsed_s=waited)
+                        manager.get(self._env.id, self.name)
+                        proc = self._spec(run, proc_args, budget, cwd, env, uid, gid)
+                        try:
+                            result = await manager.platform.exec(handle, proc, attempt=attempt)
+                        except asyncio.CancelledError:
+                            await manager.cancel_execution(self._env.id, handle, attempt)
+                            raise
+                        except FlotillaError as exc:
+                            if not refused_before_effect(exc) and (attempt.sent or isinstance(exc, ExecOutcomeUnknown)):
+                                await manager.release(self._env.id)
+                            raise
+                        executing.set_attribute("flotilla.exit_code", result.exit_code)
+                        executing.set_attribute("flotilla.timed_out", result.timed_out)
+                        return result
+                    finally:
+                        manager.exec_slots.release()
 
             return await manager.operation(self._env.id, self.name, execute, interrupted)
 

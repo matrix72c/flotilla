@@ -33,6 +33,8 @@ class Verdict:
     retryable: bool | None = None  # infra only
     config: Mapping[str, Any] | None = None  # the run config's `task.toml`-shaped table
     timeout_multiplier: float | None = None
+    #: How long each script phase that ran took, in seconds: `setup`, `collect`, `verify`, a failed one included.
+    durations: Mapping[str, float] = field(default_factory=dict)
 
     def write(self, path: Path) -> None:
         if self.status == "scored":

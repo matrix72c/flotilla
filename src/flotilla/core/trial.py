@@ -7,6 +7,9 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
+from opentelemetry import trace
+
+from flotilla import _trace
 from flotilla.core import labels, network, process, volumes
 from flotilla.core.reaper import Reaper
 from flotilla.core.waiting import run_all, wait_running
@@ -123,15 +126,22 @@ class Trial:
         """Completed stage durations, including failed stages."""
         return dict(self._timings)
 
+    @property
+    def recreated(self) -> frozenset[str]:
+        """Units recreated so far after a failed create."""
+        return frozenset(self._recreated)
+
     async def _stage[T](self, stage: Stage, run: Callable[[], Awaitable[T]]) -> T:
-        """Run one step of the open, timed, with an error that carries no stage yet attributed to it."""
-        began = self._clock.monotonic()
-        try:
-            return await run()
-        except FlotillaError as exc:
-            raise at_stage(exc, stage) from exc
-        finally:
-            self._timings[stage] = self._clock.monotonic() - began
+        """Run one step of the open, timed and as a span of its own, with an error that carries no stage yet
+        attributed to it."""
+        with _trace.span(stage):
+            began = self._clock.monotonic()
+            try:
+                return await run()
+            except FlotillaError as exc:
+                raise at_stage(exc, stage) from exc
+            finally:
+                self._timings[stage] = self._clock.monotonic() - began
 
     async def _seed(self, volume: TrialVolume) -> None:
         """Copy a volume's content from the task directory into the work storage, before any instance mounts it.
@@ -193,6 +203,9 @@ class Trial:
                     unit,
                     wait_s,
                     exc,
+                )
+                trace.get_current_span().add_event(
+                    "recreate", {"flotilla.service": unit, "error.type": exc.category.value, "flotilla.wait_s": wait_s}
                 )
                 old = self._handles.pop(unit, None)
                 if old is not None:

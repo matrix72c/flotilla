@@ -11,6 +11,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
+from opentelemetry import context
+from opentelemetry.context import Context
+from opentelemetry.trace import Span
+
+from flotilla import _trace
 from flotilla.config import PlatformConfig
 from flotilla.core import labels, network
 from flotilla.core.admission import admission_errors
@@ -76,6 +81,7 @@ class Run:
     operations: set[asyncio.Task[object]] = field(default_factory=set)
     service_operations: dict[asyncio.Task[object], str] = field(default_factory=dict)
     terminations: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    trace: Context | None = None  # the context `open` was called in: the release span's parent, whoever releases
 
 
 class Manager:
@@ -155,52 +161,63 @@ class Manager:
         if self.closing or not self.started:
             raise RuntimeError("Flotilla is not accepting environments")
         began = time.monotonic()
+        attributes = {"flotilla.environment_id": eid, "flotilla.task": request.plan.task}
+        caller = context.get_current()
         self.emit("queued", eid, request=request)
-        plan = self.plan(request)
-        run = Run(request, plan, time.monotonic() + (request.lifetime or self.cfg.runtime.run_timeout_s))
-        run.opening = asyncio.current_task()
-        self.runs[eid] = run
-        self.active += 1
-        self.reaper.track(eid)
+        with _trace.span("sandbox.queue", attributes):
+            plan = self.plan(request)
+            deadline = time.monotonic() + (request.lifetime or self.cfg.runtime.run_timeout_s)
+            run = Run(request, plan, deadline, trace=caller)
+            run.opening = asyncio.current_task()
+            self.runs[eid] = run
+            self.active += 1
+            self.reaper.track(eid)
         try:
-            self.emit("admitted", eid)
-            async with asyncio.timeout(startup_s):
-                settings = self.cfg.trial_settings()
-                if startup_s is not None:
-                    # Startup is not renewed: an instance must outlive the whole open budget, then the monitor renews.
-                    startup_ttl = math.ceil(startup_s + self.cfg.reaper.renew_before_s)
-                    settings = replace(settings, ttl_s=max(settings.ttl_s, startup_ttl))
-                trial = Trial(
-                    self.platform, self.clock, self.launch_id, self.reaper, plan, eid, settings, storage=self.storage
-                )
-                try:
-                    run.ready = await trial.start()
-                finally:
-                    for stage, elapsed in trial.timings.items():
-                        self.emit(stage, eid, elapsed_s=elapsed)
-                run.monitor = Monitor(
-                    self.platform,
-                    self.clock,
-                    plan,
-                    run.ready.handles,
-                    self.cfg.monitor_settings(),
-                )
-                run.monitor.start()
-                run.timer = asyncio.create_task(self._expire(eid, run.deadline))
-                return self.info(eid)
+            with _trace.span("sandbox.open", attributes) as opening:
+                self.emit("admitted", eid, elapsed_s=time.monotonic() - began)
+                return await self._open(eid, run, startup_s, opening)
         except BaseException as exc:
             self.emit(
                 "open_failed",
                 eid,
                 request=request,
                 elapsed_s=time.monotonic() - began,
-                category=exc.category.value if isinstance(exc, FlotillaError) else type(exc).__name__,
+                category=_trace.category(exc),
             )
             await self.release(eid)
             raise
         finally:
             if eid in self.runs:
                 self.runs[eid].opening = None
+
+    async def _open(self, eid: str, run: Run, startup_s: float | None, opening: Span) -> EnvironmentInfo:
+        """Create and start the run's trial within `startup_s`, then start its monitor and expiry timer."""
+        plan = run.plan
+        async with asyncio.timeout(startup_s):
+            settings = self.cfg.trial_settings()
+            if startup_s is not None:
+                # Startup is not renewed: an instance must outlive the whole open budget, then the monitor renews.
+                startup_ttl = math.ceil(startup_s + self.cfg.reaper.renew_before_s)
+                settings = replace(settings, ttl_s=max(settings.ttl_s, startup_ttl))
+            trial = Trial(
+                self.platform, self.clock, self.launch_id, self.reaper, plan, eid, settings, storage=self.storage
+            )
+            try:
+                run.ready = await trial.start()
+            finally:
+                for stage, elapsed in trial.timings.items():
+                    self.emit(stage, eid, elapsed_s=elapsed)
+                opening.set_attribute("flotilla.recreated", sorted(trial.recreated))
+            run.monitor = Monitor(
+                self.platform,
+                self.clock,
+                plan,
+                run.ready.handles,
+                self.cfg.monitor_settings(),
+            )
+            run.monitor.start()
+            run.timer = asyncio.create_task(self._expire(eid, run.deadline))
+            return self.info(eid)
 
     async def _expire(self, eid: str, deadline: float) -> None:
         await asyncio.sleep(max(0, deadline - time.monotonic()))
@@ -372,38 +389,36 @@ class Manager:
         self.emit("cancel_requested", eid, command_id=attempt.command_id)
 
         async def confirm() -> None:
-            try:
-                async with asyncio.timeout(self.cfg.runtime.cancel_confirm_timeout_s):
-                    if attempt.command_id is None:
-                        await self.release(eid, preserve_operation=operation)
-                        return
-                    try:
-                        await self.platform.stop_process(
-                            handle, attempt.command_id, timeout=self.cfg.runtime.cancel_confirm_timeout_s
-                        )
-                        stopped = True
-                    except FlotillaError:
-                        stopped = False
-                    if not stopped:
-                        await self.release(eid, preserve_operation=operation)
-                    # Only a proven-lost unit invalidates the environment; unconfirmed health is left to `check()`.
-                    elif (
-                        run.monitor
-                        and (error := await run.monitor.check()) is not None
-                        and error.category is ErrorCategory.LOST
-                    ):
-                        raise error
-            except Exception:
-                await self.release(eid, preserve_operation=operation)
-            finally:
-                if unit is not None:
-                    run.recovering.discard(unit)
-                self.emit(
-                    "cancel_finished",
-                    eid,
-                    category="released" if run.released else "confirmed",
-                    command_id=attempt.command_id,
-                )
+            with _trace.span("sandbox.cancel", {"flotilla.environment_id": eid, "flotilla.service": unit}) as cancel:
+                try:
+                    async with asyncio.timeout(self.cfg.runtime.cancel_confirm_timeout_s):
+                        if attempt.command_id is None:
+                            await self.release(eid, preserve_operation=operation)
+                            return
+                        try:
+                            await self.platform.stop_process(
+                                handle, attempt.command_id, timeout=self.cfg.runtime.cancel_confirm_timeout_s
+                            )
+                            stopped = True
+                        except FlotillaError:
+                            stopped = False
+                        if not stopped:
+                            await self.release(eid, preserve_operation=operation)
+                        # Only a proven-lost unit invalidates the environment; unconfirmed health is left to `check()`.
+                        elif (
+                            run.monitor
+                            and (error := await run.monitor.check()) is not None
+                            and error.category is ErrorCategory.LOST
+                        ):
+                            raise error
+                except Exception:
+                    await self.release(eid, preserve_operation=operation)
+                finally:
+                    if unit is not None:
+                        run.recovering.discard(unit)
+                    outcome = "released" if run.released else "confirmed"
+                    cancel.set_attribute("flotilla.outcome", outcome)
+                    self.emit("cancel_finished", eid, category=outcome, command_id=attempt.command_id)
 
         task = asyncio.create_task(confirm())
         self.cancellations.add(task)
@@ -443,6 +458,11 @@ class Manager:
         self.reaping[eid] = asyncio.create_task(self._finish_release(eid, run))
 
     async def _finish_release(self, eid: str, run: Run) -> None:
+        attributes = {"flotilla.environment_id": eid, "flotilla.task": run.plan.task}
+        with _trace.span("sandbox.release", attributes, parent=run.trace) as releasing:
+            await self._confirm_release(eid, run, releasing)
+
+    async def _confirm_release(self, eid: str, run: Run, releasing: Span) -> None:
         began = time.monotonic()
         if run.monitor:
             await run.monitor.stop()
@@ -464,12 +484,9 @@ class Manager:
                 task = asyncio.create_task(self._retry_release(eid, run))
                 self.retries[eid] = task
                 task.add_done_callback(retrieve)
-        self.emit(
-            "cleanup_finished",
-            eid,
-            elapsed_s=time.monotonic() - began,
-            category="clean" if record.clean else "incomplete",
-        )
+        outcome = "clean" if record.clean else "incomplete"
+        releasing.set_attribute("flotilla.outcome", outcome)
+        self.emit("cleanup_finished", eid, elapsed_s=time.monotonic() - began, category=outcome)
         self.runs.pop(eid, None)
         self.reaping.pop(eid, None)
 

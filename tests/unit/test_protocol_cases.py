@@ -9,6 +9,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 from flotilla.client import Flotilla
 from flotilla.compose.definition import load_definition
@@ -692,3 +696,81 @@ async def test_runtime_error_origin_follows_its_category(case: Case, category: E
 async def test_compose_limit_is_not_a_task_fault(case: Case, field: str, origin: str) -> None:
     case.edit("environment/docker-compose.yaml", "  desk-a:\n", f"  desk-a:\n    {field}\n")
     assert (await case.rejected()).origin == origin
+
+
+def children(spans: InMemorySpanExporter, parent: ReadableSpan | trace.Span) -> dict[str, list[ReadableSpan]]:
+    """The finished spans directly under `parent`, by name."""
+    context = parent.get_span_context()
+    assert context is not None
+    parent_id = context.span_id
+    found: dict[str, list[ReadableSpan]] = {}
+    for span in spans.get_finished_spans():
+        if span.parent is not None and span.parent.span_id == parent_id:
+            found.setdefault(span.name, []).append(span)
+    return found
+
+
+async def test_a_run_nests_its_phases_under_the_callers_span(case: Case, spans: InMemorySpanExporter) -> None:
+    with trace.get_tracer("test").start_as_current_span("episode") as episode:
+        v = await case.play()
+    score(v, 1, 1)
+    assert set(v["durations"]) == {"setup", "collect", "verify"}
+    assert {span.context.trace_id for span in spans.get_finished_spans()} == {episode.get_span_context().trace_id}
+    top = children(spans, episode)
+    assert set(top) == {
+        "sandbox.queue",
+        "sandbox.open",
+        "flow.setup",
+        "actor.picker",
+        "actor.inspector",
+        "flow.collect",
+        "flow.verify",
+        "sandbox.release",
+    }
+    [opening] = top["sandbox.open"]
+    assert {"create", "connect", "start"} <= set(children(spans, opening))
+    assert opening.attributes is not None and opening.attributes["flotilla.recreated"] == ()
+    [released] = top["sandbox.release"]
+    assert released.attributes is not None and released.attributes["flotilla.outcome"] == "clean"
+    for phase in ("setup", "collect", "verify"):
+        [script] = top[f"flow.{phase}"]
+        assert script.attributes is not None and script.attributes["flotilla.timed_out"] is False
+    [picker] = top["actor.picker"]
+    assert picker.attributes is not None and picker.attributes["flotilla.end_reason"] == "completed"
+    [command] = children(spans, picker)["sandbox.exec"]
+    assert command.attributes is not None
+    assert command.attributes["flotilla.service"] == "warehouse" and command.attributes["flotilla.exit_code"] == 0
+    assert command.attributes["flotilla.slot_wait_s"] >= 0  # type: ignore[operator]
+    [stop] = children(spans, picker)["sandbox.cancel"]  # the harness stops its process once the Actor is done
+    assert stop.attributes is not None and stop.attributes["flotilla.outcome"] == "confirmed"
+
+
+async def test_a_separate_run_opens_and_releases_two_groups(case: Case, spans: InMemorySpanExporter) -> None:
+    case.separate()
+    with trace.get_tracer("test").start_as_current_span("episode") as episode:
+        score(await case.play(), 1, 1)
+    top = children(spans, episode)
+    assert len(top["sandbox.open"]) == len(top["sandbox.release"]) == 2
+
+
+async def test_an_actor_at_its_limit_ends_its_span_as_timeout(case: Case, spans: InMemorySpanExporter) -> None:
+    case.never_finish(120)
+    await case.play()
+    reasons = {}
+    for span in spans.get_finished_spans():
+        if span.name.startswith("actor.") and span.attributes is not None:
+            reasons[span.name] = span.attributes["flotilla.end_reason"]
+    assert reasons == {"actor.picker": "completed", "actor.inspector": "timeout"}
+
+
+async def test_a_script_phase_out_of_budget_is_a_timed_out_span(case: Case, spans: InMemorySpanExporter) -> None:
+    case.edit("task.toml", "timeout_sec = 30", "timeout_sec = 0.05")
+    (case.task / "tests/setup.py").write_text(
+        "import asyncio\nasync def setup(ctx):\n    await asyncio.Event().wait()\n"
+    )
+    v = await case.play()
+    infra(v, "setup", "task")
+    assert set(v["durations"]) == {"setup"}
+    [setup] = [span for span in spans.get_finished_spans() if span.name == "flow.setup"]
+    assert setup.attributes is not None and setup.attributes["flotilla.timed_out"] is True
+    assert setup.status.status_code is StatusCode.ERROR and setup.attributes["error.type"] == "TimeoutError"
