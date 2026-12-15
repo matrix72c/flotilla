@@ -1550,7 +1550,7 @@ async def test_a_service_instance_gets_busybox_before_its_first_command_and_its_
     main = MainProcess(("serve", "--port", "80"), 1000, 1000, "/app", {"MODE": "prod"})
     spec = dataclasses.replace(_spec("web"), entrypoint=(), main=main)
     handle = await clock.run(platform.create(spec))
-    assert sent[0]["entrypoint"] == ["tail", "-f", "/dev/null"]
+    assert sent[0]["entrypoint"] == ["sleep", "infinity"]
     assert "MODE" not in json.dumps(sent[0])  # the main process's env is not part of the create request
     assert await clock.run(platform.state(handle)) == MainState("created")
     proc = ProcessSpec(argv=("true",), uid=0, gid=0, cwd="/", env={}, timeout_s=5.0)
