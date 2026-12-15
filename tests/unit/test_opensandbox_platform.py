@@ -1673,3 +1673,34 @@ async def test_a_failed_grant_fails_the_start_and_is_tried_again(
     commands.fail = False
     await clock.run(platform.start(handle))
     assert [argv for _, argv in commands.argv] == [("chown", "33:33", "--", "/data")] * 2
+
+
+# ───────────────────────────── start: the main process's working directory ─────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_start_makes_a_missing_working_directory_like_docker(
+    clock: ManualClock, caps: Capabilities, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """execd refuses a cwd that does not exist, where Docker creates it before the entrypoint starts."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/v1/sandboxes/sb-1/proxy/44772")
+        if path == "/ready":
+            return httpx.Response(200)
+        if path == "/command" and request.method == "POST":
+            if json.loads(request.content).get("background"):
+                return httpx.Response(200, content=b'{"type":"init","text":"main-1"}\n\n')
+            return httpx.Response(200, content=b'{"type":"init","text":"c"}\n\n{"type":"execution_complete"}\n\n')
+        if path.startswith("/command/status/"):
+            return httpx.Response(200, json={"running": True})
+        return httpx.Response(200, json={})
+
+    platform = _platform(_with_create(handler, "sb-1"), clock, caps=caps)
+    commands = _Commands(platform, monkeypatch)
+    main = MainProcess(("serve", "--port", "80"), 1000, 1000, "/workspace", {"MODE": "prod"})
+    spec = dataclasses.replace(_spec("web"), entrypoint=(), main=main)
+    handle = await clock.run(platform.create(spec))
+    await clock.run(platform.start(handle))
+    assert commands.argv == [("sb-1", ("mkdir", "-p", "-m", "755", "--", "/workspace"))]
+    assert await clock.run(platform.state(handle)) == MainState("running")

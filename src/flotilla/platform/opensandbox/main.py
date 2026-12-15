@@ -25,6 +25,11 @@ class MainProcesses(_State):
         main = unit.main
         if main is None:
             return
+        platform: Platform = self  # type: ignore[assignment]  # the parts are one object (OpenSandboxPlatform)
+        root = SandboxRoot(platform, handle, "/", label=f"instance {handle.iid}", busybox=True)
+        if main.cwd != "/":
+            # Docker makes a missing working directory before the entrypoint starts; execd refuses one.
+            await root.execute(("mkdir", "-p", "-m", "755", "--", main.cwd), timeout_s=60.0)
         proc = ProcessSpec(argv=main.argv, uid=main.uid, gid=main.gid, cwd=main.cwd, env=main.env, timeout_s=None)
         await self._tool(handle.iid)
         execd = await self._execd_of(handle.iid)
