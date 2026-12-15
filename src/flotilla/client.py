@@ -7,6 +7,7 @@ a client that only plans never reaches the platform and closes without calling i
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -52,8 +53,11 @@ class Flotilla:
 
         Raises `Refused` before anything is created when planning refuses the task or an Actor has no
         harness. Every other end of the run is a verdict, apart from a release the runtime could not confirm.
+
+        Planning runs in a thread: it reads and hashes the task's whole input tree, seconds per task on a
+        network file system, and every run of this client shares the caller's event loop.
         """
-        plan = self.plan(task, config)
+        plan = await asyncio.to_thread(self.plan, task, config)
         return await flow.run(self._fleet, plan, config, clock=self._clock)
 
     def _image_configs(self) -> ImageConfigSource:
