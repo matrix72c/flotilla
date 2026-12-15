@@ -426,17 +426,22 @@ def _task_hash(root: Path, config: TaskConfig, specs: tuple[ActorSpec, ...], fil
 
 
 def _files(root: Path) -> Iterator[tuple[str, str]]:
-    for current, dirs, names in os.walk(root):
-        for name in dirs:
-            directory = Path(current) / name
-            if directory.is_symlink():
-                yield directory.relative_to(root).as_posix(), directory.resolve().relative_to(root).as_posix() + "/"
-        for name in names:
-            path = Path(current) / name
-            if not path.is_file():
-                raise TaskError(f"{path.relative_to(root)}: expected a regular task file")
-            with path.open("rb") as f:
-                yield path.relative_to(root).as_posix(), hashlib.file_digest(f, "sha256").hexdigest()
+    def walk(directory: Path) -> Iterator[tuple[str, str]]:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if entry.is_dir():
+                    if entry.is_symlink():
+                        yield path.relative_to(root).as_posix(), path.resolve().relative_to(root).as_posix() + "/"
+                    else:
+                        yield from walk(path)
+                elif entry.is_file():
+                    with path.open("rb") as f:
+                        yield path.relative_to(root).as_posix(), hashlib.file_digest(f, "sha256").hexdigest()
+                else:
+                    raise TaskError(f"{path.relative_to(root)}: expected a regular task file")
+
+    yield from walk(root)
 
 
 def _script(root: Path, name: str) -> Path | None:

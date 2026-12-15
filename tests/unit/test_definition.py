@@ -7,7 +7,7 @@ import pytest
 
 from flotilla.compose.definition import load_definition, substitute
 from flotilla.compose.task import TaskError
-from flotilla.models.harbor import TaskConfig
+from flotilla.models.harbor import TaskConfig, TaskPaths
 from flotilla.models.task import ActorSpec
 from flotilla.testing.protocol_task import write_warehouse_task
 
@@ -316,6 +316,26 @@ def test_reader_rejects_environment_file_outside_task(harbor: Path) -> None:
     (harbor / "environment/.env").symlink_to(external)
     with pytest.raises(TaskError, match=r"within the task.*\.env"):
         load_definition(harbor, params={})
+
+
+def test_reader_accepts_links_within_the_task_and_rejects_link_cycles(harbor: Path) -> None:
+    seed = harbor / "environment/seed"
+    seed.mkdir()
+    (seed / "init.sql").write_text("insert 1\n")
+    (harbor / "environment/init").symlink_to(seed, target_is_directory=True)
+    load_definition(harbor, params={})
+    (seed / "back").symlink_to(harbor / "environment/init", target_is_directory=True)
+    with pytest.raises(TaskError, match="must not form cycles"):
+        load_definition(harbor, params={})
+
+
+def test_input_tree_check_resolves_the_entry_path(harbor: Path) -> None:
+    alias = harbor.parent / "alias"
+    alias.symlink_to(harbor, target_is_directory=True)
+    TaskPaths(harbor).validate_input_tree(alias / "environment")
+    (alias / "escape").symlink_to(harbor.parent, target_is_directory=True)
+    with pytest.raises(ValueError, match="within the task"):
+        TaskPaths(harbor).validate_input_tree(alias / "escape")
 
 
 def test_hash_includes_relative_names_and_bytes_of_nonconfig_files(warehouse: Path) -> None:
