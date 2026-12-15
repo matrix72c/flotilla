@@ -14,8 +14,9 @@ from flotilla.platform.clock import SystemClock
 from flotilla.platform.opensandbox.base import _State, _Unit
 from flotilla.platform.toolkit import SandboxRoot, confirm_stopped
 
-#: The sandbox's own process while the service's main process is not running: the image's `tail`.
-PLACEHOLDER_ENTRYPOINT = ("tail", "-f", "/dev/null")
+#: The sandbox's own process while the service's main process is not running: the image's `sleep`, the one tool the
+#: platform injects into images that ship no coreutils (it does not inject `tail`).
+PLACEHOLDER_ENTRYPOINT = ("sleep", "infinity")
 
 
 class MainProcesses(_State):

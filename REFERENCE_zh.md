@@ -580,7 +580,7 @@ HTTP 客户端并显式关闭它们。错误消息保留 HTTP 状态与受限的
   由路由身份按请求的模式写文件。不回退到命令字符串或普通 `/files/...` 路由。
 - 命令通过固定在 `/.flotilla/bin/busybox` 的 BusyBox 运行。静态二进制随 Flotilla 包发布，在实例的第一条命令之前以
   root 身份、经两次文件请求写入那里（模式 0755），每个实例一次。
-- 沙盒入口是占位进程 `tail -f /dev/null`，所以每个任务镜像都必须提供 `tail`。服务的主进程是一次 execd 后台 `start`；
+- 沙盒入口是占位进程 `sleep infinity`，所以每个任务镜像都必须提供 `sleep`。服务的主进程是一次 execd 后台 `start`；
   `state` 读 execd 的记录；`stop` 是 execd 的中断，在 `stop_grace_period` 内确认（execd 不收信号，所以不声明
   `stop_signal`）。
 - execd 守护进程以 root 运行，所以每个任务镜像都必须声明 root `USER`（空、`0`、`0:0` 或 `root`）。用 `USER 0:0`
@@ -732,7 +732,7 @@ Compose 能对容器要求的其他一切都会透传：`privileged`；`/dev/fus
   实例只收到声明的挂载；未声明的卷不得自动挂载。平台在第一个挂载它的实例创建时创建声明挂载的目录。
 - **镜像 registry。** 从 worker 可达，按 digest 拉取，linux/amd64。Flotilla 只读；客户端凭据只需要拉取权限。
 - **BusyBox 与存储镜像。** 固定的静态 BusyBox 随包发布，写入每个沙盒的 `/.flotilla/bin/busybox`；共享存储上不需要
-  任何东西。任务镜像必须提供 `tail`。按 digest 钉住的存储镜像（scratch + BusyBox）是存储沙盒的镜像。
+  任何东西。任务镜像必须提供 `sleep`。按 digest 钉住的存储镜像（scratch + BusyBox）是存储沙盒的镜像。
 - **配额与标签。** 有长度上限的标签用于属主/对账；实例与 TTL 配额至少覆盖调用方的并发、`[reaper]` 预算与存储沙盒。
   并发由调用方控制在配额之内。
 

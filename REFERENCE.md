@@ -650,7 +650,7 @@ the HTTP status and constrained error codes/request IDs, never raw response bodi
 - Commands run through pinned BusyBox at `/.flotilla/bin/busybox`. The static binary ships inside the Flotilla
   package and is written there as root (mode 0755) via two file requests before the instance's first command, once per
   instance.
-- The sandbox entrypoint is the placeholder `tail -f /dev/null`, so every task image must provide `tail`. The service's
+- The sandbox entrypoint is the placeholder `sleep infinity`, so every task image must provide `sleep`. The service's
   main process is an execd background `start`; `state` reads execd's record; `stop` is execd's interrupt, confirmed
   within `stop_grace_period` (execd takes no signal, so no `stop_signal` is declared).
 - The daemon runs as root, so every task image must declare a root `USER` (empty, `0`, `0:0`, or `root`). Publish the
@@ -830,7 +830,7 @@ Required from the platform:
 - **Image registry.** Reachable from workers, digest-pinned pulls, linux/amd64. Flotilla reads; client credentials
   need pull access only.
 - **BusyBox and the storage image.** The pinned static BusyBox ships in the package and is written to each sandbox at
-  `/.flotilla/bin/busybox`; nothing is needed on shared storage for it. Task images must provide `tail`. The
+  `/.flotilla/bin/busybox`; nothing is needed on shared storage for it. Task images must provide `sleep`. The
   digest-pinned storage image (scratch + BusyBox) is the image of storage sandboxes.
 - **Quotas and labels.** Bounded-length labels for ownership/reconciliation; instance and TTL quotas at least
   covering the caller's concurrency, the `[reaper]` budgets and the storage sandboxes. Concurrency is the caller's
