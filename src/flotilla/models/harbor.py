@@ -722,27 +722,34 @@ class TaskPaths:
 
 
 def _validate_input_tree(path: Path, root: Path, *, exclude: Callable[[Path], bool] | None = None) -> None:
-    """Every input stays within the task, including the descendants of a directory link, with no cycles."""
+    """Every input stays within the task, including the descendants of a directory link, with no cycles.
+    The entry path and links are resolved; a directory reached without following a link and the plain
+    files in it are inside the task by construction, and resolving every file costs a lstat per path
+    component per file, which is what a walk over an init volume of a thousand files spends on a
+    network file system. Children are visited by the path they are reached through, so `exclude` sees
+    the same paths as the selection it guards."""
     root = root.resolve()
     checked: set[Path] = set()
 
-    def visit(candidate: Path, ancestors: frozenset[Path]) -> None:
+    def visit(candidate: Path, ancestors: frozenset[Path], entry: bool) -> None:
         if exclude is not None and exclude(candidate):
             return
-        resolved = candidate.resolve()
+        resolved = candidate.resolve() if entry or candidate.is_symlink() else candidate
         if not resolved.is_relative_to(root):
             raise ValueError(f"Input paths must stay within the task: {candidate}")
-        if not candidate.is_dir():
+        if not resolved.is_dir():
             return
         if resolved in ancestors:
             raise ValueError(f"Input directory links must not form cycles: {candidate}")
         if exclude is None and resolved in checked:
             return
-        for child in candidate.iterdir():
-            visit(child, ancestors | {resolved})
+        with os.scandir(candidate) as children:
+            for child in children:
+                if child.is_symlink() or child.is_dir():
+                    visit(Path(child.path), ancestors | {resolved}, False)
         checked.add(resolved)
 
-    visit(path, frozenset())
+    visit(path, frozenset(), True)
 
 
 def validate_output_path(path: Path, root: Path) -> None:
