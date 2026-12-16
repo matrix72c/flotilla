@@ -89,7 +89,7 @@ _HANDLED = {
     "networks", "network_mode", "volumes", "tmpfs", "shm_size", "restart", "privileged", "hostname", "ports",
     "cpus", "mem_limit", "deploy", "container_name", "devices", "cap_add", "extra_hosts",
     "cap_drop", "security_opt", "group_add", "ulimits", "pids_limit",
-    "tty", "stdin_open", "memswap_limit", "sysctls", "dns", "dns_search", "dns_opt",
+    "memswap_limit", "sysctls", "dns", "dns_search", "dns_opt",
     "links", "volumes_from", "read_only", "secrets", "configs", "stop_signal", "stop_grace_period",
 }  # fmt: skip
 
@@ -192,7 +192,10 @@ def _service(
     for key in raw:
         if key in _HANDLED:
             continue
-        if key in _EQUIVALENT:
+        if key in ("tty", "stdin_open"):
+            if _boolean(raw[key], f"{path}.{key}", c):
+                c.note(f"{path}.{key}", "ignored: no terminal is attached in a sandbox")
+        elif key in _EQUIVALENT:
             if key in ("domainname", "platform") and not isinstance(raw[key], str):
                 c.reject(f"{path}.{key}", "must be a string")
             else:
@@ -264,8 +267,6 @@ def _service(
         extra_hosts=_extra_hosts(raw.get("extra_hosts"), f"{path}.extra_hosts", c),
         container_name=_hostname(raw.get("container_name"), f"{path}.container_name", c, field="container_name"),
         hostname=_hostname(raw.get("hostname"), f"{path}.hostname", c, field="hostname"),
-        tty=_boolean(raw.get("tty", False), f"{path}.tty", c),
-        stdin_open=_boolean(raw.get("stdin_open", False), f"{path}.stdin_open", c),
         memswap_limit=_memswap_limit(raw.get("memswap_limit"), f"{path}.memswap_limit", c),
         dns=_strings(raw.get("dns"), f"{path}.dns", c, addresses=True),
         dns_search=_strings(raw.get("dns_search"), f"{path}.dns_search", c),

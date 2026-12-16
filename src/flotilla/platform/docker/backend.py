@@ -41,8 +41,7 @@ class DockerBackend:
     def capabilities(self, settings: DockerSettings, cfg: PlatformConfig, caps: Capabilities) -> Capabilities:
         """What `create`, `connect` and `set_egress` map onto Docker. Not offered: an egress allowlist (Docker has
         none), tmpfs mounts and a read-only root (the archive API writes beneath a tmpfs and refuses a read-only
-        root, so files could not be put there), a tty or open stdin (the main process is a background exec), and
-        restarting a main process."""
+        root, so files could not be put there), and restarting a main process."""
         return replace(
             caps,
             link=True,

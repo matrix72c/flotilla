@@ -84,8 +84,6 @@ class Service:
     security: SecurityOptions = NO_SECURITY
     container_name: str | None = None
     hostname: str | None = None
-    tty: bool = False
-    stdin_open: bool = False
     memswap_limit: int | None = None
     dns: tuple[str, ...] = ()
     dns_search: tuple[str, ...] = ()

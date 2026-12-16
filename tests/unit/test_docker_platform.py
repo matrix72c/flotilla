@@ -176,7 +176,7 @@ def test_docker_binds_host_directories_only() -> None:
 def test_capabilities_offer_what_create_maps_and_nothing_it_cannot() -> None:
     caps = docker_config().platform_capabilities()
     assert caps.external_forms == {"none", "any"}
-    assert (caps.readonly_rootfs, caps.native_tmpfs, caps.tty, caps.stdin_open, caps.restart) == (False,) * 5
+    assert not caps.readonly_rootfs and not caps.native_tmpfs and not caps.restart
     assert caps.link and caps.link_udp and caps.shared_volume and caps.privileged and caps.stop_signal
     assert caps.file_owner_needs == {"CHOWN", "DAC_OVERRIDE", "FOWNER"}
 

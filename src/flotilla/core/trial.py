@@ -246,8 +246,6 @@ class Trial:
         return InstanceSpec(
             image=u.image,
             hostname=u.hostname,
-            tty=u.tty,
-            stdin_open=u.stdin_open,
             memswap_limit=u.memswap_limit,
             main=process.main_process(u),
             labels=self._labels(unit),

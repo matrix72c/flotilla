@@ -177,7 +177,7 @@ Flotilla 不支持的字段属于四类之一。含义是后端能兑现的字�
 | `platform`、`domainname` | 等价：digest 固定镜像平台；域名只记录 |
 | `memswap_limit` | 按平台能力的内存加交换上限，字节，`-1` 表示无限或 `0` 表示未设 |
 | `pid`、`ipc`、`userns_mode`、`runtime`、`cgroup` | 拒绝（隔离） |
-| `tty`、`stdin_open` | 按平台能力，各自独立。`false` 表示两者都不要 |
+| `tty`、`stdin_open` | 忽略。设为 `true` 时会提示沙盒未连接终端 |
 | `devices` | `/dev/fuse`、`/dev/kvm` 与 `/dev/net/tun`，同一路径、`rwm`（默认），各自按平台能力（能力 `devices`）。其他宿主设备拒绝。OpenSandbox 上设备让服务跑在特权运行时 |
 | `extends`、`profiles`、`scale` | 拒绝（未实现）：每个都会展开成模型已有的东西 |
 | 其他任何键，包括资源上限之外的 `deploy` 键与 `x-*` | 拒绝 |
@@ -587,8 +587,8 @@ HTTP 客户端并显式关闭它们。错误消息保留 HTTP 状态与受限的
   `stop_signal`）。
 - execd 守护进程以 root 运行，所以每个任务镜像都必须声明 root `USER`（空、`0`、`0:0` 或 `root`）。用 `USER 0:0`
   发布镜像，用 Compose `user` 声明应用身份。
-- OpenSandbox 不能设置服务主机名、分配终端、保持 stdin 打开或应用交换上限；这些请求在准入时失败。它不重启主进程：服务
-  以 Docker 会重启的方式退出时本次运行作废。
+- OpenSandbox 不能设置服务主机名或应用交换上限；这些请求在准入时失败。它不重启主进程：服务以 Docker 会重启的方式
+  退出时本次运行作废。
 - 从未启动的前台命令（二进制缺失、不可执行、不在 `PATH`）是确定的非零退出，不是未知结果。因资源不足失败的 `fork`
   保持未知。拒绝请求的 400（例如 `cwd` 缺失）是确定的 `INVALID` 失败。
 - 只有命令流把 HTTP 409 `CONFLICT` 当作部署方的显式繁忙拒绝（`CommandBusy`）。裸 409、其他状态码以及其他路由上的冲突
@@ -705,7 +705,6 @@ image = "python:3.12-slim"        # 任一含 sh、mkdir、rm、ls、chown、chm
 |---|---|
 | 出网 `allowlist` | Docker 没有按容器的目标过滤；用 `no-network` 或 `public` |
 | `tmpfs`、`read_only` | archive API 会在 tmpfs 挂载之下写入，并拒绝只读根 |
-| `tty`、`stdin_open` | 主进程是后台 exec，输出写到文件 |
 | Docker 会应用的 `restart` | 主进程不重启；本次运行作废 |
 | GPU、`storage_mb`、静态地址、网络 `ipam`、卷 driver | 未映射 |
 
