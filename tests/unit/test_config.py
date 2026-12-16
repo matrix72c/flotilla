@@ -204,7 +204,7 @@ def test_each_create_request_has_its_own_timeout() -> None:
 
 
 def test_storage_without_a_sandbox_mounts_but_cannot_run_file_operations() -> None:
-    cfg = config(storage={"host_path": "/mnt/shared"})  # a gc-only or inspect-only deployment file names no image
+    cfg = config(storage={"host_path": "/mnt/shared"})  # a gc-only or validate-only deployment file names no image
     storage = cfg.work_storage(FakePlatform(cfg.platform_capabilities(), clock=ManualClock()), ManualClock(), labels={})
     assert storage.mount("k", "/srv", read_only=False).root == "work"
     with pytest.raises(FlotillaError, match=r"storage\.sandbox\.image"):

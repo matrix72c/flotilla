@@ -1,6 +1,6 @@
 """What a deployment's capabilities must honor for a trial plan to open.
 
-One list, so planning (`Refused` with origin `platform`, what `flotilla inspect` prints) and the
+One list, so planning (`Refused` with origin `platform`, what `flotilla validate` prints) and the
 manager's admission at `open` report the same verdicts.
 """
 

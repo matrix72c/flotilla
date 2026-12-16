@@ -4,10 +4,9 @@ flotilla reads a subset of Compose and maintains that subset's agreement with Do
 rather than shelling out to `docker compose config`. This is the evidence for that claim: the
 same input is read both ways and the two `Project`s must be equal.
 
-The last attempt at an in-house parser was withdrawn because the two quietly diverged -- an
-undefined variable became a blank string on one path and a rejection on the other, and `inspect`
-disagreed with preparation about the same task. So the comparison here is over whole `Project`
-values, not spot checks, and it covers the findings as well as the services.
+`validate` and preparation must agree about the same task: an undefined variable cannot become
+an empty string on one path and a rejection on the other. The comparison is over whole `Project`
+values, not spot checks, and covers the findings as well as the services.
 
 Two sets of inputs, because they fail differently. The corpus is every task of a real dataset,
 which is what the generated tasks actually use and therefore the only check that covers what runs
@@ -107,9 +106,8 @@ def _service_differences(official: Service, own: Service) -> list[str]:
 def _finding_differences(official: tuple[Finding, ...], own: tuple[Finding, ...]) -> list[str]:
     """Findings are a report, so their order is not part of the claim; their contents are.
 
-    The category is carried in `kind` plus the reason text, and both are compared: a field that
-    is rejected on one path and merely recorded on the other is exactly the divergence that made
-    `inspect` and preparation disagree before.
+    Compare both `kind` and the reason text: `validate` and preparation must agree on whether
+    a field is rejected or merely recorded.
     """
     key = lambda f: (f.path, f.kind, f.reason)  # noqa: E731
     missing = sorted(set(map(key, official)) - set(map(key, own)))

@@ -153,7 +153,7 @@ exhaustive = true
 exhaustive_ignores = ["_version"]
 layers = [
   "cli | testing | storage_build",
-  "inspect",
+  "validate",
   "client",
   "flow",
   "verifier",
@@ -179,7 +179,7 @@ source_modules = [
   "flotilla.verifier",
   "flotilla.flow",
   "flotilla.client",
-  "flotilla.inspect",
+  "flotilla.validate",
 ]
 forbidden_modules = ["flotilla.platform.toolkit"]
 allow_indirect_imports = true  # config builds backends and storage drivers, which use it
@@ -197,7 +197,7 @@ source_modules = [
   "flotilla.verifier",
   "flotilla.flow",
   "flotilla.client",
-  "flotilla.inspect",
+  "flotilla.validate",
 ]
 forbidden_modules = ["flotilla.platform.opensandbox", "flotilla.platform.docker", "flotilla.registry"]
 allow_indirect_imports = true  # through config

@@ -39,7 +39,7 @@ def test_share_mount_conflict() -> None:
 )
 def test_working_dir_the_exec_channel_would_reinterpret_is_rejected(cwd: str, mentions: str | None) -> None:
     # execd expands `$NAME` in a working directory (an undefined name is refused), expands a leading `~` for
-    # its own user, and resolves a relative path against itself; the same rejection now happens at inspection.
+    # its own user, and resolves a relative path against itself; validation rejects those paths up front.
     findings = scan(_project({"a": {"image": "a", "working_dir": cwd}}))
     rejected = [f for f in findings if f.path == "services.a.working_dir" and f.kind == "reject"]
     if mentions is None:

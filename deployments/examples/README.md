@@ -19,6 +19,6 @@ Before the first run:
 4. Build and push the storage image, make it accessible to your deployment, and replace the image digest placeholder with the `pin` returned by `flotilla.storage_build.build_storage_image(..., push=True)`.
 5. Declare `[platform]`: the listing delay, any TTL cap, and the label and link limits. A wrong number here refuses nothing and misbehaves later.
 
-Then check the tasks with `flotilla inspect --config myproject/platform.toml <task directories>`: it plans each one exactly as a run would and exits nonzero if any would not open. Whether the platform enforces the network policies and mounts a task declares is the platform's responsibility; Flotilla does not measure it. Keep private deployment inputs outside source control.
+Then check the tasks with `flotilla validate --config myproject/platform.toml <task directories>`: it plans each one exactly as a run would and exits nonzero if any would not open. Whether the platform enforces the network policies and mounts a task declares is the platform's responsibility; Flotilla does not measure it. Keep private deployment inputs outside source control.
 
 See [the OpenSandbox backend](../REFERENCE.md#opensandbox-backend) for the implementation and the [operating a deployment](../REFERENCE.md#operating-a-deployment) for the operator contract.

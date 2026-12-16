@@ -1,6 +1,6 @@
 """The two things a deployment needs from outside the process that runs it.
 
-`inspect` checks a dataset before anything is created and `gc` cleans up after a launch that died.
+`validate` checks a dataset and `gc` cleans up after a launch that died.
 Everything else a deployment needs -- building the storage sandbox image -- is a function someone
 calls from their own code (`flotilla.storage_build`), because the caller already holds the platform
 config there and does not need a command to load it again.
@@ -23,19 +23,41 @@ from flotilla.core.gc import Gc, GcReport
 from flotilla.core.volumes import LAUNCHES
 from flotilla.platform.base import FlotillaError
 from flotilla.platform.clock import SystemClock
+from flotilla.runtime.types import CleanupError, require_timeout
 
 #: What every command takes: the platform's TOML file, the same one the client loaded.
 CONFIG_HELP = "platform configuration file (TOML)"
 
 
+def _param(value: str) -> tuple[str, str]:
+    key, separator, text = value.partition("=")
+    if not separator:
+        raise argparse.ArgumentTypeError("expected KEY=VALUE")
+    return key, text
+
+
+def _count(value: str) -> int:
+    count = int(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return count
+
+
+def _startup(value: str) -> float:
+    try:
+        seconds = float(value)
+        require_timeout(seconds)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a positive number") from exc
+    return seconds
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="flotilla", description="inspect task directories and operate a deployment's sandbox storage"
+        prog="flotilla", description="validate task directories and operate a deployment's sandbox storage"
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    command = sub.add_parser(
-        "inspect", help="plan every task of a dataset; nonzero exit means at least one would not open"
-    )
+    command = sub.add_parser("validate", help="plan tasks and scan uploads, or run them with idle Actors")
     command.add_argument(
         "tasks",
         nargs="+",
@@ -45,10 +67,22 @@ def _build_parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--run-config", type=Path, help="a run config in task.toml's shape, planned over every task (TOML)"
     )
-    command.add_argument("--out", type=Path, help="write the full JSON report here as well as to stdout")
     command.add_argument(
-        "--json", action="store_true", help="print the JSON report instead of one line per failing task"
+        "--param",
+        action="append",
+        type=_param,
+        metavar="KEY=VALUE",
+        default=[],
+        help="set a run parameter (repeatable)",
     )
+    command.add_argument("--runtime", action="store_true", help="run and grade tasks on the platform with idle Actors")
+    command.add_argument("--concurrency", type=_count, metavar="N", help="concurrent runs with --runtime (default: 1)")
+    command.add_argument("--repeat", type=_count, metavar="N", help="attempts per task with --runtime (default: 1)")
+    command.add_argument(
+        "--startup", type=_startup, metavar="SECONDS", help="override environment.build_timeout_sec with --runtime"
+    )
+    command.add_argument("--out", type=Path, help="write the full JSON report here")
+    command.add_argument("--json", action="store_true", help="print the JSON report instead of text")
     g = sub.add_parser("gc", help="clean up leftover launches via a temporary storage sandbox")
     g.add_argument("--config", required=True, type=Path, help=CONFIG_HELP)
     g.add_argument(
@@ -57,16 +91,10 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def _inspect(args: argparse.Namespace) -> int:
-    """Plan every task and report which would not open. Creates nothing; exit status is the verdict.
-
-    This is the cheap gate in front of a run: planning here is the step every run takes first, so a dataset of
-    60k tasks with 1% malformed costs minutes to find instead of GPU hours. It warms the image-config cache on
-    the way, because planning is what fills it. No harness is bound, so the harness checks are not made.
-    """
+async def _validate(args: argparse.Namespace) -> int:
     from flotilla.client import Flotilla
     from flotilla.flow.run import RunConfig
-    from flotilla.inspect import inspect_source, sources_of
+    from flotilla.validate import Attempt, Recorder, TaskReport, sources_of, validate_runtime, validate_source
 
     cfg = PlatformConfig.from_toml(args.config)
     sources = sources_of(args.tasks)
@@ -76,15 +104,40 @@ async def _inspect(args: argparse.Namespace) -> int:
             overrides = tomllib.loads(args.run_config.read_text())
         except tomllib.TOMLDecodeError as exc:
             raise ValueError(f"{args.run_config} is not valid TOML: {exc}") from exc
+    if args.startup is not None:
+        overrides.setdefault("environment", {})["build_timeout_sec"] = args.startup
     # Planning reads neither the run id nor the output directory.
-    config = RunConfig(run_id="inspect", output_dir=Path("."), config=overrides)
-    async with Flotilla(cfg) as client:
-        reports = [inspect_source(client, source, config) for source in sources]
-    failed = [report for report in reports if not report.planned]
-    document: dict[str, Any] = {
-        "tasks": [report.to_json() for report in reports],
-        "planned": len(reports) - len(failed),
-        "failed": len(failed),
+    config = RunConfig(run_id="validate", output_dir=Path("."), config=overrides, params=dict(args.param))
+    reports: list[TaskReport] | list[Attempt]
+    clean = True
+    if args.runtime:
+        recorder = Recorder()
+        try:
+            async with Flotilla(cfg, on_event=recorder) as client:
+                reports = await validate_runtime(
+                    client,
+                    sources,
+                    config,
+                    recorder=recorder,
+                    concurrency=args.concurrency or 1,
+                    repeat=args.repeat or 1,
+                    progress=None if args.json else print,
+                )
+        except CleanupError as exc:
+            print(exc.report, file=sys.stderr)
+            clean = False
+    else:
+        async with Flotilla(cfg) as client:
+            reports = [validate_source(client, source, config) for source in sources]
+        if not args.json:
+            for report in reports:
+                if not report.passed:
+                    print(f"{report.task}: {report.error}")
+    passed = sum(report.passed for report in reports)
+    document = {
+        "attempts" if args.runtime else "tasks": [report.to_json() for report in reports],
+        "passed": passed,
+        "failed": len(reports) - passed,
     }
     output = json.dumps(document, ensure_ascii=False, indent=2, default=str)
     if args.out:
@@ -93,10 +146,9 @@ async def _inspect(args: argparse.Namespace) -> int:
     if args.json:
         print(output)
     else:
-        for report in failed:
-            print(f"{report.task}: {report.error}")
-        print(f"{len(reports) - len(failed)} of {len(reports)} tasks would open")
-    return 1 if failed else 0
+        outcome = "attempts graded" if args.runtime else "tasks would open"
+        print(f"{passed} of {len(reports)} {outcome}")
+    return 0 if clean and passed == len(reports) else 1
 
 
 async def _gc(args: argparse.Namespace) -> int:
@@ -174,8 +226,12 @@ def _print_gc(report: GcReport) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.command == "validate" and not args.runtime:
+        for option in ("concurrency", "repeat", "startup"):
+            if getattr(args, option) is not None:
+                parser.error(f"--{option} requires --runtime")
     handlers: dict[str, Callable[[argparse.Namespace], int]] = {
-        "inspect": lambda a: asyncio.run(_inspect(a)),
+        "validate": lambda a: asyncio.run(_validate(a)),
         "gc": lambda a: asyncio.run(_gc(a)),
     }
     try:

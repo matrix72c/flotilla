@@ -1,5 +1,5 @@
 """Reading Harbor task directories and `task.toml`-level classification (`flotilla.compose.task`), plus the
-`flotilla inspect` CLI."""
+`flotilla validate` CLI."""
 
 from __future__ import annotations
 
@@ -164,7 +164,7 @@ def _runnable(path: Path) -> Path:
     return path
 
 
-def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
+def test_validate_reports_every_task_and_fails_on_any_that_would_not_open(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One malformed task does not hide the rest, and the exit status says the dataset is not clean."""
@@ -192,9 +192,9 @@ def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
     monkeypatch.setattr(
         "flotilla.registry.ImageConfigs.resolve", lambda self, image: ("r.io/ns/app@sha256:" + "a" * 64, {})
     )
-    assert main(["inspect", str(tasks), "--config", str(deployment), "--out", str(out)]) == 1
+    assert main(["validate", str(tasks), "--config", str(deployment), "--out", str(out)]) == 1
     document = json.loads(out.read_text())
-    outcomes = {row["task"].rsplit("/", 1)[1]: row["planned"] for row in document["tasks"]}
+    outcomes = {row["task"].rsplit("/", 1)[1]: row["passed"] for row in document["tasks"]}
     assert outcomes == {
         "broken": False,
         "multi": True,
@@ -202,7 +202,7 @@ def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
         "solo": True,
         "unknown-network": False,
     }
-    assert (document["planned"], document["failed"]) == (3, 2)
+    assert (document["passed"], document["failed"]) == (3, 2)
     summary = capsys.readouterr().out
     # Only the failures are named, each with why; the rest is one count.
     assert "broken" in summary and "unknown-network" in summary and "solo" not in summary
@@ -210,12 +210,12 @@ def test_inspect_reports_every_task_and_fails_on_any_that_would_not_open(
     # A run config is planned over every task, as a run would apply it.
     overrides = tmp_path / "run.toml"
     overrides.write_text("[environment]\nstorage_mb = 128\n")
-    assert main(["inspect", str(tasks / "solo"), "--config", str(deployment), "--run-config", str(overrides)]) == 1
+    assert main(["validate", str(tasks / "solo"), "--config", str(deployment), "--run-config", str(overrides)]) == 1
     assert "storage_mb" in capsys.readouterr().out
 
 
-def test_inspect_closes_the_image_configs_it_asked_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`inspect` creates nothing and leaves nothing open: the reader it asked the backend for is closed afterwards."""
+def test_validate_closes_the_image_configs_it_asked_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Static validation creates nothing and closes the image reader it asked the backend for."""
     tasks = tmp_path / "tasks"
     _runnable(_task(tasks, "solo"))
     deployment = toml_file(PlatformConfig.from_mapping(config_data()), tmp_path / "platform.toml")
@@ -230,5 +230,5 @@ def test_inspect_closes_the_image_configs_it_asked_for(tmp_path: Path, monkeypat
     monkeypatch.setattr(
         "flotilla.registry.ImageConfigs.resolve", lambda self, image: ("r.io/ns/app@sha256:" + "a" * 64, {})
     )
-    assert main(["inspect", str(tasks), "--config", str(deployment)]) == 0
+    assert main(["validate", str(tasks), "--config", str(deployment)]) == 0
     assert closed == ["closed"]

@@ -65,13 +65,13 @@ service starts. The directory stays under the launch directory after the client 
 Flotilla reads a task's Compose project in-process and maps each service to its own sandbox. It does **not** run
 Docker Compose containers and promises no full Docker, PID 1, signal-delivery, process-tree or container-inspection
 equivalence: it supports a subset of Compose and maintains that subset's agreement with Docker. There is no Compose
-executable and no Docker daemon, so a host that prepares or inspects a task needs neither.
+executable and no Docker daemon, so a host that prepares or statically validates a task needs neither.
 
 Supported fields need no finding. Equivalent fields are accepted with no effect or a documented approximation. Some
 requests depend on backend capabilities: these are kept in the plan and checked before any sandbox is created.
 Findings use `note` for accepted approximations, `reject` for task errors, and `unimplemented` for missing Flotilla
 support. Both blocking kinds stop planning; a run attributes missing support to `flow`, unless the project also has a
-task error. Run `flotilla inspect` to see the findings for a task.
+task error. Run `flotilla validate` to see the findings for a task.
 
 ### Task layout
 
@@ -290,7 +290,7 @@ interpolation inside env files. `tests/contract/compose_differential.py` compare
 ## Deployment file
 
 A deployment is one TOML file, loaded with `PlatformConfig.from_toml(path)`. Commands outside the calling process
-(`flotilla inspect`, `flotilla gc`) take `--config <path>` and load the same file. Field paths are written as TOML
+(`flotilla validate`, `flotilla gc`) take `--config <path>` and load the same file. Field paths are written as TOML
 tables (`[opensandbox.network]` is the `network` table of `[opensandbox]`). Durations are seconds. Validation errors
 show field paths, not input values.
 
@@ -442,7 +442,7 @@ cleanup on its own event-loop thread. How many runs are in flight is the caller'
 `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=..., config={}, timeout_multiplier=None)`
 is what one run decides. `config` is in `task.toml`'s shape and replaces the task's fields of the same name;
 `harnesses` binds each Actor once. Planning alone may leave `harnesses` empty (this skips harness checks and mounts,
-which is how `flotilla inspect` checks a dataset); a run refuses unless every Actor is bound exactly once. Planning
+as in static `flotilla validate`); a run refuses unless every Actor is bound exactly once. Planning
 reads neither `run_id` nor `output_dir`. At run time `output_dir` must be absent or an empty directory. Otherwise
 `run` raises `Refused` with origin `flow` before creating any sandbox and leaves existing files untouched.
 
@@ -629,15 +629,26 @@ runtime replays an exec.
 ## Command line
 
 ```sh
-flotilla inspect TASK... --config platform.toml [--run-config run.toml] [--out report.json] [--json]
+flotilla validate TASK... --config platform.toml [--run-config run.toml] [--param KEY=VALUE]... \
+  [--runtime [--concurrency N] [--repeat N] [--startup SECONDS]] [--out report.json] [--json]
 flotilla gc --config platform.toml [--launch ID]
 ```
 
-- `inspect` plans each task under the named paths, then scans service uploads, volume sources and any tests the
-  built-in verifier uploads. It rejects links, special files and files over `max_transfer_bytes` in those inputs.
-  It prints one line per failing task and exits nonzero if any fail. `--run-config` applies a run config in
-  `task.toml`'s shape to every task. `--out` writes the full JSON report; `--json` prints it instead of lines. Making
-  the exit code a submit gate is the submitter's policy.
+- `validate` takes one or more directories. Each directory containing `task.toml` names one task; otherwise all
+  tasks below it are checked. To check a subset, give just those task directories. `--run-config` applies a TOML
+  table in `task.toml`'s shape to every task. Repeat `--param KEY=VALUE` to set `RunConfig.params`.
+  - By default, it plans each task without harnesses and scans service uploads, volume sources and any tests the
+    built-in verifier uploads. It rejects links, special files and files over `max_transfer_bytes` in those inputs.
+    It creates no sandbox and prints one line per failing task and a summary.
+  - `--runtime` consumes platform resources. Set the credential environment variable named by the platform file.
+    Each Actor does nothing; the task still runs setup, collection and verification. An attempt passes if graded
+    (`scored`), regardless of reward, which is expected to be 0. Progress shows elapsed time, opening stages,
+    rewards, environment ID and any failure reason. Only with `--runtime`, `--concurrency N` limits simultaneous
+    runs and `--repeat N` sets attempts per task (both default to 1). `--startup SECONDS` replaces
+    `environment.build_timeout_sec`, including a value in `--run-config`.
+  - `--out` writes the JSON report; `--json` prints it instead of text. Both modes report `passed` and `failed`
+    counts, with `tasks` in static mode or `attempts` in task order and then zero-based attempt order at runtime.
+    Any failure or incomplete cleanup gives exit status 1.
 - `gc` observes the platform twice, `reaper.gc_window` apart. If either observation lists a unit or storage sandbox
   with the launch label, the launch is kept. GC's own storage sandbox carries no launch label. `--launch ID` skips
   the wait and sweeps that launch's storage sandboxes too, but refuses while a unit of it is listed; use it only after
@@ -1008,7 +1019,7 @@ list_visibility_s = 30.0
 5. **Run** — create the [README](README.md#example) task, then:
 
 ```sh
-flotilla inspect --config "$LOCAL/platform.toml" ./task
+flotilla validate --config "$LOCAL/platform.toml" ./task
 python example.py   # PONG
 ```
 
