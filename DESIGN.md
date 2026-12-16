@@ -510,8 +510,9 @@ retryable. The policy for recreating after a failed create is the backend's.
 
 - **release**: stop processes first, then delete instances, confirming each deletion by label; an unconfirmed
   deletion is a `CleanupError`.
-- **GC**: two lists `gc_window` apart; seeing a launch's instance in either one means it is alive; a failed list
-  abandons that round. Only when both are empty is its directory collected.
+- **GC**: two observations `gc_window` apart. A unit or storage sandbox labelled with the launch in either
+  observation keeps it alive. GC's own storage sandbox has no launch label. A failed list abandons the round;
+  only two empty observations allow collection of the directory.
 - **Reconciliation**: a timed-out create response is not a failed create; the instance is found again by its labels.
 
 ## Chapter 4 Storage

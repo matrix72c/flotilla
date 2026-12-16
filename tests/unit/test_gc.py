@@ -45,8 +45,8 @@ def _unit(launch: str) -> InstanceSpec:
 
 
 def _leftover(launch: str) -> InstanceSpec:
-    """An instance of the launch that is not a unit: a storage sandbox the process did not delete."""
-    return _instance(launch, labels.ROLE_STORAGE)
+    """A residual instance found only by the launch-label sweep, with no role label."""
+    return dataclasses.replace(_unit(launch), labels={labels.LAUNCH: launch})
 
 
 def _err() -> FlotillaError:
@@ -126,6 +126,27 @@ async def test_candidate_whose_unit_appears_is_forgotten(
 
 
 @pytest.mark.asyncio
+async def test_launch_is_alive_while_only_its_storage_sandbox_remains(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
+) -> None:
+    await _dead(tree, "L0")
+    assert (await clock.run(gc.run_once())).candidates == {"L0"}
+    storage = await platform.create(_instance("L0", labels.ROLE_STORAGE))
+    await clock.advance(W)
+    report = await clock.run(gc.run_once())
+    assert report.alive == {"L0"} and not report.removed and not report.candidates
+    with pytest.raises(FlotillaError, match="refusing to collect"):
+        await clock.run(gc.collect("L0"))
+    assert _of(platform, "L0") == [storage.iid] and "launches/L0" in tree.dirs
+    await platform.delete(storage.iid)
+    await clock.advance(VIS)
+    assert (await clock.run(gc.run_once())).candidates == {"L0"}
+    await clock.advance(W)
+    assert (await clock.run(gc.run_once())).removed == {"L0"}
+    assert "launches/L0" not in tree.dirs
+
+
+@pytest.mark.asyncio
 async def test_storage_sandbox_is_not_a_launch(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
 ) -> None:
@@ -145,8 +166,7 @@ async def test_leftover_instance_goes_before_the_directory(
     root: FileRoot,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The process died leaving one of its storage sandboxes behind. No unit is listed, so the launch is collected:
-    # the sweep by label takes the leftover first, then the directory goes.
+    # The sweep by launch label must delete even an instance without a role before removing the directory.
     await _dead(tree, "L0")
     leftover = (await platform.create(_leftover("L0"))).iid
     await clock.advance(VIS)
@@ -288,11 +308,9 @@ async def test_collect_launch_waits_out_the_visibility_delay(
 
 
 @pytest.mark.asyncio
-async def test_platform_only_mode_sees_only_launches_with_units(
+async def test_platform_only_mode_cannot_discover_abandoned_directories(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree
 ) -> None:
-    # Without a storage sandbox gc has no directory listing: a launch exists for it while units are listed, and
-    # nothing else is touched.
     gc = Gc(platform, clock, None, Deleter(platform, clock), window_s=W)
     tree.dirs.update({LAUNCHES, "launches/L0", "launches/L0/t1"})
     unit = (await platform.create(_unit("L0"))).iid

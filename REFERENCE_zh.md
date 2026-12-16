@@ -356,7 +356,7 @@ Compose `network_mode: none` 还会把服务排除在对端链接之外，所以
 
 | 键 | 默认值 | 含义 |
 |---|---|---|
-| `gc_window` | `180` | GC 两次观测之间的时间；两次观测都没有列出任何单元的 launch 被收集。必须大于 `platform.list_visibility_s` |
+| `gc_window` | `180` | GC 两次观测之间的时间；两次观测都没列出该 launch 的单元或存储沙盒才收集。必须大于 `platform.list_visibility_s` |
 | `trial_ttl` | `1800` | 每个服务沙盒的平台 TTL，环境存活期间不断续租 |
 | `renew_before_s` | `600` | 剩余 TTL 为这么多时续租（上限为 `trial_ttl / 2`） |
 | `renew_margin_s` | `120` | 续租的安全余量（上限为 `renew_before_s` 的一半） |
@@ -458,7 +458,7 @@ harness 返回带 `completed`、`max_turns` 或 `failed` 的 `ActorReport`；没
 目录下还剩什么。未确认的删除留在报告里，客户端在后台重试（1 s，倍增到 60 s）。
 
 `client.close()` 在同一个 close 超时内把每个仍未确认的清理再重试一次，使用保留的属主记录。它不碰 `launches/<launch>`：
-目录留在那里，直到 `flotilla gc` 在两次观测都看不到该 launch 的任何单元后把它收掉。
+目录留在那里，直到 `flotilla gc` 在两次观测都看不到该 launch 的单元或存储沙盒后把它收掉。
 
 经存储沙盒读取共享存储 `stat` 元数据时，对瞬时/限流的传输错误与未知命令响应会重试：最多五次尝试，延迟 0.5/1/2/4 s，
 重试准入窗口 30 s。命令退出失败与畸形输出不重试。这是瞬时读取恢复，不是修复存储服务，也不会解开硬 NFS 挂载上被内核
@@ -572,8 +572,8 @@ flotilla gc --config platform.toml [--launch ID]
 - `inspect` 完全按 `open` 的方式规划每个点名的任务目录（或包含它们的根），每个失败任务打印一行；非零退出表示至少有一个
   打不开。`--run-config` 把一个 `task.toml` 形状的运行配置应用到每个任务。`--out` 写出完整 JSON 报告；`--json` 打印
   它而不是逐行输出。把退出码用作提交门禁是提交方的策略。
-- `gc` 两次观测平台，间隔 `reaper.gc_window`，收集两次都没有列出任何单元的每个 launch。`--launch ID` 不等时间直接收集
-  一个 launch，它还有单元被列出时拒绝；只在确认属主已退出后使用。
+- `gc` 两次观测平台，间隔 `reaper.gc_window`。任一次列出带该 launch 标签的单元或存储沙盒，便保留该 launch。
+  GC 自己的存储沙盒不带 launch 标签。`--launch ID` 跳过等待，但仍会在列出任一种实例时拒绝收集；只在确认属主已退出后使用。
 
 ## OpenSandbox 后端
 

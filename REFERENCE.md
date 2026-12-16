@@ -397,7 +397,7 @@ Facts a request cannot discover, where a wrong value refuses nothing and misbeha
 
 | Key | Default | Meaning |
 |---|---|---|
-| `gc_window` | `180` | Time between GC's two observations; a launch with no listed unit at both is collected. Must exceed `platform.list_visibility_s` |
+| `gc_window` | `180` | Time between GC's two observations; a launch is collected if neither observation lists a unit or storage sandbox belonging to it. Must exceed `platform.list_visibility_s` |
 | `trial_ttl` | `1800` | Platform TTL of each service sandbox, renewed while the environment is alive |
 | `renew_before_s` | `600` | Renew when this much TTL remains (capped at `trial_ttl / 2`) |
 | `renew_margin_s` | `120` | Safety margin for renewal (capped at half of `renew_before_s`) |
@@ -512,8 +512,8 @@ deleted the record is clean, whatever remains under the launch directory on shar
 stays in the report and the client retries it in the background (1 s, doubling to 60 s).
 
 `client.close()` retries each still-unconfirmed cleanup once within the same close timeout, using retained ownership
-records. It does not touch `launches/<launch>`: the directory stays until `flotilla gc` collects it, once no unit of
-the launch is listed at two observations.
+records. It does not touch `launches/<launch>`: `flotilla gc` collects the directory after two observations list
+neither units nor storage sandboxes belonging to the launch.
 
 Shared-storage `stat` metadata reads through a storage sandbox retry transient/rate-limited transport errors and
 unknown command responses: at most five attempts with 0.5/1/2/4 s delays and a 30 s retry-admission window. Command
@@ -639,9 +639,9 @@ flotilla gc --config platform.toml [--launch ID]
   failing task; a nonzero exit means at least one would not open. `--run-config` applies a run config in
   `task.toml`'s shape to every task. `--out` writes the full JSON report; `--json` prints it instead of lines. Making
   the exit code a submit gate is the submitter's policy.
-- `gc` observes the platform twice, `reaper.gc_window` apart, and collects every launch with no listed unit at both.
-  `--launch ID` collects one launch without the wait and refuses while a unit of it is still listed; use it only
-  after confirming the owner has exited.
+- `gc` observes the platform twice, `reaper.gc_window` apart. If either observation lists a unit or storage sandbox
+  with the launch label, the launch is kept. GC's own storage sandbox carries no launch label. `--launch ID` skips
+  the wait but refuses while either kind is listed for that launch; use it only after confirming the owner has exited.
 
 ## OpenSandbox backend
 
