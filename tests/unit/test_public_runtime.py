@@ -230,6 +230,59 @@ async def test_cancel_confirms_exact_command_or_releases_environment(
 
 
 @pytest.mark.asyncio
+async def test_service_waits_for_all_concurrent_cancellations(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from dataclasses import replace
+
+    from flotilla.platform.base import ExecAttempt, InstanceHandle
+
+    cfg, platform, _ = deployment
+    plan = task()
+    plan = replace(plan, units={**plan.units, "sidecar": plan.units["main"]})
+    execute, stop = platform.exec, platform.stop_process
+    started, pending, confirm = threading.Event(), threading.Event(), threading.Event()
+    commands: dict[str, str] = {}
+
+    async def hang(handle: InstanceHandle, proc: ProcessSpec, *, attempt: ExecAttempt | None = None) -> ExecResult:
+        if proc.argv[0] != "hang":
+            return await execute(handle, proc, attempt=attempt)
+        commands[proc.argv[1]] = await platform.spawn(handle, proc, attempt=attempt)
+        if len(commands) == 2:
+            started.set()
+        await asyncio.Future()
+        raise AssertionError("unreachable")
+
+    async def delayed_stop(handle: InstanceHandle, pid: str, *, timeout: float) -> None:
+        if pid == commands["slow"]:
+            pending.set()
+            assert await asyncio.to_thread(confirm.wait, 3)
+        await stop(handle, pid, timeout=timeout)
+
+    monkeypatch.setattr(platform, "exec", hang)
+    monkeypatch.setattr(platform, "stop_process", delayed_stop)
+    async with Fleet(config=cfg) as fleet, environment(fleet, RunRequest(plan, "two-cancels")) as env:
+        slow = asyncio.create_task(env.agent.exec(["hang", "slow"]))
+        fast = asyncio.create_task(env.agent.exec(["hang", "fast"]))
+        assert await asyncio.to_thread(started.wait, 2)
+        slow.cancel()
+        try:
+            assert await asyncio.to_thread(pending.wait, 2)
+            fast.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await fast
+            with pytest.raises(FlotillaError, match="cancellation is being confirmed"):
+                await env.agent.exec(["true"])
+            assert (await env.service("sidecar").exec(["true"])).exit_code == 0
+        finally:
+            confirm.set()
+            with pytest.raises(asyncio.CancelledError):
+                await slow
+        assert (await env.agent.exec(["true"])).exit_code == 0
+
+
+@pytest.mark.asyncio
 async def test_command_local_deadline_is_confirmed_timeout(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
     monkeypatch: pytest.MonkeyPatch,
