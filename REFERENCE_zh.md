@@ -503,7 +503,7 @@ span 不带 argv、输出、环境值或凭据。
 | 名字 | 含义 |
 |---|---|
 | `Result(rewards, by_actor=None, evidence=None)` | 一个判分器返回的东西。`rewards` 把名字映射到有限数；`by_actor` 把 Actor 名映射到它们自己的 reward 映射；`evidence` 必须是 JSON |
-| `Infra(reason, retryable=False)` | 这次运行无法判分：没有分数，不是零分。平台失败、同一个任务可以直接重跑时 `retryable=True`；任务自己的脚本抛错或产出无法判分的结果时 `False` |
+| `Infra(reason, retryable=False)` | 这次运行无法判分：没有分数，不是零分。verdict 保留 `retryable`；直接原因是 `FlotillaError` 或 `OSError` 时归 `platform`，否则归 `task` |
 
 判分命令的非零退出是任务自己的结果。抛 `Infra` 属于基础设施问题。
 
@@ -557,6 +557,7 @@ span 不带 argv、输出、环境值或凭据。
 | 命令的 `timeout` 在发送前就已过 | `FlotillaError` | `CAPACITY` | 是——什么都没跑，环境仍可用 |
 | 清理无法确认删除 | `CleanupError` | — | 再次 close 或 `flotilla gc` |
 | 判分超出它的超时 | `infra` verdict | — | 策略选择 |
+| 读取 registry 时网络出错，或返回 HTTP 429、5xx | 规划时 `Refused`，`origin` 为 `platform` | — | 检查 registry 可用性 |
 | 任务数据畸形，或部署无法创建它 | 规划时 `Refused`，`origin` 为 `task` 或 `platform` | — | 修输入；同一个任务会以同样方式失败 |
 
 `retryable` 表示调用方可以再试，不表示有副作用的命令可以重放。运行时里没有任何东西重放 exec。

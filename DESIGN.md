@@ -801,12 +801,12 @@ The last three are `task.toml` fields, and the run config overrides them by the 
 | An Actor exceeds its limit | Not a failure: the ending is recorded as `timeout` and grading proceeds as usual | | |
 | A group does not open within its limit | `infra` | `platform` | Yes |
 | The execution or file channel fails (as the grading SDK sees it) | `infra` | `platform` | Yes |
-| A service does not come up: a failed healthcheck, a one-shot service exiting nonzero, the main process exiting after it started | `infra` | `task` | Yes |
+| A service does not come up (`SERVICE`): a failed healthcheck, a one-shot service exiting nonzero, the main process exiting after it started | `infra` | `task` | No |
 | The main process exits in a way Docker would restart, and the backend does not support restart | `infra` | `platform` | Yes |
 | The platform explicitly refuses the request as "unsupported" (8.3) | `infra` | `platform` | No |
 | The platform is out of quota, or rate limits (7.2) | `infra` | `platform` | Yes |
 | Any other runtime error | `infra` | `platform` | Yes |
-| A task script raises `Infra` itself (not marked retryable) | `infra` | `task` | No |
+| A task script raises `Infra` without a `FlotillaError` or `OSError` as its direct cause | `infra` | `task` | As set by the script |
 | Any other unexpected exception | `infra` | Whichever code was running at the time | No |
 
 ### 6.7 Cancellation

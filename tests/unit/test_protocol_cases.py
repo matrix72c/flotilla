@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
@@ -23,6 +24,7 @@ from flotilla.flow.run import Refused, RunConfig
 from flotilla.models.platform import ExternalPolicy, InstanceHandle, InstanceSpec, ProcessSpec, SharedVolume
 from flotilla.models.task import ActorSpec
 from flotilla.platform.base import ErrorCategory, FlotillaError
+from flotilla.registry import ImageConfigs
 from flotilla.runtime.environment import Service
 from flotilla.testing.harbor_local import attach_local_files
 from flotilla.testing.harness import Command, ScriptedHarness, Step, WaitFor, Write
@@ -166,6 +168,21 @@ async def test_nonempty_output_is_refused_before_create(case: Case) -> None:
 async def test_precreated_empty_output_is_accepted(case: Case) -> None:
     case.out.mkdir()
     score(await case.play(), 1, 1)
+
+
+@pytest.mark.parametrize("status,origin", [(None, "platform"), (429, "platform"), (503, "platform"), (404, "task")])
+async def test_registry_failure_origin(case: Case, status: int | None, origin: str) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if status is None:
+            raise httpx.ReadTimeout("registry timeout", request=request)
+        return httpx.Response(status)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        async with case.client() as client:
+            client._configs = ImageConfigs(client=http)
+            with pytest.raises(Refused) as refused:
+                client.plan(case.task, case.config)
+    assert refused.value.origin == origin
 
 
 async def test_storage_limit_is_a_platform_gap_before_create(case: Case) -> None:
@@ -687,15 +704,47 @@ async def test_collect_budget_from_the_run_config(case: Case) -> None:
 
 
 @pytest.mark.parametrize(
-    ("category", "origin"), [(ErrorCategory.SERVICE, "task"), (ErrorCategory.TRANSIENT, "platform")]
+    "failure,origin,retryable",
+    [
+        ("Infra('unavailable', retryable=True)", "task", True),
+        (
+            "Infra('unavailable') from FlotillaError('lost', category=ErrorCategory.TRANSIENT, retryable=True)",
+            "platform",
+            False,
+        ),
+    ],
 )
-async def test_runtime_error_origin_follows_its_category(case: Case, category: ErrorCategory, origin: str) -> None:
+async def test_infra_origin_follows_the_cause_not_retryability(
+    case: Case, failure: str, origin: str, retryable: bool
+) -> None:
+    (case.task / "tests/setup.py").write_text(
+        "from flotilla.verifier import Infra\n"
+        "from flotilla.models.platform import ErrorCategory, FlotillaError\n"
+        f"async def setup(ctx):\n    raise {failure}\n"
+    )
+    v = await case.play()
+    infra(v, "setup", origin)
+    assert v["retryable"] is retryable
+
+
+@pytest.mark.parametrize(
+    ("category", "origin", "retryable"),
+    [
+        (ErrorCategory.SERVICE, "task", False),
+        (ErrorCategory.INVALID, "platform", False),
+        (ErrorCategory.TRANSIENT, "platform", True),
+    ],
+)
+async def test_runtime_error_origin_follows_its_category(
+    case: Case, category: ErrorCategory, origin: str, retryable: bool
+) -> None:
     async def failing(fleet: Any, group: Any, run_id: str) -> Any:
         raise FlotillaError("warehouse: did not come up", stage="start", category=category, retryable=True)
 
     case.patch.setattr("flotilla.flow.run._open", failing)
     v = await case.play()
     infra(v, "environment", origin)
+    assert v["retryable"] is retryable
     assert v["reason"] == "FlotillaError: warehouse: did not come up"
 
 

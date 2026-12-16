@@ -243,10 +243,10 @@ def test_a_manifest_without_a_config_blob_is_refused() -> None:
         images.resolve(f"{NAME}@{DIGEST}")
 
 
-def test_an_unreachable_registry_is_a_registry_error() -> None:
+def test_an_unreachable_registry_is_a_connection_error() -> None:
     def fail(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route to host", request=request)
 
     client = httpx.Client(transport=httpx.MockTransport(fail))
-    with ImageConfigs(client=client) as images, pytest.raises(RegistryError, match="cannot read"):
+    with ImageConfigs(client=client) as images, pytest.raises(ConnectionError, match="cannot read"):
         images.resolve(f"{NAME}@{DIGEST}")

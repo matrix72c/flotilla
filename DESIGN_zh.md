@@ -739,12 +739,12 @@ Harness
 | Actor 超出时限 | 不是失败：结束原因记 `timeout`，照常判分 | | |
 | 一个组没能在时限内打开 | `infra` | `platform` | 是 |
 | 执行或文件通道失败（grading SDK 看到） | `infra` | `platform` | 是 |
-| 服务没起来：healthcheck 失败、一次性服务非零退出、主进程启动后退出 | `infra` | `task` | 是 |
+| 服务没起来（`SERVICE`）：healthcheck 失败、一次性服务非零退出、主进程启动后退出 | `infra` | `task` | 否 |
 | 主进程按 Docker 会重启的方式退出，而后端不支持 restart | `infra` | `platform` | 是 |
 | 平台明确拒绝请求为"不支持"（8.3） | `infra` | `platform` | 否 |
 | 平台配额不够、限流（7.2） | `infra` | `platform` | 是 |
 | 其他运行时错误 | `infra` | `platform` | 是 |
-| 任务脚本主动抛 `Infra`（未标可重试） | `infra` | `task` | 否 |
+| 任务脚本主动抛 `Infra`，直接原因不是 `FlotillaError` 或 `OSError` | `infra` | `task` | 按脚本指定 |
 | 其他未预期的异常 | `infra` | 当时在执行谁的代码 | 否 |
 
 ### 6.7 取消

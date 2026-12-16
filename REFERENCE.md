@@ -565,7 +565,7 @@ A task's `tests/verify.py` (and, where the task declares them, `tests/setup.py`,
 | Name | Meaning |
 |---|---|
 | `Result(rewards, by_actor=None, evidence=None)` | What a verifier returns. `rewards` maps names to finite numbers; `by_actor` maps Actor names to their own reward maps; `evidence` must be JSON |
-| `Infra(reason, retryable=False)` | This run cannot be graded: no score, not a zero. `retryable=True` when the platform failed and the same task may simply be run again; `False` when the task's own scripts raised or produced an ungradable result |
+| `Infra(reason, retryable=False)` | This run cannot be graded: no score, not a zero. The verdict keeps `retryable` and attributes the error to the task unless the direct cause is `FlotillaError` or `OSError`, in which case the origin is `platform` |
 
 A nonzero exit from a grading command is the task's own result. Raising `Infra` is infrastructure.
 
@@ -622,6 +622,7 @@ Before 1.0, minor versions may contain breaking changes; Git history records the
 | A command's `timeout` passes before it is sent | `FlotillaError` | `CAPACITY` | Yes — nothing ran, environment still usable |
 | Cleanup cannot confirm deletion | `CleanupError` | — | Close again or `flotilla gc` |
 | Grading exceeds its timeout | `infra` verdict | — | Policy choice |
+| Registry read fails in transit or returns HTTP 429 or 5xx | `Refused` at planning, `origin` `platform` | — | Check registry availability |
 | Task data malformed, or the deployment cannot create it | `Refused` at planning, `origin` `task` or `platform` | — | Fix the input; the same task fails the same way |
 
 `retryable` means the caller may try again, not that a command with side effects may be replayed. Nothing in the
