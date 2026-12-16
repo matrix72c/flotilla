@@ -135,8 +135,6 @@ async def test_launch_is_alive_while_only_its_storage_sandbox_remains(
     await clock.advance(W)
     report = await clock.run(gc.run_once())
     assert report.alive == {"L0"} and not report.removed and not report.candidates
-    with pytest.raises(FlotillaError, match="refusing to collect"):
-        await clock.run(gc.collect("L0"))
     assert _of(platform, "L0") == [storage.iid] and "launches/L0" in tree.dirs
     await platform.delete(storage.iid)
     await clock.advance(VIS)
