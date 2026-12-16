@@ -298,7 +298,7 @@ task/
 4. **看到的是实例的完整视图。** 写进挂载点即写进卷。
 5. **"不存在"与"取不到"可区分。** 路径不存在是一个确定的结果，通道失败是另一种错误；前者
    可以判 0 分，后者无法判分。
-6. **树的规则。** 放入：只接受普通文件与目录，上传时和 `flotilla inspect` 都检查待传的树。
+6. **树的规则。** 放入：只接受普通文件与目录，上传时和 `flotilla validate` 都检查待传的树。
    取出：沿用 Harbor 的规则——树内的符号链接保留为链接，指向树外的链接与特殊文件逐个跳过并
    记录，清除 setuid/setgid 位；一个坏条目不让整棵树失败。
 7. **大小上限是能力。** 单个文件与单次传输的上限由后端在 `Capabilities` 里声明，core 不写死。
@@ -426,7 +426,7 @@ tmpfs 挂载保持现在的形状（大小、权限位、属主），按能力�
 
 ### 3.4 能力表
 
-规划和准入只按 `Capabilities` 判断，不按后端名字分支；判断集中在一处，`run` 与 `inspect` 共用
+规划和准入只按 `Capabilities` 判断，不按后端名字分支；判断集中在一处，`run` 与 `validate` 共用
 （9.1 的 `plan`）；能力不足是平台缺口（`origin = platform`），破坏隔离是任务错误（`origin = task`）。
 构造请求要用的数字（label 长度、TTL 上限、list 可见性延迟、单组成员上限）不是能力，在部署配置
 里（8.2）。
@@ -829,14 +829,19 @@ Flotilla 不探测平台，也不按探测结果拒绝任务。每个平台都�
 |---|---|---|
 | `Flotilla(部署配置, on_event)` | 调用方 | 一个客户端是一次 launch，持有连接与运行时 |
 | `client.run(任务目录, 运行配置) -> Reward` | 调用方 | 一次运行（第 6 章） |
-| `client.plan(任务目录, 运行配置)` | 调用方、`flotilla inspect` | `run` 的规划那一步本身（6.3），不建实例；`run` 用的就是它 |
+| `client.plan(任务目录, 运行配置)` | 调用方、`flotilla validate` | `run` 的规划那一步本身（6.3），不建实例；`run` 用的就是它 |
 | `client.close() -> CleanupReport` | 调用方 | 停进程、删实例、确认删除 |
 | 运行时事件流 | 调用方 | `on_event` 收到的结构化事件，用于观测 |
 | `Harness`、`ActorReport` | harness 作者 | 6.4；harness 拿到的服务句柄只有该服务的 `FileRoot` 与执行（第 3 章） |
 | `flotilla.verifier`：`Context`、`Infra`、`Result` | 任务作者 | `setup.py`、`collect.py`、`verify.py` 用的 SDK |
 | `Backend`、`Storage` | 后端作者 | 第 3、4 章的协议 |
 | `flotilla.testing` | 下游测试 | 忠实实现协议的假后端与假存储 |
-| `flotilla inspect`、`flotilla gc` | 运维 | 对整个数据集跑 `plan` 并扫描上传源；收集已结束 launch 的目录 |
+| `flotilla validate`、`flotilla gc` | 运维 | 静态检查数据集或实际运行任务；收集已结束 launch 的目录 |
+
+`validate` 的两种模式用相同的 `--run-config` 配置表与 `--param KEY=VALUE` 参数做规划。默认扫描规划中的上传源，不建实例。
+`--runtime` 则按规划中的 Actor 名绑定空 harness，调用 `client.run`，消耗平台资源。每个 Actor 都不做任何事，能判分就算
+通过，不要求正奖励（预期为 0）。`--repeat` 指定每个任务的运行次数，`--concurrency` 限制同一客户端的并发数，
+`--startup` 覆盖环境的启动时限。每次运行有独立的临时输出目录和运行 ID，按运行 ID 把启动事件归到对应的报告。
 
 不在表里的都是内部实现，可以随时改。不提供脱离 `run` 单独打开环境的公开接口。
 
@@ -847,7 +852,7 @@ Flotilla 不探测平台，也不按探测结果拒绝任务。每个平台都�
 - `PlatformConfig.from_toml(path)` 加载平台文件；`bind_credentials(env_file)` 只绑定平台凭据；registry 凭据的
   环境变量名由 `config.registry.credential_envs` 给出，由调用方自己绑定。
 - `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`。
-  规划可以不带 harness（跳过 harness 检查与挂载，`flotilla inspect` 就是这样查数据集的）；`run` 要求每个 Actor
+  规划可以不带 harness（跳过 harness 检查与挂载，`flotilla validate` 就是这样查数据集的）；`run` 要求每个 Actor
   恰好绑定一次。规划不读 `run_id` 与 `output_dir`。打开组前，`run` 要求 `output_dir` 不存在或为空目录，避免混入其他运行的证据。
 - `Plan` 与 `Group`：`plan.groups` 按运行打开的顺序给出组；`Group.services` 报告每个服务的尺寸，
   `Group.build_timeout_sec` 是打开它的那份预算，`Group.warnings` 是方言记下的 note。规划不建实例、不碰平台，
@@ -912,7 +917,7 @@ import 契约保证的是层图，不是模块路径。1.0 之前 minor 版本�
 | `verifier` | 任务脚本的 SDK；只依赖服务句柄 |
 | `flow` | 一次运行、规划、harness 边界、`Reward` |
 | `client` | 公开客户端 `Flotilla`：`plan`、`run`、`close` |
-| `inspect` | `flotilla inspect` 的报告：对数据集跑 `client.plan` 并检查上传源 |
+| `validate` | 数据集检查报告：检查规划中的上传源，或用空闲 Actor 运行任务并记录启动事件 |
 | `cli`、`testing`、`storage_build` | 最外层：命令、下游测试替身、构建存储镜像；内部不导入它们 |
 
 与"每层只依赖下面一层"的理想图相比有两处让步，都由代码结构决定：`config` 是独立一层，夹在 `core` 与

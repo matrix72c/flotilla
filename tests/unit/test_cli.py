@@ -1,4 +1,4 @@
-"""Command-line dispatch of `flotilla gc`.
+"""Command-line parsing and dispatch of `flotilla gc` and `flotilla validate`.
 
 Only argument parsing and dispatch are tested here; the platform behavior is in `test_gc.py`.
 """
@@ -47,7 +47,7 @@ def _deployment(tmp_path: Path, **extra: Any) -> Path:
     "argv",
     [
         pytest.param(["gc"], id="gc-missing-deployment"),
-        pytest.param(["inspect"], id="inspect-missing-deployment"),
+        pytest.param(["validate"], id="validate-missing-deployment"),
     ],
 )
 def test_missing_arguments_exit_2(argv: list[str]) -> None:
@@ -57,12 +57,30 @@ def test_missing_arguments_exit_2(argv: list[str]) -> None:
     assert exc.value.code == 2
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--param", "missing-equals"],
+        ["--concurrency", "1"],
+        ["--repeat", "1"],
+        ["--startup", "5"],
+        ["--runtime", "--concurrency", "0"],
+        ["--runtime", "--repeat", "-1"],
+        ["--runtime", "--startup", "0"],
+    ],
+)
+def test_validate_rejects_invalid_options(options: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["validate", "task", "--config", "platform.toml", *options])
+    assert exc.value.code == 2
+
+
 def test_only_two_commands_exist() -> None:
     """Everything a deployment needs from outside its own process, and nothing a caller can do in it."""
     from flotilla.cli import _build_parser
 
     [subparsers] = [a for a in _build_parser()._actions if isinstance(a, argparse._SubParsersAction)]
-    assert sorted(subparsers.choices) == ["gc", "inspect"]
+    assert sorted(subparsers.choices) == ["gc", "validate"]
 
 
 # ───────────────────────────── gc dispatch ─────────────────────────────

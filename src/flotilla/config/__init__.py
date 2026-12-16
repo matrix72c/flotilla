@@ -105,7 +105,7 @@ class PlatformConfig(_Model):
             "storage_sandbox": "moved to [storage.sandbox]: it is the work storage's driver config",
             "datasets": "removed: task files are read from the task directory the run names and uploaded into each "
             "sandbox, so nothing is published or mounted per dataset; pass the task directory (or dataset root) to "
-            "the run or flotilla inspect instead",
+            "the run or flotilla validate instead",
             "network": "removed: what a public phase reaches is the task's [environment].allowed_hosts, set per run "
             "through the run config (environment / agent / verifier: network_mode = allowlist, "
             "allowed_hosts = [...])",

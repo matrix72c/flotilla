@@ -322,7 +322,7 @@ The backend must guarantee:
 4. **The view is the instance's complete view.** Writing into a mount point writes into the volume.
 5. **"Absent" and "unreachable" are distinguishable.** A path that does not exist is a definite result; a channel
    failure is a different error. The first can be graded 0; the second cannot be graded.
-6. **Tree rules.** Putting in: only regular files and directories are accepted. Uploads and `flotilla inspect` check
+6. **Tree rules.** Putting in: only regular files and directories are accepted. Uploads and `flotilla validate` check
    the trees they transfer. Taking out: Harbor's rules apply — a symlink inside the tree stays a link,
    links pointing outside the tree and special files are skipped one by one and recorded, and setuid/setgid bits are
    cleared; one bad entry does not fail the whole tree.
@@ -470,7 +470,7 @@ A tmpfs mount keeps its present shape (size, permission bits, owner), by capabil
 ### 3.4 The capability table
 
 Planning and admission judge by `Capabilities` alone and never branch on a backend's name; the judgement sits in one
-place, shared by `run` and `inspect` (9.1's `plan`). A missing capability is a platform gap (`origin = platform`); a
+place, shared by `run` and `validate` (9.1's `plan`). A missing capability is a platform gap (`origin = platform`); a
 break in isolation is a task error (`origin = task`). The numbers a request needs (label length, TTL cap, list
 visibility delay, the member limit of one group) are not capabilities; they are in the deployment file (8.2).
 
@@ -901,14 +901,21 @@ neither Flotilla nor voyager provides tools for it.
 |---|---|---|
 | `Flotilla(config, on_event)` | The caller | One client is one launch and holds the connections and the runtime |
 | `client.run(task_dir, run_config) -> Reward` | The caller | One trial (Chapter 6) |
-| `client.plan(task_dir, run_config)` | The caller, `flotilla inspect` | The planning step of `run` on its own (6.3); creates nothing, and `run` uses exactly this |
+| `client.plan(task_dir, run_config)` | The caller, `flotilla validate` | The planning step of `run` on its own (6.3); creates nothing, and `run` uses exactly this |
 | `client.close() -> CleanupReport` | The caller | Stops processes, deletes instances, confirms each deletion |
 | The runtime event stream | The caller | Structured events received by `on_event`, for observation |
 | `Harness`, `ActorReport` | Harness authors | 6.4; the service handle a harness gets is only that service's `FileRoot` and execution (Chapter 3) |
 | `flotilla.verifier`: `Context`, `Infra`, `Result` | Task authors | The SDK that `setup.py`, `collect.py` and `verify.py` use |
 | `Backend`, `Storage` | Backend authors | The protocols of Chapters 3 and 4 |
 | `flotilla.testing` | Downstream tests | A fake backend and fake storage that implement the protocol faithfully |
-| `flotilla inspect`, `flotilla gc` | Operators | Plan a dataset and scan its upload sources; collect the directories of launches that ended |
+| `flotilla validate`, `flotilla gc` | Operators | Check a dataset statically or run its tasks; collect the directories of launches that ended |
+
+`validate` plans with the same `--run-config` table and `--param KEY=VALUE` inputs in both modes. By default it
+scans the planned uploads without creating anything. `--runtime` instead uses the plan's Actor names to bind idle
+harnesses and calls `client.run`, consuming platform resources. Each Actor does nothing: success means the task
+was graded, not that it earned a positive reward (0 is expected). `--repeat` sets attempts per task, `--concurrency`
+bounds simultaneous runs on one client and `--startup` overrides the environment's opening budget. Each attempt has
+its own temporary output directory and run ID, which ties the opening events to its report.
 
 Everything not in the table is internal and may change at any time. There is no public way to open an environment on
 its own, apart from `run`.
@@ -921,7 +928,7 @@ its own, apart from `run`.
   credential; the environment variable names for registry credentials are given by `config.registry.credential_envs`,
   and the caller binds them itself.
 - `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`.
-  Planning may go without harnesses (skipping the harness checks and mounts, which is how `flotilla inspect` checks
+  Planning may go without harnesses (skipping the harness checks and mounts, which is how `flotilla validate` checks
   a dataset); `run` requires every Actor bound exactly once. Planning reads neither `run_id` nor `output_dir`.
   Before opening a group, `run` requires `output_dir` to be absent or an empty directory so evidence belongs to one run.
 - `Plan` and `Group`: `plan.groups` gives the groups in the order they are opened; `Group.services` reports each
@@ -1000,7 +1007,7 @@ in a layer and enforces the order; four narrower contracts constrain what the or
 | `verifier` | The SDK for task scripts; depends only on the service handle |
 | `flow` | One trial, planning, the harness boundary, `Reward` |
 | `client` | The public client `Flotilla`: `plan`, `run`, `close` |
-| `inspect` | `flotilla inspect`'s report: running `client.plan` and checking uploads across a dataset |
+| `validate` | Dataset reports: check planned uploads or run tasks with idle Actors and record opening events |
 | `cli`, `testing`, `storage_build` | Outermost: the command line, the downstream test doubles, building the storage image; nothing internal imports them |
 
 Two concessions to the ideal picture of "each layer depends only on the one below" are both forced by the code's

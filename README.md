@@ -151,8 +151,11 @@ A Harbor task without `[[actors]]` is one Actor named `main`; bind `harnesses={"
   rewards, and every failure names its phase, whose code failed (`task`, `harness`, `platform`, `flow`) and whether a
   rerun can help. A dead sandbox never enters your training data as a 0.
 - **Check a whole dataset before spending a sandbox.** Planning is local: it reads the task files and each image's
-  config from the registry. `flotilla inspect --config platform.toml TASK...` plans every task the way a run would
-  and exits nonzero if any would not open, naming the field that stops it.
+  config from the registry. `flotilla validate --config platform.toml TASK...` plans every task the way a run would
+  and scans its uploads. Supply parameters with repeated `--param KEY=VALUE`. Add `--runtime` to spend platform
+  resources on real runs: each Actor does nothing, and a run passes if graded, even with the expected reward of 0.
+  Set parallel runs with `--concurrency N`, attempts per task with `--repeat N` and the startup budget with
+  `--startup SECONDS`. Either mode exits nonzero on failure.
 - **Compose, parsed by Flotilla.** `depends_on` with health conditions, healthchecks, networks and aliases, volumes,
   bind mounts, `env_file`, `.env` interpolation, resource limits, `user`. Every key is supported, approximated or
   rejected up front. No `docker compose` binary.
@@ -199,7 +202,7 @@ host_path = "/shared"
 image = "registry.example.com/team/flotilla-storage@sha256:..."
 ```
 
-Publish the task's images where the platform can pull them, run `flotilla inspect` over the dataset, then run trials
+Publish the task's images where the platform can pull them, run `flotilla validate` over the dataset, then run trials
 with `client.run`. Each trial writes `verdict.json`, each Actor's files under `actor/<name>/` and the collected
 evidence under `artifacts/` in its output directory.
 

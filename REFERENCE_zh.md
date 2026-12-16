@@ -58,7 +58,7 @@ Docker 在 PID 1、信号投递、进程树或容器检查上完全等价：它�
 
 支持的字段不产生 finding。等价字段被接受，但无效果或有写明的近似。有些请求取决于后端能力：它们保留在计划里，并在创建
 任何沙盒之前检查。finding 用 `note` 表示接受的近似，`reject` 表示任务错误，`unimplemented` 表示 Flotilla 缺少支持。
-两种阻断性 finding 都会终止规划；运行把缺失的支持归因到 `flow`，除非项目同时还有任务错误。运行 `flotilla inspect`
+两种阻断性 finding 都会终止规划；运行把缺失的支持归因到 `flow`，除非项目同时还有任务错误。运行 `flotilla validate`
 可以看到一个任务的 finding。
 
 ### 任务布局
@@ -252,7 +252,7 @@ env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla �
 
 ## 部署文件
 
-部署是一个 TOML 文件，用 `PlatformConfig.from_toml(path)` 加载。调用进程之外的命令（`flotilla inspect`、`flotilla gc`）
+部署是一个 TOML 文件，用 `PlatformConfig.from_toml(path)` 加载。调用进程之外的命令（`flotilla validate`、`flotilla gc`）
 接受 `--config <path>` 并加载同一个文件。字段路径按 TOML 表书写（`[opensandbox.network]` 是 `[opensandbox]` 的
 `network` 表）。时长以秒为单位。校验错误显示字段路径，不显示输入值。
 
@@ -398,7 +398,7 @@ env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla �
 
 `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=..., config={}, timeout_multiplier=None)`
 是一次运行决定的东西。`config` 是 `task.toml` 的形状，替换任务里的同名字段；`harnesses` 为每个 Actor 绑定一次。只做
-规划时 `harnesses` 可以为空（跳过 harness 检查与挂载，`flotilla inspect` 就是这样检查数据集的）；运行时要求每个 Actor
+规划时 `harnesses` 可以为空（跳过 harness 检查与挂载，如 `flotilla validate` 的静态模式）；运行时要求每个 Actor
 恰好绑定一次。规划既不读 `run_id` 也不读 `output_dir`。运行时 `output_dir` 必须不存在或为空目录，否则
 `run` 在创建沙盒前抛出 `Refused`（origin 为 `flow`），保留已有文件。
 
@@ -562,13 +562,22 @@ span 不带 argv、输出、环境值或凭据。
 ## 命令行
 
 ```sh
-flotilla inspect TASK... --config platform.toml [--run-config run.toml] [--out report.json] [--json]
+flotilla validate TASK... --config platform.toml [--run-config run.toml] [--param KEY=VALUE]... \
+  [--runtime [--concurrency N] [--repeat N] [--startup SECONDS]] [--out report.json] [--json]
 flotilla gc --config platform.toml [--launch ID]
 ```
 
-- `inspect` 逐个规划指定路径下的任务，再扫描服务上传源、卷的初始内容和内置判分器要上传的测试，拒绝其中的链接、特殊文件和
-  大小超过 `max_transfer_bytes` 的单个文件。每个失败任务打印一行；有失败就非零退出。`--run-config` 把一个 `task.toml`
-  形状的运行配置应用到每个任务。`--out` 写出完整 JSON 报告；`--json` 打印它而不是逐行输出。把退出码用作提交门禁是提交方的策略。
+- `validate` 接受一个或多个目录。有 `task.toml` 的目录代表一个任务，否则检查该目录下的全部任务。只检查一部分时，
+  直接传这些任务的目录。`--run-config` 把一个 `task.toml` 形状的 TOML 表应用到每个任务。可重复传
+  `--param KEY=VALUE` 设置 `RunConfig.params`。
+  - 默认不绑定 harness，逐个规划任务，再扫描服务上传源、卷的初始内容和内置判分器要上传的测试，拒绝其中的链接、
+    特殊文件和大小超过 `max_transfer_bytes` 的单个文件。不建沙盒，每个失败任务打印一行，最后打印汇总。
+  - `--runtime` 消耗平台资源，需要设置平台文件指定的凭据环境变量。每个 Actor 都不做任何事，任务仍执行准备、
+    采集与判分。能判分（`scored`）就算通过，不看分数高低，奖励预期为 0。每次运行结束打印耗时、启动各阶段耗时、
+    奖励、环境 ID 和失败原因。以下选项仅限 `--runtime`：`--concurrency N` 限制并发数，`--repeat N` 指定每个任务的
+    运行次数（两者默认均为 1），`--startup SECONDS` 替换 `environment.build_timeout_sec`，包括 `--run-config` 中的值。
+  - `--out` 写出 JSON 报告；`--json` 打印它而不是文本。两种模式都报告 `passed` 和 `failed` 数量。静态模式列出
+    `tasks`，运行模式按任务顺序、再按从 0 开始的运行序号列出 `attempts`。有失败或清理不完整时退出码为 1。
 - `gc` 两次观测平台，间隔 `reaper.gc_window`。任一次列出带该 launch 标签的单元或存储沙盒，便保留该 launch。
   GC 自己的存储沙盒不带 launch 标签。`--launch ID` 跳过等待，连同该 launch 遗留的存储沙盒一起清理，但列出它的单元时拒绝收集；只在确认属主已退出后使用。
 
@@ -899,7 +908,7 @@ list_visibility_s = 30.0
 5. **运行**——创建 [README_zh.md](README_zh.md#示例) 里的示例任务，然后：
 
 ```sh
-flotilla inspect --config "$LOCAL/platform.toml" ./task
+flotilla validate --config "$LOCAL/platform.toml" ./task
 python example.py   # PONG
 ```
 
