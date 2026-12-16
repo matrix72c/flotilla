@@ -108,14 +108,13 @@ Reward
   by_actor      only when scored: each Actor's rewards
   evidence      only when scored: the evidence grading cites
   failure       when not scored: phase, origin, reason, retryable
-  task_hash     which version of the task was graded
   actors        how each Actor ended and how long it took
   durations     how long each script phase that ran took (setup, collect, verify)
 ```
 
 - **No score is not a zero.** `infra` / `invalid` have no `rewards`; the caller can only discard or rerun.
 - `verdict.json` is the on-disk form of `Reward`, kept as a side effect in the output directory rather than being the
-  primary interface. It carries `status`, `task_hash`, every Actor that ended, `rewards`/`by_actor`/`evidence` when
+  primary interface. It carries `status`, every Actor that ended, `rewards`/`by_actor`/`evidence` when
   `scored`, `phase`/`origin`/`reason` when not (`infra` also has `retryable`), `durations`, and the `config` and
   `timeout_multiplier` the run config wrote; empty keys are omitted.
 - The output directory's layout:
@@ -749,9 +748,7 @@ collection/grading (they know only `main`); a harness lacking a Skill, an MCP tr
 an Actor needs.
 
 Planning's result is a `TaskDefinition`: Harbor's `TaskConfig` plus the run config and the timeout multiplier, each
-Actor's `ActorSpec`, `environment_mode`, the three script paths (`None` meaning built-in), and `task_hash` — a digest
-of the current configuration, the Actors and every file in the directory, so what the run config wrote is in the hash
-too. `verdict.json` carries it, saying which version of the task was graded.
+Actor's `ActorSpec`, `environment_mode`, and the three script paths (`None` meaning built-in).
 
 ### 6.4 The harness contract
 

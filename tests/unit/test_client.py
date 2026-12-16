@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -172,6 +175,34 @@ async def test_a_run_plans_with_the_clients_own_plan(
         with pytest.raises(Refused):
             await client.run(published[1], config)
     assert calls == [(published[1], config)]
+
+
+@pytest.mark.asyncio
+async def test_a_run_plans_off_the_event_loop(
+    tmp_path: Path, published: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Planning reads and hashes the task's whole input tree, seconds per task on a network file system: it
+    runs on a thread, so the loop that every run of this client shares keeps serving the others meanwhile."""
+    gate, read_on, wait_s = threading.Event(), [], 2.0
+    original = Flotilla.plan
+
+    def slow(self: Flotilla, task: Path, config: RunConfig) -> Plan:
+        read_on.append(threading.get_ident())
+        gate.wait(wait_s)
+        return original(self, task, config)
+
+    monkeypatch.setattr(Flotilla, "plan", slow)
+    config = RunConfig("r", tmp_path / "out")
+    async with Flotilla(PlatformConfig.from_toml(published[0])) as client:
+        started = time.monotonic()
+        running = asyncio.ensure_future(client.run(published[1], config))
+        while not read_on:
+            await asyncio.sleep(0.001)
+        held = time.monotonic() - started
+        gate.set()
+        with pytest.raises(Refused):
+            await running
+    assert held < wait_s / 2 and read_on[0] != threading.get_ident()
 
 
 @pytest.mark.asyncio

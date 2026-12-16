@@ -100,13 +100,12 @@ Reward
   by_actor      只有 scored 有：给单个 Actor 的 reward
   evidence      只有 scored 有：判分引用的证据
   failure       非 scored 时有：phase、origin、reason、retryable
-  task_hash     判的是哪一版任务
   actors        每个 Actor 的结束原因与耗时
   durations     跑过的各脚本阶段的耗时（setup、collect、verify）
 ```
 
 - **没有分不是零分。** `infra` / `invalid` 没有 `rewards`，调用方只能丢弃或重跑。
-- `verdict.json` 是 `Reward` 的落盘形态，作为输出目录里的副作用保留，不是主接口。它带 `status`、`task_hash`、
+- `verdict.json` 是 `Reward` 的落盘形态，作为输出目录里的副作用保留，不是主接口。它带 `status`、
   结束到的每个 Actor、`scored` 时的 `rewards`/`by_actor`/`evidence`、非 `scored` 时的 `phase`/`origin`/`reason`
   （`infra` 还有 `retryable`）、`durations`，以及运行配置写过的 `config` 与 `timeout_multiplier`；空键省略。
 - 输出目录的布局：
@@ -690,8 +689,7 @@ driver 怎么完成这些操作（主机直接读写，或借平台实例）是 
 取证/判分（它们只认 `main`）；harness 缺 Actor 要的 Skill、MCP 传输或 header 能力。
 
 规划的结果是 `TaskDefinition`：Harbor 的 `TaskConfig` 加上运行配置与时限倍率、每个 Actor 的 `ActorSpec`、
-`environment_mode`、三个脚本路径（`None` 表示用内置），以及 `task_hash`——当前配置、Actor 与目录里每个文件
-的摘要，所以运行配置写了什么也在哈希里。`verdict.json` 带上它，说明判的是哪一版任务。
+`environment_mode` 以及三个脚本路径（`None` 表示用内置）。
 
 ### 6.4 harness 契约
 

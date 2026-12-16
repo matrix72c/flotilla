@@ -420,7 +420,6 @@ async def _execute(fleet: Fleet, config: RunConfig, plans: Plan, groups: list[En
         return _unscored(config, definition, reports, durations, phase, running, failure)
     return Verdict(
         "scored",
-        definition.task_hash,
         reports,
         result.rewards,
         result.by_actor,
@@ -625,7 +624,6 @@ def _unscored(
             reason, retryable, origin = f"{type(exc).__name__}: {exc}", False, running
     return Verdict(
         "infra" if retryable is not None else "invalid",
-        definition.task_hash,
         reports,
         durations=durations,
         phase=phase,

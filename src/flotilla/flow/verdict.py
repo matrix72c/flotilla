@@ -22,7 +22,6 @@ class Verdict:
     """`rewards`, `by_actor` and `evidence` only when scored; `phase`, `origin`, `reason` only when not."""
 
     status: Status
-    task_hash: str
     actors: Mapping[str, ActorReport] = field(default_factory=dict)
     rewards: Mapping[str, float] | None = None
     by_actor: Mapping[str, Mapping[str, float]] | None = None

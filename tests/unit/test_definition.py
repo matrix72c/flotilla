@@ -1,5 +1,4 @@
 import re
-import socket
 from pathlib import Path
 from typing import Any
 
@@ -269,47 +268,6 @@ def test_credential_header_must_be_a_placeholder(warehouse: Path, header: str) -
     assert "literal-test-value" not in str(exc.value)
 
 
-def test_warehouse_hash_includes_task_model_defaults(warehouse: Path) -> None:
-    digest = load_definition(warehouse, params=PARAMS).task_hash
-    assert digest == "20f44e95f15aa65726ef3a635680059be8d33ec2465fa891e97cf910e6d9594c"
-
-
-def test_hash_changes_only_when_the_extensions_are_written(warehouse: Path) -> None:
-    digest = load_definition(warehouse, params=PARAMS).task_hash
-    for run_config in (
-        {"verifier": {"setup_timeout_sec": 5}},
-        {"verifier": {"collect_timeout_sec": 5}},
-        {"environment": {"services": {"warehouse": {"cpus": 2}}}},
-    ):
-        assert load_definition(warehouse, params=PARAMS, run_config=run_config).task_hash != digest
-
-
-def test_hash_is_independent_of_location_param_values_and_mapping_order(warehouse: Path, tmp_path: Path) -> None:
-    other = write_warehouse_task(tmp_path / "other-name")
-    overrides = {"verifier": {"timeout_sec": 17, "user": "checker"}}
-    digest = load_definition(warehouse, params=PARAMS, run_config=overrides).task_hash
-    assert re.fullmatch(r"[a-fA-F0-9]{64}", digest.removeprefix("sha256:"))
-    assert (
-        load_definition(
-            other,
-            params={"SCANNER_TOKEN": "rotated"},
-            run_config={
-                "verifier": {"user": "checker", "timeout_sec": 17},
-            },
-        ).task_hash
-        == digest
-    )
-    assert load_definition(warehouse, params=PARAMS).task_hash != digest
-    assert load_definition(warehouse, params=PARAMS, run_config=overrides, timeout_multiplier=0.5).task_hash != digest
-
-
-def test_reader_rejects_special_files_before_opening_them(harbor: Path) -> None:
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as local_socket:
-        local_socket.bind(str(harbor / "packing.sock"))
-        with pytest.raises(TaskError, match=r"packing\.sock: expected a regular task file"):
-            load_definition(harbor, params={})
-
-
 def test_reader_rejects_environment_file_outside_task(harbor: Path) -> None:
     external = harbor.parent / "private.env"
     external.write_text("unrelated")
@@ -336,17 +294,6 @@ def test_input_tree_check_resolves_the_entry_path(harbor: Path) -> None:
     (alias / "escape").symlink_to(harbor.parent, target_is_directory=True)
     with pytest.raises(ValueError, match="within the task"):
         TaskPaths(harbor).validate_input_tree(alias / "escape")
-
-
-def test_hash_includes_relative_names_and_bytes_of_nonconfig_files(warehouse: Path) -> None:
-    note = warehouse / "packing-note.txt"
-    note.write_bytes(b"red")
-    red = load_definition(warehouse, params=PARAMS).task_hash
-    note.write_bytes(b"tan")
-    tan = load_definition(warehouse, params=PARAMS).task_hash
-    assert tan != red
-    note.rename(warehouse / "renamed-note.txt")
-    assert load_definition(warehouse, params=PARAMS).task_hash != tan
 
 
 @pytest.mark.parametrize(
@@ -470,13 +417,11 @@ def test_separate_compose_requires_main_even_without_local_script(harbor: Path) 
         load_definition(harbor, params={}, run_config={"verifier": {"environment_mode": "separate"}})
 
 
-def test_root_trajectory_is_the_harbor_actors_and_part_of_the_hash(harbor: Path) -> None:
-    before = load_definition(harbor, params={}).task_hash
+def test_root_trajectory_is_the_harbor_actors(harbor: Path) -> None:
     (harbor / "trajectory.json").write_text('{"steps": []}')
     definition = load_definition(harbor, params={})
     (actor,) = definition.actors
     assert actor.trajectory == (harbor / "trajectory.json").resolve()
-    assert definition.task_hash != before
 
 
 def test_an_actor_names_its_own_trajectory(harbor: Path) -> None:
