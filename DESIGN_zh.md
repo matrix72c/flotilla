@@ -557,9 +557,9 @@ driver 怎么完成这些操作（主机直接读写，或借平台实例）是 
   `env_file`；只读这几类，且都限制在任务目录内。
 - 没有 Compose 文件时合成一个只有 `main` 的项目，镜像取 `[environment].docker_image`。有
   Compose 时 `main` 默认保持运行，任务的 Compose 合并在上面。
-- 插值：`${VAR}`、`${VAR:-d}`、`${VAR-d}`、`${VAR:+a}`、`${VAR+a}`、`$$`。值来源依次为
-  `.env`、`CONTEXT_DIR`、运行配置的 `params`。比 Compose 严格的三条：
-  未定义且无默认值的引用拒绝；裸 `$VAR` 拒绝；env 文件值里的 `$` 拒绝。
+- 插值：`$VAR`、`${VAR}`、`${VAR:-d}`、`${VAR-d}`、`${VAR:+a}`、`${VAR+a}`、`$$`。值来自
+  `.env`、`CONTEXT_DIR`、运行配置的 `params`。未定义且无默认值的变量替换为空字符串，每个 Compose
+  文件用一条提示列出这些变量名。env 文件值里的 `$` 拒绝。
 - 镜像 tag 经 registry 固定为 digest，并从镜像 config 读 entrypoint、cmd、workdir、
   healthcheck、user。
 

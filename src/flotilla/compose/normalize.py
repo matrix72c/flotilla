@@ -833,12 +833,14 @@ def _tmpfs(value: object, path: str, c: _Collector) -> tuple[TmpfsMount, ...]:
     for i, item in enumerate(items):
         p = f"{path}[{i}]"
         if not isinstance(item, str):
-            c.reject(p, "tmpfs must be an absolute directory with optional size, mode, uid, gid options")
+            c.reject(p, "tmpfs must be an absolute directory with optional rw, size, mode, uid, gid options")
             continue
         target, separator, text = item.partition(":")
         options: dict[str, object] = {}
         if separator:
             for option in text.split(","):
+                if option == "rw":
+                    continue
                 key, equals, val = option.partition("=")
                 if not equals or key not in ("size", "mode", "uid", "gid") or key in options:
                     c.reject(p, f"unsupported or duplicate tmpfs option: {key}")

@@ -19,13 +19,14 @@ import os
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 import yaml
 
-from flotilla.compose.model import MAIN, Project
+from flotilla.compose.model import MAIN, Finding, Project
 from flotilla.compose.normalize import KEEPALIVE, normalize
 
 VERSION = "2.39.4"
@@ -33,7 +34,7 @@ VERSION = "2.39.4"
 # Compose reports an undefined reference on stderr and substitutes a blank string, exiting 0. The
 # name is quoted in the `WARN[0000] The "X" ...` format and backslash-escaped in the structured
 # `msg="The \"X\" ..."` one, so accept both: a format this does not match would turn the check
-# below into a silent no-op, and the parser's rejection would look like a divergence.
+# below into a silent no-op, and the parser's note would look like a divergence.
 _UNSET = re.compile(r'The \\?"?([A-Za-z_][A-Za-z0-9_]*)\\?"? variable is not set')
 
 
@@ -57,7 +58,7 @@ def load_project(
     dotenv = root / ".env"
     env = {"PATH": os.defpath, **environment, "CONTEXT_DIR": str(root)}
 
-    version = _run([binary, "version", "--short"], root, env).strip().removeprefix("v")
+    version = _run([binary, "version", "--short"], root, env).stdout.strip().removeprefix("v")
     if version != VERSION:
         raise OfficialComposeError(f"official Compose {VERSION} required for the comparison; found {version!r}")
 
@@ -86,7 +87,8 @@ def load_project(
         # Compose config serializes every literal dollar as `$$`, including mapping keys, so its
         # output can be fed back in as a Compose file. Undo that transport escaping exactly once,
         # without interpreting any variable name or brace expression in the result.
-        document = json.loads(_run(args, root, env).replace("$$", "$"))
+        result = _run(args, root, env)
+        document = json.loads(result.stdout.replace("$$", "$"))
 
     if not isinstance(document, dict) or not isinstance(document.get("services"), dict):
         raise OfficialComposeError("official Compose config did not return a service mapping")
@@ -106,7 +108,14 @@ def load_project(
         for name, spec in (document.get(category) or {}).items():
             if isinstance(spec, dict) and spec.get("name") == f"{project_name}_{name}":
                 spec.pop("name")
-    return normalize(document)
+    project = normalize(document)
+    unset = sorted({match.group(1) for match in _UNSET.finditer(result.stderr)})
+    if unset:
+        # Compose doesn't name the source file, so cases exercising this warning use one file.
+        [path] = selected
+        note = Finding(path.name, "note", f"variables not set, substituted an empty string: {unset}")
+        return replace(project, findings=(note, *project.findings))
+    return project
 
 
 def _input_path(root: Path, path: Path) -> Path:
@@ -134,16 +143,11 @@ def _relative_paths(document: dict[str, Any], root: Path) -> None:
                 mount["source"] = "./" + str(_input_path(root, Path(mount["source"])).relative_to(root))
 
 
-def _run(args: list[str], cwd: Path, env: dict[str, str]) -> str:
+def _run(args: list[str], cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True, check=False, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise OfficialComposeError(f"official Compose config unavailable: {exc}") from exc
     if result.returncode:
         raise ValueError(f"official Compose config failed: {result.stderr.strip()}")
-    unset = sorted({match.group(1) for match in _UNSET.finditer(result.stderr)})
-    if unset:
-        # A reference with a default (`${VAR:-x}`) does not warn, so this is exactly the case the
-        # input provides no value for at all -- which flotilla refuses, so Compose must too.
-        raise ValueError(f"references variables the task does not provide and that have no default: {unset}")
-    return result.stdout
+    return result

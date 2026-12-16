@@ -170,7 +170,7 @@ never here: it is platform-dependent, kept in the plan, and checked before any s
 | `healthcheck` | `test`, `interval`, `timeout`, `retries`, `start_period`, `start_interval`, `disable`. A declared healthcheck must give `test`: overriding timings while inheriting the image's test is unimplemented. A service that declares no healthcheck inherits the image's `HEALTHCHECK`; `["NONE"]` or `disable: true` turns it off |
 | `volumes` | See [Volumes and bind mounts](#volumes-and-bind-mounts) |
 | `secrets`, `configs` | See [Secrets and configs](#secrets-and-configs) |
-| `tmpfs`, `type: tmpfs` | Native memory mounts; requires verified `native_tmpfs`. Short syntax supports size/mode/uid/gid; long syntax supports size/mode. No directory emulation |
+| `tmpfs`, `type: tmpfs` | Native memory mounts; requires verified `native_tmpfs`. Short syntax supports size/mode/uid/gid and accepts `rw` as the default; long syntax supports size/mode. No directory emulation |
 | `shm_size` | `/dev/shm` capacity; requires the `sandbox-system-v1` filesystem dialect (rejected on upstream OpenSandbox). Counts against the same memory budget as tmpfs. Without it the platform default applies. See [OpenSandbox](#opensandbox) |
 | `networks` | List or map with `aliases`. `gw_priority`/`priority` are equivalent. Static `ipv4_address`/`ipv6_address` are platform-dependent (capability `static_ip`; OpenSandbox refuses them) |
 | `network_mode` | Only `none`. `host`, `bridge`, `service:*`, and `container:*` are rejected |
@@ -275,22 +275,17 @@ sandbox's network interface.
 
 ### Variable interpolation
 
-Interpolation supports `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}` and `$$` for a
+Interpolation supports `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}` and `$$` for a
 literal dollar, with references allowed inside a default. The host environment is never read: values come from
 `environment/.env`, from `CONTEXT_DIR` (the absolute environment directory), and from the values the caller supplies
 for the run (`RunConfig.params`). Interpolation happens once, when the task is planned; there is no deferred
 substitution at open time.
 
-Three rules are stricter than Compose, each a case where Compose substitutes something the author did not write:
+Unset variables without defaults become empty strings. One note per Compose file lists their names. Use `$$` to
+pass a literal `$` to a shell in the sandbox.
 
-- A reference that nothing defines and has no default is **rejected**. Compose only warns and substitutes a blank
-  string, which would bake an empty string into (for example) an image reference and fail much later.
-- A bare `$VAR` is rejected; `${VAR}` is required.
-- A `$` in an env file value or variable name is rejected, quoted or not: Compose interpolates those values in turn
-  against the shell environment, earlier keys, earlier files, and the service's own `environment`.
-
-Each stricter rule is pinned by a test asserting Compose reads what Flotilla refuses, so it stays a deliberate choice.
-`tests/contract/compose_differential.py` is the agreement evidence.
+A `$` in an env file value or variable name is rejected, quoted or not. Flotilla does not perform further
+interpolation inside env files. `tests/contract/compose_differential.py` compares the parser with Compose.
 
 ## Deployment file
 

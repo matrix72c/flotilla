@@ -611,10 +611,9 @@ Those three are the only reasons for "unsupported". Every other field's end stat
   only these kinds, and all confined to the task directory.
 - Without a Compose file, a project with only `main` is synthesized, its image taken from `[environment].docker_image`.
   With one, `main` stays running by default and the task's Compose is merged on top.
-- Interpolation: `${VAR}`, `${VAR:-d}`, `${VAR-d}`, `${VAR:+a}`, `${VAR+a}` and `$$`. Values come, in order, from
-  `.env`, from `CONTEXT_DIR` and from the run config's `params`. Three rules are stricter than Compose: a reference
-  that nothing defines and that has no default is refused; a bare `$VAR` is refused; a `$` in an env file value is
-  refused.
+- Interpolation: `$VAR`, `${VAR}`, `${VAR:-d}`, `${VAR-d}`, `${VAR:+a}`, `${VAR+a}` and `$$`. Values come from
+  `.env`, `CONTEXT_DIR` and the run config's `params`. Unset variables without defaults become empty strings;
+  one note per Compose file lists their names. A `$` in an env file value is refused.
 - An image tag is pinned to its digest through the registry, and entrypoint, cmd, workdir, healthcheck and user are
   read from the image config.
 
