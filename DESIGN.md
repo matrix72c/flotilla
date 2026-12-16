@@ -717,6 +717,8 @@ The **run group** is the group of instances holding the task's services; in `sep
    confirmed, this trial is not graded.
 2. **No score is not a zero.** An ungradable result has no `rewards`, only a status and a reason.
 3. **The two groups never exist at once.** Only `artifacts/` passes between the run group and the grading group.
+   Built-in collection records a missing source as `failed`. Stat, download or manifest write errors stop grading
+   with retryable `Infra`, except for `shared` grading by `test.sh`, where copies are for archival only.
 
 ### 6.3 Planning
 

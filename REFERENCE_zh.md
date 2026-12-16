@@ -493,6 +493,10 @@ span 不带 argv、输出、环境值或凭据。
 
 ## 判分脚本
 
+没有 `tests/collect.py` 时，内置取证把确认不存在的文件在 `artifacts/manifest.json` 中记为 `failed`。
+使用 `separate` 或 `tests/verify.py` 时，查询文件状态、下载或写清单失败会以可重试的 `Infra` 中止取证。
+只有 `shared` 下的 `test.sh` 原地读取文件，归档副本才允许收集失败。
+
 任务的 `tests/verify.py`（以及任务声明时，`tests/setup.py`、`tests/collect.py`）从 `flotilla.verifier` 导入：
 
 | 名字 | 含义 |

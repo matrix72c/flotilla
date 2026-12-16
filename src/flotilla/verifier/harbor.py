@@ -85,7 +85,8 @@ async def harbor_collect(definition: TaskDefinition, environment: Environment, o
     paths.mkdir()
     trial = _trial(definition, environment)
     await trial.prepare()
-    handler = ArtifactHandler(artifacts=task_config.artifacts, logger=_logger)
+    strict = not (definition.environment_mode == "shared" and definition.verify is None)
+    handler = ArtifactHandler(artifacts=task_config.artifacts, logger=_logger, strict=strict)
     handler.begin_collection()
     source = str(EnvironmentPaths.ARTIFACTS_DIR)
     actors = {actor.service for actor in definition.actors}

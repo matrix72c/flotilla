@@ -553,6 +553,11 @@ stage has an event of its name, `execution_admitted` carries the slot wait and `
 
 ## Verifier scripts
 
+Without `tests/collect.py`, built-in collection records a confirmed missing artifact as `failed` in
+`artifacts/manifest.json`. In `separate` mode or with `tests/verify.py`, a stat, download or manifest write error
+stops collection with retryable `Infra`. Only `shared` grading by `test.sh` reads files in place, so its archive
+copies are best effort.
+
 A task's `tests/verify.py` (and, where the task declares them, `tests/setup.py`, `tests/collect.py`) imports from
 `flotilla.verifier`:
 

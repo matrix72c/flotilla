@@ -7,6 +7,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from opentelemetry import trace
@@ -22,6 +23,7 @@ from flotilla.flow.run import Refused, RunConfig
 from flotilla.models.platform import ExternalPolicy, InstanceHandle, InstanceSpec, ProcessSpec, SharedVolume
 from flotilla.models.task import ActorSpec
 from flotilla.platform.base import ErrorCategory, FlotillaError
+from flotilla.runtime.environment import Service
 from flotilla.testing.harbor_local import attach_local_files
 from flotilla.testing.harness import Command, ScriptedHarness, Step, WaitFor, Write
 from flotilla.testing.planning import APP, FakeConfigs
@@ -297,7 +299,8 @@ async def test_harbor_single_actor_reads_the_evidence_and_the_reward(case: Case)
     assert v["rewards"] == {"reward": 1}
 
 
-async def test_harbor_single_actor_in_separate_mode(case: Case) -> None:
+@pytest.mark.parametrize("transfer_error", [False, True])
+async def test_harbor_single_actor_in_separate_mode(case: Case, transfer_error: bool) -> None:
     case.harbor(
         'test "$(cat audit/final.json)" = \'{"box":"B-19","released":true}\' && '
         "printf '{\"reward\":1}' >logs/verifier/reward.json"
@@ -306,11 +309,17 @@ async def test_harbor_single_actor_in_separate_mode(case: Case) -> None:
     case.scripts["main"].append(Write(LEDGER, ledger))
     case.edit(
         "task.toml",
-        "[task]",
-        '[verifier]\nenvironment_mode = "separate"\n\n[task]\nartifacts = ["/audit/final.json"]',
+        "[agent]",
+        'artifacts = ["/audit/final.json"]\n[verifier]\nenvironment_mode = "separate"\n[agent]',
     )
+    if transfer_error:
+        case.patch.setattr(Service, "download_file", AsyncMock(side_effect=OSError("transfer failed")))
     v = await case.play()
-    assert v["status"] == "scored" and v["rewards"] == {"reward": 1}
+    if transfer_error:
+        infra(v, "collect", "platform")
+        assert v["retryable"] and "verify" not in v["durations"]
+    else:
+        assert v["status"] == "scored" and v["rewards"] == {"reward": 1}
 
 
 async def test_wrong_dispatched_order(case: Case) -> None:
