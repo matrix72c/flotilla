@@ -303,3 +303,18 @@ def test_runtime_fails_on_incomplete_cleanup(
     captured = capsys.readouterr()
     assert json.loads(captured.out)["passed"] == 1
     assert "leftover" in captured.err and "uncertain=True" in captured.err
+
+
+def test_validate_groups_a_failure_shared_by_many_tasks_and_takes_the_run_network(
+    tmp_path: Path, platform_path: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("a", "b", "c", "d"):
+        _task(tmp_path / "tasks", name, toml=f'[environment]\ndocker_image="{APP}"\nenv = {{ KEY = "${{VAR}}" }}')
+    command = ["validate", str(tmp_path / "tasks"), "--config", platform_path, "--concurrency", "4"]
+    assert main(command) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("4 tasks: ") and "${VAR}" in out[0]
+    assert out[1].endswith("(1 more)")
+    assert out[2] == "0 of 4 tasks would open"
+    network = ["--default-network", "allowlist", "--add-host", "gw.example", "--param", "VAR=x"]
+    assert main([*command, *network]) == 0

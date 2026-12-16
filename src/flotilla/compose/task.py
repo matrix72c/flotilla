@@ -179,7 +179,7 @@ def _sized(service: Service, size: Mapping[str, Any], where: str) -> Service:
 
 
 def _network_policies(environment: Mapping[str, Any]) -> tuple[Finding, ...]:
-    mode = _network_mode(environment)
+    mode = network_mode(environment)
     if mode is not None and mode not in NETWORK_MODES:
         return (
             Finding(
@@ -191,7 +191,7 @@ def _network_policies(environment: Mapping[str, Any]) -> tuple[Finding, ...]:
     return ()
 
 
-def _network_mode(table: Mapping[str, Any]) -> str | None:
+def network_mode(table: Mapping[str, Any]) -> str | None:
     """network_mode set explicitly or via `allow_internet`; None when unset (the baseline is public)."""
     mode = table.get("network_mode")
     if isinstance(mode, str):
@@ -207,7 +207,7 @@ def _external(environment: Mapping[str, Any]) -> ExternalPolicy:
     `public` reaches whatever the deployment's platform allows, `no-network` nothing, and `allowlist` exactly the
     hosts and ranges the task names. Whether the platform can express the form is admission's to decide.
     """
-    mode = _network_mode(environment) or PUBLIC
+    mode = network_mode(environment) or PUBLIC
     hosts = environment.get("allowed_hosts") or []
     if mode == NO_NETWORK:
         return ExternalPolicy(mode="none")

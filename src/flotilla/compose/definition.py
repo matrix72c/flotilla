@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, get_args, get_origin
 
@@ -17,7 +17,7 @@ from pydantic import BaseModel, ValidationError
 from flotilla.compose.model import MAIN, Finding
 from flotilla.compose.parse import ComposeError, read_document
 from flotilla.compose.paths import confined, valid_name
-from flotilla.compose.task import TaskError, load_environment
+from flotilla.compose.task import ALLOWLIST, NO_NETWORK, TaskError, load_environment, network_mode
 from flotilla.compose.verifier import resolve_verifier_environment, verifier_environment_mode
 from flotilla.models.harbor import (
     AgentConfig,
@@ -46,10 +46,13 @@ def load_definition(
     params: Mapping[str, str],
     run_config: Mapping[str, Any] | None = None,
     timeout_multiplier: float | None = None,
+    default_network_mode: str | None = None,
+    added_hosts: Sequence[str] = (),
 ) -> TaskDefinition:
-    """Read, normalize the Harbor form, merge the run config, apply the multiplier, check.
+    """Read, normalize the Harbor form, merge the run config, apply the run's network, the multiplier, check.
 
     `run_config` is in `task.toml`'s shape: what it writes replaces the task's field of the same name.
+    `default_network_mode` and `added_hosts` are the run's network over the merged task (`_run_network`).
 
     Raises `TaskError` for every planning error of design 4.2 that needs only the task and the
     parameters (harness and platform checks are the caller's).
@@ -81,6 +84,7 @@ def load_definition(
             if picked:
                 task[section] = {**_table(task, section), **picked}
 
+    _run_network(task, default_network_mode, added_hosts)
     config = _validate(TaskConfig, task, "")
     if timeout_multiplier is not None:
         _multiply(config, timeout_multiplier)
@@ -163,6 +167,29 @@ def _merge_actors(actors: dict[str, dict[str, Any]], over: Any) -> None:
         if table.get("name", name) != name:
             raise TaskError(f"run config actors.{name}.name: the run config cannot rename an Actor")
         actors[name] = _merge(actors[name], table)
+
+
+def _run_network(task: dict[str, Any], default_mode: str | None, added_hosts: Sequence[str]) -> None:
+    """The run's network over the task's: `default_mode` where `[environment]` names no network mode, then
+    `added_hosts` into every phase that does not reach the public network.
+
+    A phase that names no mode keeps the environment's, so only the environment and the phases that name
+    their own get the hosts; a `no-network` phase becomes an allowlist of just them.
+    """
+    environment = task.setdefault("environment", {})
+    if not isinstance(environment, dict):
+        return  # not a table: validation says so
+    if default_mode is not None and network_mode(environment) is None:
+        environment["network_mode"] = default_mode
+    if not added_hosts:
+        return
+    for name in ("environment", "agent", "verifier"):
+        table = task.get(name)
+        if not isinstance(table, dict) or network_mode(table) not in (ALLOWLIST, NO_NETWORK):
+            continue
+        hosts = list(table.get("allowed_hosts") or ())
+        table["network_mode"] = ALLOWLIST
+        table["allowed_hosts"] = [*hosts, *(host for host in added_hosts if host not in hosts)]
 
 
 def _merge(base: Any, over: Any) -> Any:

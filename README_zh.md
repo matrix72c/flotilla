@@ -147,7 +147,7 @@ asyncio.run(main())
 - **花沙盒之前先检查整个数据集。** 规划是本地计算：只读任务文件和 registry 里每个镜像的配置。
   `flotilla validate --config platform.toml TASK...` 按运行时的方式规划每个任务并扫描上传源，可重复传
   `--param KEY=VALUE` 设置参数。加 `--runtime` 会消耗平台资源实际运行：每个 Actor 都不做任何事，能判分就算通过，
-  奖励预期为 0。用 `--concurrency N` 设置并发数、`--repeat N` 设置每个任务的运行次数、`--startup SECONDS`
+  奖励预期为 0。用 `--concurrency N` 设置并发任务数、`--repeat N` 设置每个任务的运行次数、`--startup SECONDS`
   设置启动时限。两种模式都有失败就非零退出。
 - **Compose 由 Flotilla 自己解析。** `depends_on` 的健康条件、healthcheck、网络与别名、卷、bind 挂载、`env_file`、
   `.env` 插值、资源上限、`user`。每个字段事先归为支持、近似或拒绝。不需要 `docker compose` 二进制。

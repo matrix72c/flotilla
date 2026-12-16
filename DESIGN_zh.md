@@ -684,6 +684,8 @@ driver 怎么完成这些操作（主机直接读写，或借平台实例）是 
 | `config` | 与 `task.toml` 同形的表 | 覆写任务：写的字段替换同名字段，没写的沿用任务。表按键合并（`environment.services` 逐服务逐字段），具名表列表按名字合并，其余整体替换；`actors` 按 Actor 名合并，不增不减 Actor |
 | `timeout_multiplier` | 正数 | 乘 `[agent].timeout_sec`、各 Actor 的、`[verifier].timeout_sec`/`setup_timeout_sec`/`collect_timeout_sec`、各取证钩子的超时与 `build_timeout_sec`；没有上限的仍没有 |
 | `default_resources` | `cpus`、`memory_mb` | 任务与 Compose 都没给大小的服务的尺寸 |
+| `default_network_mode` | `public`、`allowlist` 或 `no-network` | `[environment]` 没写网络模式的任务用的模式（不设即 Harbor 的 `public`） |
+| `added_hosts` | 主机 | 运行自己要访问的主机（如反代），追加进每个不通公网的阶段；`no-network` 阶段变成只放行这些主机的白名单。没写模式的阶段沿用环境的 |
 | `harnesses` | Actor 名 → harness | 每个 Actor 一个；它的 `mounts` 挂进 Actor 所在服务（以及 `separate` 判分组里同名的服务） |
 
 规划拒绝（除 `[[steps]]` 这类任务错误外）：未知字段；`network_mode = "allowlist"` 而部署表达不了；多步任务；
@@ -793,8 +795,8 @@ create 在其中排队时核心不设时限，请求超时从请求发出时算�
 | 运行配置 | 与 `task.toml` 同形的字段，加运行级字段（2.5） | 调用方（训练里是 recipe） |
 
 部署配置的字段与默认值见 [REFERENCE](REFERENCE_zh.md#部署文件)。部署配置不含任务语义。站点的特殊规则若涉及任务写法（某站点的"public"只能放行一台反代主机、
-服务的缺省资源、给 agent 服务加的环境变量），由调用方在运行配置里按 `task.toml` 字段写，例如
-`[agent] network_mode = "allowlist"`、`allowed_hosts = [...]`。
+服务的缺省资源、给 agent 服务加的环境变量），由调用方在运行配置里写。联网例外：任务写不了的、每次运行各自的主机放在 `added_hosts`，追加进任务的白名单而不是替换；
+站点给不了公网时，用 `default_network_mode` 给没写联网要求的任务定模式。
 
 ## 第 8 章 平台事实与校验
 
@@ -840,7 +842,7 @@ Flotilla 不探测平台，也不按探测结果拒绝任务。每个平台都�
 
 `validate` 的两种模式用相同的 `--run-config` 配置表与 `--param KEY=VALUE` 参数做规划。默认扫描规划中的上传源，不建实例。
 `--runtime` 则按规划中的 Actor 名绑定空 harness，调用 `client.run`，消耗平台资源。每个 Actor 都不做任何事，能判分就算
-通过，不要求正奖励（预期为 0）。`--repeat` 指定每个任务的运行次数，`--concurrency` 限制同一客户端的并发数，
+通过，不要求正奖励（预期为 0）。`--repeat` 指定每个任务的运行次数，`--concurrency` 限制同一客户端同时规划或运行的任务数，
 `--startup` 覆盖环境的启动时限。每次运行有独立的临时输出目录和运行 ID，按运行 ID 把启动事件归到对应的报告。
 
 不在表里的都是内部实现，可以随时改。不提供脱离 `run` 单独打开环境的公开接口。
@@ -851,7 +853,7 @@ Flotilla 不探测平台，也不按探测结果拒绝任务。每个平台都�
   进程之间共享它，也不要按 episode 新建。
 - `PlatformConfig.from_toml(path)` 加载平台文件；`bind_credentials(env_file)` 只绑定平台凭据；registry 凭据的
   环境变量名由 `config.registry.credential_envs` 给出，由调用方自己绑定。
-- `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`。
+- `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None, default_network_mode=None, added_hosts=())`。
   规划可以不带 harness（跳过 harness 检查与挂载，`flotilla validate` 就是这样查数据集的）；`run` 要求每个 Actor
   恰好绑定一次。规划不读 `run_id` 与 `output_dir`。打开组前，`run` 要求 `output_dir` 不存在或为空目录，避免混入其他运行的证据。
 - `Plan` 与 `Group`：`plan.groups` 按运行打开的顺序给出组；`Group.services` 报告每个服务的尺寸，

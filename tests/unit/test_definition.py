@@ -419,3 +419,49 @@ def test_an_actor_names_its_own_trajectory(harbor: Path) -> None:
     assert definition.actors[0].trajectory == (harbor / "replay.json").resolve()
     with pytest.raises(TaskError, match="trajectory"):
         load_definition(harbor, params={}, run_config={"actors": {"main": {"trajectory": "missing.json"}}})
+
+
+def _network(task: Path, environment: str, **phases: str) -> None:
+    lines = ["[environment]", 'docker_image = "example.invalid/packer:1"', environment]
+    for name, body in phases.items():
+        lines += [f"[{name}]", body]
+    (task / "task.toml").write_text("\n".join(lines) + "\n")
+
+
+@pytest.mark.parametrize(
+    ("environment", "default", "mode", "hosts"),
+    [
+        ("", None, "public", None),  # Harbor's baseline
+        ("", "allowlist", "allowlist", ["gw.example"]),
+        ('network_mode = "public"', "allowlist", "public", None),  # the task's own word stands
+        (
+            'network_mode = "allowlist"\nallowed_hosts = ["pypi.example"]',
+            None,
+            "allowlist",
+            ["pypi.example", "gw.example"],
+        ),
+        ('network_mode = "no-network"', None, "allowlist", ["gw.example"]),
+        ("allow_internet = false", "public", "allowlist", ["gw.example"]),  # the legacy key names a mode
+    ],
+    ids=["unset", "unset-default", "public", "allowlist", "no-network", "legacy"],
+)
+def test_the_run_network_defaults_an_unset_mode_and_adds_its_hosts(
+    harbor: Path, environment: str, default: str | None, mode: str, hosts: list[str] | None
+) -> None:
+    _network(harbor, environment)
+    config = load_definition(harbor, params={}, default_network_mode=default, added_hosts=("gw.example",)).config
+    assert (config.environment.network_mode, config.environment.allowed_hosts) == (mode, hosts)
+
+
+def test_a_phase_that_names_its_own_mode_gets_the_hosts_and_one_that_inherits_keeps_the_environments(
+    harbor: Path,
+) -> None:
+    _network(
+        harbor,
+        'network_mode = "allowlist"\nallowed_hosts = ["gw.example"]',
+        verifier='network_mode = "allowlist"\nallowed_hosts = ["grader.example"]',
+    )
+    config = load_definition(harbor, params={}, added_hosts=("gw.example",)).config
+    assert config.environment.allowed_hosts == ["gw.example"]  # not listed twice
+    assert config.agent.network_mode is None  # inherits the environment's, hosts included
+    assert config.verifier.allowed_hosts == ["grader.example", "gw.example"]

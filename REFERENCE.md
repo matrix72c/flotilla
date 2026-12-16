@@ -439,7 +439,7 @@ Planning reads the task directory and each image's config (registry, by digest),
 only planned never reached the platform. The runtime starts at the first run and runs renewal, monitoring and
 cleanup on its own event-loop thread. How many runs are in flight is the caller's decision; there is no queue.
 
-`RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=..., config={}, timeout_multiplier=None)`
+`RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=..., config={}, timeout_multiplier=None, default_network_mode=None, added_hosts=())`
 is what one run decides. `config` is in `task.toml`'s shape and replaces the task's fields of the same name;
 `harnesses` binds each Actor once. Planning alone may leave `harnesses` empty (this skips harness checks and mounts,
 as in static `flotilla validate`); a run refuses unless every Actor is bound exactly once. Planning
@@ -630,21 +630,25 @@ runtime replays an exec.
 
 ```sh
 flotilla validate TASK... --config platform.toml [--run-config run.toml] [--param KEY=VALUE]... \
-  [--runtime [--concurrency N] [--repeat N] [--startup SECONDS]] [--out report.json] [--json]
+  [--default-network MODE] [--add-host HOST]... [--concurrency N] \
+  [--runtime [--repeat N] [--startup SECONDS]] [--out report.json] [--json]
 flotilla gc --config platform.toml [--launch ID]
 ```
 
 - `validate` takes one or more directories. Each directory containing `task.toml` names one task; otherwise all
   tasks below it are checked. To check a subset, give just those task directories. `--run-config` applies a TOML
-  table in `task.toml`'s shape to every task. Repeat `--param KEY=VALUE` to set `RunConfig.params`.
+  table in `task.toml`'s shape to every task. Repeat `--param KEY=VALUE` to set `RunConfig.params`. `--default-network MODE` sets
+  `RunConfig.default_network_mode` and each `--add-host HOST` adds to `RunConfig.added_hosts`. `--concurrency N`
+  plans, or with `--runtime` runs, that many tasks at once (default 1).
   - By default, it plans each task without harnesses and scans service uploads, volume sources and any tests the
     built-in verifier uploads. It rejects links, special files and files over `max_transfer_bytes` in those inputs.
-    It creates no sandbox and prints one line per failing task and a summary.
+    It creates no sandbox and prints each distinct failure once, with how many tasks it failed and a few of them,
+    then a summary.
   - `--runtime` consumes platform resources. Set the credential environment variable named by the platform file.
     Each Actor does nothing; the task still runs setup, collection and verification. An attempt passes if graded
     (`scored`), regardless of reward, which is expected to be 0. Progress shows elapsed time, opening stages,
-    rewards, environment ID and any failure reason. Only with `--runtime`, `--concurrency N` limits simultaneous
-    runs and `--repeat N` sets attempts per task (both default to 1). `--startup SECONDS` replaces
+    rewards, environment ID and any failure reason. Only with `--runtime`, `--repeat N` sets attempts per task
+    (default 1). `--startup SECONDS` replaces
     `environment.build_timeout_sec`, including a value in `--run-config`.
   - `--out` writes the JSON report; `--json` prints it instead of text. Both modes report `passed` and `failed`
     counts, with `tasks` in static mode or `attempts` in task order and then zero-based attempt order at runtime.
