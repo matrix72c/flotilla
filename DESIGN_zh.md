@@ -876,7 +876,8 @@ harness 拿到的是它那个服务（`ActorService`），只有该服务的文�
 | `exec(argv, timeout=None, cwd=None, env=None, uid=None, gid=None)` | 前台执行，返回 `ExecResult(exit_code, stdout, stderr, timed_out)`；没有隐式 shell |
 | `start_process(argv, …, stdin=None, stdout=None, stderr=None)` | 后台启动；三个路径由进程自己的身份打开，像 shell 的 `<`、`>`、`2>`；缺 `stdin` 时进程在启动前结束 |
 | `mkdir(path, mode=0o755, uid=None, gid=None)` | 等同 `mkdir -p`，新目录属于该身份；已存在的不改属主与权限 |
-| `stat`、`read_file`、`write_file` | 路径状态；读写一个文件 |
+| `stat`、`read_file` | 路径状态；读一个文件 |
+| `write_file(path, data, mode=0o644, uid=None, gid=None)` | 写一个文件，属主默认为服务身份 |
 | `identity(user)` | 按 Docker 规则读实例的 `/etc/passwd`、`/etc/group` 解析成 `uid:gid` |
 | `upload_file`、`download_file`、`upload_dir`、`download_dir` | 本机与实例之间传文件；放进去的树可以指定属主；取出的树按 Harbor 规则处理链接与特殊文件 |
 

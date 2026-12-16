@@ -466,7 +466,8 @@ Actor's `timeout_sec`: at the limit it cancels `run` and stops every process sta
 | `await service.exec(argv, timeout=None, cwd=None, env=None, uid=None, gid=None)` | `ExecResult(exit_code, stdout, stderr, timed_out)`; bytes. `argv` is an argument sequence, no implicit shell. `timeout` defaults to `runtime.exec_default_timeout_s` |
 | `await service.start_process(argv, ..., stdin=None, stdout=None, stderr=None)` | Background `Process`. The named files are opened as the process's identity, like a shell's `<`, `>`, `2>`; a missing `stdin` ends it before it runs. `status()`, `wait(timeout=None, poll_interval=0.2)` (does not stop it), `stop()` (returns once termination is confirmed) |
 | `await service.mkdir(path, mode=0o755, uid=None, gid=None)` | `mkdir -p` as that identity; an existing directory keeps its owner and mode |
-| `read_file` / `write_file` | Bytes in and out; a written file belongs to the service identity |
+| `read_file(path)` | Read bytes |
+| `write_file(path, data, mode=0o644, uid=None, gid=None)` | Write bytes; omitted owner fields default to the service identity |
 | `stat(path)` | What is at the path (`None` when nothing is) |
 | `identity(user)` | Resolve `name[:group]` to `uid:gid` by Docker's rules against the image's `/etc/passwd` and `/etc/group` |
 | `upload_file`, `download_file`, `upload_dir`, `download_dir` | Local paths. Path constraints and the backend's `max_transfer_bytes` are enforced; links and special files are refused in, kept inside or skipped out |
