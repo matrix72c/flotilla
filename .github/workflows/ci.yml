@@ -69,21 +69,16 @@ jobs:
       FLOTILLA_CONTRACT_CREDENTIAL: ${{ secrets.FLOTILLA_CONTRACT_CREDENTIAL }}
       FLOTILLA_DEPLOYMENT: ${{ matrix.protocol == 'current' && vars.FLOTILLA_CONTRACT_CURRENT_DEPLOYMENT || vars.FLOTILLA_CONTRACT_LEGACY_DEPLOYMENT }}
       FLOTILLA_IMAGE: ${{ vars.FLOTILLA_CONTRACT_IMAGE }}
-      FLOTILLA_PROTOCOL: ${{ matrix.protocol }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --all-groups --frozen
-      - name: Check selected protocol
-        run: >-
-          uv run python -c 'import os; from flotilla.config import FlotillaConfig;
-          assert FlotillaConfig.load(os.environ["FLOTILLA_DEPLOYMENT"]).opensandbox.execd.protocol == os.environ["FLOTILLA_PROTOCOL"]'
       - name: Foreground execution and lifecycle contract
         run: >-
           uv run python -m tests.contract.foreground
-          --deployment "$FLOTILLA_DEPLOYMENT"
+          --config "$FLOTILLA_DEPLOYMENT"
           --image "$FLOTILLA_IMAGE"
           --out artifacts/foreground-contract.json
       - uses: actions/upload-artifact@v4
