@@ -168,6 +168,7 @@ WRITTEN: list[tuple[str, list[str], dict[str, str], dict[str, str]]] = [
     image: alpine
     environment:
       GIVEN: ${GIVEN}
+      BARE: $GIVEN
       DEFAULTED: ${ABSENT:-default}
       UNSET_DEFAULTED: ${ABSENT-unset-default}
       BLANK_KEEPS_DEFAULT: ${BLANK:-fallback}
@@ -316,7 +317,7 @@ volumes:
     ),
     (
         "a reference nothing provides",
-        ["services:\n  main:\n    image: alpine:${NOWHERE}\n"],
+        ["services:\n  main:\n    environment:\n      VALUE: ${NOWHERE}\n"],
         {},
         {},
     ),
@@ -370,11 +371,6 @@ def test_written_case_reads_the_same_both_ways(
 #: refuses. Each is a case Compose resolves by substituting something the author did not write,
 #: so the task that reaches a sandbox is not the one on disk. The corpus contains none of them.
 STRICTER: list[tuple[str, str, dict[str, str]]] = [
-    (
-        "bare $VAR",
-        "services:\n  main:\n    image: alpine\n    environment:\n      VALUE: $GIVEN\n",
-        {},
-    ),
     (
         "a $ in an env file value, which Compose interpolates in turn",
         "services:\n  main:\n    image: alpine\n    env_file: ref.env\n",

@@ -176,10 +176,31 @@ async def test_first_check_after_one_interval_then_healthy(platform: FakePlatfor
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("code", [126, 127])
+async def test_healthcheck_command_cannot_run_fails_immediately(
+    platform: FakePlatform, clock: ManualClock, code: int
+) -> None:
+    plan = _plan({"db": _unit(healthcheck=_hc(start_period_s=60))})
+    script = Script(platform)
+    script.health["db"] = [ExecResult(exit_code=code, stdout=b"", stderr=b"cannot execute check")]
+    handles = await _handles(platform, script, plan)
+    with pytest.raises(FlotillaError) as exc:
+        await clock.run(process.start_all(platform, clock, plan, handles))
+    assert exc.value.category is ErrorCategory.SERVICE
+    assert (
+        f"healthcheck command cannot run (exit code {code})\n--- healthcheck output ---\ncannot execute check"
+        in str(exc.value)
+    )
+    assert platform.calls["exec"] == 1
+
+
+@pytest.mark.asyncio
 async def test_unhealthy_after_retries_is_service_error_with_logs(platform: FakePlatform, clock: ManualClock) -> None:
     plan = _plan({"db": _unit(healthcheck=_hc(retries=3))})
     script = Script(platform)
-    script.health["db"] = [FAIL]
+    for _ in range(2):
+        platform.inject_fault("exec", FlotillaError("503", category=ErrorCategory.TRANSIENT, retryable=True))
+    script.health["db"] = [FAIL, FAIL, ExecResult(exit_code=1, stdout=b"x" * process.TAIL_BYTES, stderr=b"last\xff")]
     handles = await _handles(platform, script, plan)
     task = asyncio.create_task(process.start_all(platform, clock, plan, handles))
     await clock.advance(1.0)
@@ -188,7 +209,9 @@ async def test_unhealthy_after_retries_is_service_error_with_logs(platform: Fake
         await clock.run(task)
     err = exc.value
     assert (err.stage, err.category, err.retryable, err.service) == ("start", ErrorCategory.SERVICE, False, "db")
-    assert "cannot bind port" in str(err)
+    assert "(2 rounds skipped: exec channel unavailable)" in str(err)
+    output = "x" * (process.TAIL_BYTES - 5) + "last�"
+    assert f"--- healthcheck output ---\n{output}\n--- log tail ---\nFATAL: cannot bind port" in str(err)
     assert script.checks("db") == 3
 
 

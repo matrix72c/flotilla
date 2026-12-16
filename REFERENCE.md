@@ -170,7 +170,7 @@ never here: it is platform-dependent, kept in the plan, and checked before any s
 | `healthcheck` | `test`, `interval`, `timeout`, `retries`, `start_period`, `start_interval`, `disable`. A declared healthcheck must give `test`: overriding timings while inheriting the image's test is unimplemented. A service that declares no healthcheck inherits the image's `HEALTHCHECK`; `["NONE"]` or `disable: true` turns it off |
 | `volumes` | See [Volumes and bind mounts](#volumes-and-bind-mounts) |
 | `secrets`, `configs` | See [Secrets and configs](#secrets-and-configs) |
-| `tmpfs`, `type: tmpfs` | Native memory mounts; requires verified `native_tmpfs`. Short syntax supports size/mode/uid/gid; long syntax supports size/mode. No directory emulation |
+| `tmpfs`, `type: tmpfs` | Native memory mounts; requires verified `native_tmpfs`. Short syntax supports size/mode/uid/gid and accepts `rw` as the default; long syntax supports size/mode. No directory emulation |
 | `shm_size` | `/dev/shm` capacity; requires the `sandbox-system-v1` filesystem dialect (rejected on upstream OpenSandbox). Counts against the same memory budget as tmpfs. Without it the platform default applies. See [OpenSandbox](#opensandbox) |
 | `networks` | List or map with `aliases`. `gw_priority`/`priority` are equivalent. Static `ipv4_address`/`ipv6_address` are platform-dependent (capability `static_ip`; OpenSandbox refuses them) |
 | `network_mode` | Only `none`. `host`, `bridge`, `service:*`, and `container:*` are rejected |
@@ -195,13 +195,16 @@ never here: it is platform-dependent, kept in the plan, and checked before any s
 | `platform`, `domainname` | Equivalent: the digest fixes the image platform; the domain name is recorded only |
 | `memswap_limit` | Platform-dependent memory-plus-swap limit in bytes, `-1` for unlimited or `0` for unset |
 | `pid`, `ipc`, `userns_mode`, `runtime`, `cgroup` | Rejected (isolation) |
-| `tty`, `stdin_open` | Platform-dependent, independently. `false` requests neither feature |
+| `tty`, `stdin_open` | Ignored. `true` adds a note because the sandbox has no attached terminal |
 | `devices` | `/dev/fuse`, `/dev/kvm` and `/dev/net/tun`, at the same path with `rwm` (the default), each platform-dependent on its own (capability `devices`). Other host devices are rejected. On OpenSandbox a device puts the service on the privileged runtime |
 | `extends`, `profiles`, `scale` | Rejected (unimplemented): each would expand into something the model already has |
 | Any other key, including `deploy` keys other than resource limits and `x-*` | Rejected |
 
 A service can have dependents requiring health and others requiring successful completion. Both conditions are
 tracked independently; a service required only for successful completion does not need to pass its healthcheck.
+A probe that exits with 126 or 127 without timing out fails immediately, even during `start_period`. This failure
+and exhausted retries report the last 4096 bytes of probe output (stdout then stderr), the number of rounds skipped
+because the exec channel was unavailable, if any, and the main process log tail.
 
 ### Volumes and bind mounts
 
@@ -272,22 +275,17 @@ sandbox's network interface.
 
 ### Variable interpolation
 
-Interpolation supports `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}` and `$$` for a
+Interpolation supports `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}` and `$$` for a
 literal dollar, with references allowed inside a default. The host environment is never read: values come from
 `environment/.env`, from `CONTEXT_DIR` (the absolute environment directory), and from the values the caller supplies
 for the run (`RunConfig.params`). Interpolation happens once, when the task is planned; there is no deferred
 substitution at open time.
 
-Three rules are stricter than Compose, each a case where Compose substitutes something the author did not write:
+Unset variables without defaults become empty strings. One note per Compose file lists their names. Use `$$` to
+pass a literal `$` to a shell in the sandbox.
 
-- A reference that nothing defines and has no default is **rejected**. Compose only warns and substitutes a blank
-  string, which would bake an empty string into (for example) an image reference and fail much later.
-- A bare `$VAR` is rejected; `${VAR}` is required.
-- A `$` in an env file value or variable name is rejected, quoted or not: Compose interpolates those values in turn
-  against the shell environment, earlier keys, earlier files, and the service's own `environment`.
-
-Each stricter rule is pinned by a test asserting Compose reads what Flotilla refuses, so it stays a deliberate choice.
-`tests/contract/compose_differential.py` is the agreement evidence.
+A `$` in an env file value or variable name is rejected, quoted or not. Flotilla does not perform further
+interpolation inside env files. `tests/contract/compose_differential.py` compares the parser with Compose.
 
 ## Deployment file
 
@@ -397,7 +395,7 @@ Facts a request cannot discover, where a wrong value refuses nothing and misbeha
 
 | Key | Default | Meaning |
 |---|---|---|
-| `gc_window` | `180` | Time between GC's two observations; a launch with no listed unit at both is collected. Must exceed `platform.list_visibility_s` |
+| `gc_window` | `180` | Time between GC's two observations; a launch is collected if neither observation lists a unit or storage sandbox belonging to it. Must exceed `platform.list_visibility_s` |
 | `trial_ttl` | `1800` | Platform TTL of each service sandbox, renewed while the environment is alive |
 | `renew_before_s` | `600` | Renew when this much TTL remains (capped at `trial_ttl / 2`) |
 | `renew_margin_s` | `120` | Safety margin for renewal (capped at half of `renew_before_s`) |
@@ -445,7 +443,8 @@ cleanup on its own event-loop thread. How many runs are in flight is the caller'
 is what one run decides. `config` is in `task.toml`'s shape and replaces the task's fields of the same name;
 `harnesses` binds each Actor once. Planning alone may leave `harnesses` empty (this skips harness checks and mounts,
 which is how `flotilla inspect` checks a dataset); a run refuses unless every Actor is bound exactly once. Planning
-reads neither `run_id` nor `output_dir`.
+reads neither `run_id` nor `output_dir`. At run time `output_dir` must be absent or an empty directory. Otherwise
+`run` raises `Refused` with origin `flow` before creating any sandbox and leaves existing files untouched.
 
 A `Plan` holds the task as the run config wrote it (`definition`), the group the Actors run in (`run`), and in
 `separate` mode the group grading opens (`verifier`); `plan.groups` lists them in open order. Each `Group` reports
@@ -511,8 +510,8 @@ deleted the record is clean, whatever remains under the launch directory on shar
 stays in the report and the client retries it in the background (1 s, doubling to 60 s).
 
 `client.close()` retries each still-unconfirmed cleanup once within the same close timeout, using retained ownership
-records. It does not touch `launches/<launch>`: the directory stays until `flotilla gc` collects it, once no unit of
-the launch is listed at two observations.
+records. It does not touch `launches/<launch>`: `flotilla gc` collects the directory after two observations list
+neither units nor storage sandboxes belonging to the launch.
 
 Shared-storage `stat` metadata reads through a storage sandbox retry transient/rate-limited transport errors and
 unknown command responses: at most five attempts with 0.5/1/2/4 s delays and a 30 s retry-admission window. Command
@@ -553,13 +552,18 @@ stage has an event of its name, `execution_admitted` carries the slot wait and `
 
 ## Verifier scripts
 
+Without `tests/collect.py`, built-in collection records a confirmed missing artifact as `failed` in
+`artifacts/manifest.json`. In `separate` mode or with `tests/verify.py`, a stat, download or manifest write error
+stops collection with retryable `Infra`. Only `shared` grading by `test.sh` reads files in place, so its archive
+copies are best effort.
+
 A task's `tests/verify.py` (and, where the task declares them, `tests/setup.py`, `tests/collect.py`) imports from
 `flotilla.verifier`:
 
 | Name | Meaning |
 |---|---|
 | `Result(rewards, by_actor=None, evidence=None)` | What a verifier returns. `rewards` maps names to finite numbers; `by_actor` maps Actor names to their own reward maps; `evidence` must be JSON |
-| `Infra(reason, retryable=False)` | This run cannot be graded: no score, not a zero. `retryable=True` when the platform failed and the same task may simply be run again; `False` when the task's own scripts raised or produced an ungradable result |
+| `Infra(reason, retryable=False)` | This run cannot be graded: no score, not a zero. The verdict keeps `retryable` and attributes the error to the task unless the direct cause is `FlotillaError` or `OSError`, in which case the origin is `platform` |
 
 A nonzero exit from a grading command is the task's own result. Raising `Infra` is infrastructure.
 
@@ -616,6 +620,7 @@ Before 1.0, minor versions may contain breaking changes; Git history records the
 | A command's `timeout` passes before it is sent | `FlotillaError` | `CAPACITY` | Yes — nothing ran, environment still usable |
 | Cleanup cannot confirm deletion | `CleanupError` | — | Close again or `flotilla gc` |
 | Grading exceeds its timeout | `infra` verdict | — | Policy choice |
+| Registry read fails in transit or returns HTTP 429 or 5xx | `Refused` at planning, `origin` `platform` | — | Check registry availability |
 | Task data malformed, or the deployment cannot create it | `Refused` at planning, `origin` `task` or `platform` | — | Fix the input; the same task fails the same way |
 
 `retryable` means the caller may try again, not that a command with side effects may be replayed. Nothing in the
@@ -628,13 +633,15 @@ flotilla inspect TASK... --config platform.toml [--run-config run.toml] [--out r
 flotilla gc --config platform.toml [--launch ID]
 ```
 
-- `inspect` plans every named task directory (or root holding them) exactly as `open` would and prints one line per
-  failing task; a nonzero exit means at least one would not open. `--run-config` applies a run config in
+- `inspect` plans each task under the named paths, then scans service uploads, volume sources and any tests the
+  built-in verifier uploads. It rejects links, special files and files over `max_transfer_bytes` in those inputs.
+  It prints one line per failing task and exits nonzero if any fail. `--run-config` applies a run config in
   `task.toml`'s shape to every task. `--out` writes the full JSON report; `--json` prints it instead of lines. Making
   the exit code a submit gate is the submitter's policy.
-- `gc` observes the platform twice, `reaper.gc_window` apart, and collects every launch with no listed unit at both.
-  `--launch ID` collects one launch without the wait and refuses while a unit of it is still listed; use it only
-  after confirming the owner has exited.
+- `gc` observes the platform twice, `reaper.gc_window` apart. If either observation lists a unit or storage sandbox
+  with the launch label, the launch is kept. GC's own storage sandbox carries no launch label. `--launch ID` skips
+  the wait and sweeps that launch's storage sandboxes too, but refuses while a unit of it is listed; use it only after
+  confirming the owner has exited.
 
 ## OpenSandbox backend
 
@@ -655,9 +662,8 @@ the HTTP status and constrained error codes/request IDs, never raw response bodi
   within `stop_grace_period` (execd takes no signal, so no `stop_signal` is declared).
 - The daemon runs as root, so every task image must declare a root `USER` (empty, `0`, `0:0`, or `root`). Publish the
   image with `USER 0:0` and declare the application identity with Compose `user`.
-- OpenSandbox cannot set the service hostname, allocate a terminal, hold stdin open or apply a swap limit; requests for
-  these fail admission. It does not restart a main process: a service that exits the way Docker would restart voids
-  the run.
+- OpenSandbox cannot set the service hostname or apply a swap limit; these requests fail admission. It does not
+  restart a main process: a service that exits the way Docker would restart voids the run.
 - A foreground command that never started (missing binary, not executable, not in `PATH`) is a definite nonzero exit,
   not an unknown outcome. A `fork` that failed for lack of resources stays unknown. A 400 rejecting the request (for
   example a missing `cwd`) is a definite `INVALID` failure.
@@ -702,8 +708,8 @@ Selected by `opensandbox.filesystem_protocol`. `"upstream"` sends no extension f
 them; `"sandbox-system-v1"` maps Compose `read_only`, `tmpfs` and `shm_size` to the internal lifecycle API, checks the
 effective configuration before startup, and treats unsupported requests as non-retryable.
 
-- **tmpfs.** Short syntax: absolute dir plus optional `size`, `mode`, `uid`, `gid`. Long syntax: `type: tmpfs`,
-  `target`, `tmpfs: {size, mode}`. Unsupported options (`noexec`, `nosuid`, read-only tmpfs) are rejected. `64m` →
+- **tmpfs.** Short syntax: absolute dir plus optional `rw`, `size`, `mode`, `uid`, `gid`. Long syntax: `type: tmpfs`,
+  `target`, `tmpfs: {size, mode}`. Unsupported options (`exec`, `noexec`, `nosuid`, read-only tmpfs) are rejected. `64m` →
   67108864. No `size` → half the service's requested memory, at least 64 MiB. At most eight mounts; total tmpfs plus
   `shm_size` no greater than requested memory; canonical absolute paths with no duplicate/parent-child/volume
   overlap; never at or under `/run`, `/var/run`, `/opt/opensandbox`, `/dev`, `/proc`, `/sys`, `/sandbox-data`,
@@ -795,7 +801,6 @@ image = "python:3.12-slim"        # any local image with sh, mkdir, rm, ls, chow
 |---|---|
 | Egress `allowlist` | Docker has no per-container destination filter; use `no-network` or `public` |
 | `tmpfs`, `read_only` | The archive API writes beneath a tmpfs mount and refuses a read-only root |
-| `tty`, `stdin_open` | The main process is a background exec whose output goes to a file |
 | A `restart` Docker would apply | The main process is not restarted; the run is voided instead |
 | GPUs, `storage_mb`, static addresses, network `ipam`, volume drivers | Not mapped |
 

@@ -20,10 +20,6 @@ def admission_errors(plan: TrialPlan, caps: Capabilities) -> Iterator[str]:
             yield f"{name}: deployment requires a root image, but image USER is {unit.non_root_image_user!r}"
         if unit.hostname and not caps.hostname:
             yield f"{name}: deployment cannot set hostname {unit.hostname!r} for gethostname()"
-        if unit.tty and not caps.tty:
-            yield f"{name}: deployment cannot allocate a tty"
-        if unit.stdin_open and not caps.stdin_open:
-            yield f"{name}: deployment cannot keep stdin open (stdin_open)"
         if unit.memswap_limit is not None and not caps.memswap_limit:
             yield f"{name}: deployment cannot set memswap_limit"
         requested = unit.requirements

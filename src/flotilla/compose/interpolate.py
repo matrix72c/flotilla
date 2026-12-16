@@ -46,7 +46,7 @@ def _walk(value: object, variables: Mapping[str, str], unresolved: dict[str, str
 
 
 def _string(text: str, variables: Mapping[str, str], unresolved: dict[str, str | None], path: str) -> str:
-    """Substitute `$$`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}` and `${VAR+alt}`.
+    """Substitute `$$`, `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}` and `${VAR+alt}`.
 
     Defaults and alternatives may themselves contain references (`${NO_PROXY:+${NO_PROXY},}`), as in Compose.
     An alternative is evaluated only when it is used, so variables inside an unused one are not recorded.
@@ -60,8 +60,12 @@ def _string(text: str, variables: Mapping[str, str], unresolved: dict[str, str |
         elif text.startswith("${", i):
             value, i = _reference(text, i, variables, unresolved, path)
             out.append(value)
-        elif text[i] == "$" and _NAME.match(text, i + 1):
-            raise InterpolationError(f"{path}: bare $VAR is not supported, use ${{VAR}}: {text!r}")
+        elif text[i] == "$" and (name := _NAME.match(text, i + 1)):
+            var = name.group()
+            if var not in variables:
+                unresolved[var] = None
+            out.append(variables.get(var, ""))
+            i = name.end()
         else:
             out.append(text[i])
             i += 1

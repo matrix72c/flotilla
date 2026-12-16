@@ -55,7 +55,11 @@ TIMEOUT_S = 60.0
 
 
 class RegistryError(ValueError):
-    """An image config could not be read: a bad reference, an unreachable registry, a refused read."""
+    """An image config could not be read: a bad reference, invalid data or a refused read."""
+
+
+class RegistryUnavailable(ConnectionError):
+    """A registry request failed in transit or the registry could not serve it."""
 
 
 class ImageConfigs:
@@ -205,14 +209,17 @@ class ImageConfigs:
             try:
                 response = self._http().get(url, headers=headers)
             except httpx.HTTPError as exc:
-                raise RegistryError(f"cannot read {url}: {exc}") from exc
+                raise RegistryUnavailable(f"cannot read {url}: {type(exc).__name__}") from exc
             if response.status_code == 401:
                 if attempt == 1:
                     token = self._authenticate(host, repository, response)
                     continue
                 break  # the token the realm issued was refused too: the diagnosis below
             if response.status_code >= 400:
-                raise RegistryError(f"{url} returned HTTP {response.status_code}")
+                error = (
+                    RegistryUnavailable if response.status_code == 429 or response.is_server_error else RegistryError
+                )
+                raise error(f"{url} returned HTTP {response.status_code}")
             return response
         raise RegistryError(f"{url} refused the credentials offered for {host}")
 

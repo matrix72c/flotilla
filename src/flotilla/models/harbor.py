@@ -661,9 +661,6 @@ class TaskPaths:
     def __init__(self, task_dir: Path | str):
         self.task_dir = Path(task_dir).resolve()
 
-    def validate_input_tree(self, path: Path, *, exclude: Callable[[Path], bool] | None = None) -> None:
-        _validate_input_tree(path, self.task_dir, exclude=exclude)
-
     @property
     def config_path(self) -> Path:
         return self.task_dir / self.CONFIG_FILENAME
@@ -719,37 +716,6 @@ class TaskPaths:
     def discovered_step_test_path_for(self, step_name: str, task_os: TaskOS | None) -> Path | None:
         test = self.step_test_path_for(step_name, task_os)
         return test if test.exists() else None
-
-
-def _validate_input_tree(path: Path, root: Path, *, exclude: Callable[[Path], bool] | None = None) -> None:
-    """Every input stays within the task, including the descendants of a directory link, with no cycles.
-    The entry path and links are resolved; a directory reached without following a link and the plain
-    files in it are inside the task by construction, and resolving every file costs a lstat per path
-    component per file, which is what a walk over an init volume of a thousand files spends on a
-    network file system. Children are visited by the path they are reached through, so `exclude` sees
-    the same paths as the selection it guards."""
-    root = root.resolve()
-    checked: set[Path] = set()
-
-    def visit(candidate: Path, ancestors: frozenset[Path], entry: bool) -> None:
-        if exclude is not None and exclude(candidate):
-            return
-        resolved = candidate.resolve() if entry or candidate.is_symlink() else candidate
-        if not resolved.is_relative_to(root):
-            raise ValueError(f"Input paths must stay within the task: {candidate}")
-        if not resolved.is_dir():
-            return
-        if resolved in ancestors:
-            raise ValueError(f"Input directory links must not form cycles: {candidate}")
-        if exclude is None and resolved in checked:
-            return
-        with os.scandir(candidate) as children:
-            for child in children:
-                if child.is_symlink() or child.is_dir():
-                    visit(Path(child.path), ancestors | {resolved}, False)
-        checked.add(resolved)
-
-    visit(path, frozenset(), True)
 
 
 def validate_output_path(path: Path, root: Path) -> None:
@@ -927,10 +893,13 @@ class TaskFileFilter:
         if directory in self._ignore_specs:
             return self._ignore_specs[directory]
         ignore_path = directory / self.IGNORE_FILENAME
-        _validate_input_tree(ignore_path, self.task_dir)
-        if (ignore_path.exists() or ignore_path.is_symlink()) and not ignore_path.is_file():
-            raise ValueError(f"Ignore rules must be a regular file: {ignore_path}")
-        patterns = ignore_path.read_text().splitlines() if ignore_path.exists() else []
+        patterns = []
+        if ignore_path.exists() or ignore_path.is_symlink():
+            if not ignore_path.resolve().is_relative_to(self.task_dir.resolve()):
+                raise ValueError(f"Input paths must stay within the task: {ignore_path}")
+            if not ignore_path.is_file():
+                raise ValueError(f"Ignore rules must be a regular file: {ignore_path}")
+            patterns = ignore_path.read_text().splitlines()
         spec = GitIgnoreSpec.from_lines(patterns)
         self._ignore_specs[directory] = spec
         return spec
@@ -978,11 +947,10 @@ class TaskFileFilter:
             raise ValueError(f"Required task input is excluded by {self.IGNORE_FILENAME}: {relative_path.as_posix()}")
 
     def select(self, source_dir: Path) -> FileSelection:
-        """Validate and select a task input tree."""
+        """Select a task input tree under its ignore rules."""
         source_dir = Path(os.path.abspath(source_dir))
         if not source_dir.is_relative_to(self.task_dir):
             raise ValueError(f"Input paths must stay within the task: {source_dir}")
-        _validate_input_tree(source_dir, self.task_dir, exclude=self.is_excluded)
         return select_files(source_dir, exclude=self.is_excluded)
 
 

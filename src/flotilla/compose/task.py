@@ -47,11 +47,15 @@ class HarborTask:
 
 def find_tasks(roots: Iterable[Path]) -> Iterator[Path]:
     """Task directories under `roots`: dirs containing `task.toml`, not descended further; hidden dirs skipped."""
+
+    def onerror(exc: OSError) -> None:
+        raise exc
+
     for root in roots:
         if (root / TASK_FILE).is_file():
             yield root
             continue
-        for current, dirs, files in os.walk(root):
+        for current, dirs, files in os.walk(root, onerror=onerror):
             if TASK_FILE in files:
                 dirs.clear()
                 yield Path(current)

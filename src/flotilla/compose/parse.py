@@ -20,6 +20,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -92,13 +93,14 @@ def load_project(
 
     base = {MAIN: _main_service(main_image, main_build)} if implicit_main or main_image is not None else {}
     document: dict[str, Any] = {"services": base}
+    findings: list[Finding] = []
     for path in selected:
         loaded = read_document(path)
         if isinstance(loaded, Finding):
             # A tagged value can replace an entire document. No partial service set is reliable.
-            return Project({}, {}, frozenset(), (loaded,))
+            return Project({}, {}, frozenset(), (*findings, loaded))
         _reject_nulls(loaded, path.name)
-        resolved = _interpolate(loaded, variables, path.name)
+        resolved = _interpolate(loaded, variables, path.name, findings)
         _expand_env_files(resolved, root, path.name)
         document = _merge(document, resolved)
 
@@ -113,7 +115,8 @@ def load_project(
             main["working_dir"] = workdir
     _dedupe_mounts(document, "the Compose input")
     _relative_paths(document, root)
-    return normalize(document, require_main=implicit_main)
+    project = normalize(document, require_main=implicit_main)
+    return replace(project, findings=(*findings, *project.findings)) if findings else project
 
 
 def _main_service(main_image: str | None, main_build: bool) -> dict[str, Any]:
@@ -178,21 +181,17 @@ def _input_path(root: Path, path: Path) -> Path:
         raise ComposeError(str(exc)) from exc
 
 
-def _interpolate(document: dict[str, Any], variables: Mapping[str, str], name: str) -> dict[str, Any]:
-    """Substitute `${VAR}` throughout, refusing a bare reference nothing provides a value for.
-
-    Compose substitutes a blank string and warns, exiting 0, so `image: app:${TAG}` quietly
-    becomes `app:` and the task fails much later with an unrelated-looking error.
-    """
+def _interpolate(
+    document: dict[str, Any], variables: Mapping[str, str], name: str, findings: list[Finding]
+) -> dict[str, Any]:
+    """Substitute `$VAR` and `${VAR}`; note once per file which unset variables became empty strings."""
     try:
         result = interpolate(document, variables)
     except InterpolationError as exc:
         raise ComposeError(f"{name}: {exc}") from exc
-    required = sorted(key for key, default in result.unresolved.items() if default is None)
-    if required:
-        raise ComposeError(
-            f"{name}: references variables the task does not provide and that have no default: {required}"
-        )
+    missing = sorted(key for key, default in result.unresolved.items() if default is None)
+    if missing:
+        findings.append(Finding(name, "note", f"variables not set, substituted an empty string: {missing}"))
     assert isinstance(result.value, dict)  # a mapping in, a mapping out
     return result.value
 
@@ -268,7 +267,10 @@ def _declared_environment(value: object) -> dict[str, Any]:
 
 def _dotenv(root: Path) -> dict[str, str]:
     """The task's own `.env`, which supplies interpolation values only."""
-    path = root / DOTENV
+    try:
+        path = confined(root, DOTENV)
+    except ValueError as exc:
+        raise ComposeError(f".env: {exc}") from exc
     return read_env_file(path) if path.is_file() else {}
 
 

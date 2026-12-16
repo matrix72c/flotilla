@@ -203,8 +203,6 @@ class Capabilities:
     # Process and identity. A Compose user override does not change the image entrypoint identity.
     non_root_image_user: bool = False
     hostname: bool = False
-    tty: bool = False
-    stdin_open: bool = False
     # Other Compose requests
     memswap_limit: bool = False
     sysctls: bool = False  # namespaced keys

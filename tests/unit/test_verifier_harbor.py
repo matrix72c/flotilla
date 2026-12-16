@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,6 +14,7 @@ from flotilla.core import labels
 from flotilla.models.task import TaskDefinition
 from flotilla.platform.base import ExecResult, ProcessSpec
 from flotilla.runtime.client import Fleet
+from flotilla.runtime.environment import Service
 from flotilla.testing.harbor_local import attach_local_files
 from flotilla.testing.planning import APP, planned_task
 from flotilla.testing.platform import FakePlatform, SharedTree
@@ -20,6 +22,7 @@ from flotilla.testing.runtime import deployment as runtime_deployment
 from flotilla.testing.task import TaskHarness, prepared_source
 from flotilla.verifier import Infra
 from flotilla.verifier.harbor import harbor_collect, harbor_verify
+from flotilla.verifier.harbor_compat import Trial
 
 deployment = runtime_deployment
 
@@ -97,6 +100,49 @@ async def test_separate_task_stops_main_then_verifies_with_the_artifacts(
         assert result.rewards == {"reward": 1.0, "extra": 0.5}
         assert harness.files[(verifier_iid, "/logs/artifacts/answer.txt")] == answer
         await verifier.release()
+        await main.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["stat", "download_dir", "manifest"])
+@pytest.mark.parametrize("grading", ["separate", "shared-script", "shared-test"])
+async def test_collection_errors_are_fatal_only_for_grading_inputs(
+    tmp_path: Path,
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    grading: str,
+) -> None:
+    cfg, platform, _ = deployment
+    harness = Grader(platform, monkeypatch)
+    separate = grading == "separate"
+    path = prepared_source(tmp_path, name="broken", verifier=separate, shared_verifier=not separate)
+    if grading == "shared-script":
+        (path / "tests/verify.py").write_text("async def verify(ctx): pass\n")
+    task = definition(path)
+    out = tmp_path / "out"
+    manifest = out / "artifacts/manifest.json"
+    async with Fleet(config=cfg) as fleet:
+        main = await fleet.open(planned_task(path)["main"])
+        (iid,) = units(platform)
+        harness.leave_answer(iid)
+        if fault == "manifest":
+            manifest.mkdir(parents=True)
+        else:
+            method = "service_is_dir" if fault == "stat" and grading == "shared-test" else fault
+            monkeypatch.setattr(
+                Trial if method == "service_is_dir" else Service, method, AsyncMock(side_effect=OSError("interrupted"))
+            )
+        if grading == "shared-test":
+            await harbor_collect(task, main, out)
+            if fault != "manifest":
+                assert json.loads(manifest.read_text())[0]["status"] == ("ok" if fault == "stat" else "failed")
+        else:
+            with pytest.raises(Infra, match="cannot collect artifact") as raised:
+                await harbor_collect(task, main, out)
+            assert raised.value.retryable and isinstance(raised.value.__cause__, OSError)
+            assert "interrupted" not in raised.value.reason
+            assert not manifest.is_file()
         await main.release()
 
 
@@ -287,6 +333,8 @@ async def test_ordinary_task_grades_real_evidence(
                 await group.release()
                 group = await fleet.open(plans["verifier"])
             if score is None:
+                entries = json.loads((out / "artifacts/manifest.json").read_text())
+                assert ("/evidence/quantity.txt", "failed") in [(e["source"], e["status"]) for e in entries]
                 with pytest.raises(Infra, match="No reward file"):
                     await harbor_verify(task, group, out, timeout=30)
             else:

@@ -26,6 +26,18 @@ def test_accepts_plain_multi_service(caps: Capabilities) -> None:
     assert not _errors(_project({"db": {"image": "pg"}}), caps)
 
 
+@pytest.mark.parametrize("field", ["tty", "stdin_open"])
+def test_terminal_settings_are_noted_but_do_not_block_planning(field: str, caps: Capabilities) -> None:
+    project = _project({"app": {"image": "a", field: True}})
+    [note] = project.findings
+    assert (note.path, note.kind, note.reason) == (
+        f"services.app.{field}",
+        "note",
+        "ignored: no terminal is attached in a sandbox",
+    )
+    assert not _errors(project, caps)
+
+
 def test_multi_service_needs_link(caps: Capabilities) -> None:
     errors = _errors(_project({"db": {"image": "pg"}}), replace(caps, link=False))
     assert errors == ["deployment cannot connect this task's services"]
@@ -80,8 +92,6 @@ def test_volumes_need_shared_storage(caps: Capabilities) -> None:
     ("field", "value", "planned"),
     [
         ("hostname", "worker", "worker"),
-        ("tty", True, True),
-        ("stdin_open", True, True),
         ("memswap_limit", "128m", 128 * 1024**2),
         ("memswap_limit", -1, -1),
         ("dns", ["10.0.0.2"], ("10.0.0.2",)),

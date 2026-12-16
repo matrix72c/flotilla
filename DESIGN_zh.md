@@ -298,7 +298,7 @@ task/
 4. **看到的是实例的完整视图。** 写进挂载点即写进卷。
 5. **"不存在"与"取不到"可区分。** 路径不存在是一个确定的结果，通道失败是另一种错误；前者
    可以判 0 分，后者无法判分。
-6. **树的规则。** 放入：只接受普通文件与目录（任务目录里的链接与特殊文件在规划时拒绝）。
+6. **树的规则。** 放入：只接受普通文件与目录，上传时和 `flotilla inspect` 都检查待传的树。
    取出：沿用 Harbor 的规则——树内的符号链接保留为链接，指向树外的链接与特殊文件逐个跳过并
    记录，清除 setuid/setgid 位；一个坏条目不让整棵树失败。
 7. **大小上限是能力。** 单个文件与单次传输的上限由后端在 `Capabilities` 里声明，core 不写死。
@@ -440,7 +440,7 @@ tmpfs 挂载保持现在的形状（大小、权限位、属主），按能力�
 | 网络 | 多实例互连；UDP；按网络隔离；出网形态（`none`/`any`/`allowlist`）；出网能否放开 |
 | 挂载 | 共享卷；命名卷从镜像拷初始内容；tmpfs；只读根；`shm_size` |
 | 安全 | `cap_add`/`cap_drop`；`no-new-privileges`、`seccomp`；`group_add`；`ulimits`；`pids_limit`；`privileged`；各设备（`fuse`、`kvm`、`tun`）分别声明 |
-| 进程与身份 | 镜像 `USER` 非 root；`hostname` 改 `gethostname()`；`tty`/`stdin_open` |
+| 进程与身份 | 镜像 `USER` 非 root；`hostname` 改 `gethostname()` |
 | 资源 | GPU；`storage_mb`；`os` |
 | 其余 Compose | 命名空间内的 `sysctls`；`dns*`；静态 IP；`memswap_limit` |
 
@@ -465,8 +465,8 @@ create 失败的重建策略是后端的事。
 ### 3.6 拆除与回收
 
 - **release**：先停进程，再删实例，按标签确认删除；确认不了是 `CleanupError`。
-- **GC**：两次 list 间隔 `gc_window`；任一次看到该 launch 的实例就视为活着；list 失败则放弃
-  本轮。两次都看不到，才收集它的目录。
+- **GC**：两次观测间隔 `gc_window`；任一次看到带该 launch 标签的单元或存储沙盒，就视为活着。
+  GC 自己的存储沙盒不带 launch 标签。list 失败则放弃本轮。两次都看不到，才收集它的目录。
 - **对账**：create 响应超时不等于创建失败；按标签找回。
 
 ## 第 4 章 存储
@@ -557,9 +557,9 @@ driver 怎么完成这些操作（主机直接读写，或借平台实例）是 
   `env_file`；只读这几类，且都限制在任务目录内。
 - 没有 Compose 文件时合成一个只有 `main` 的项目，镜像取 `[environment].docker_image`。有
   Compose 时 `main` 默认保持运行，任务的 Compose 合并在上面。
-- 插值：`${VAR}`、`${VAR:-d}`、`${VAR-d}`、`${VAR:+a}`、`${VAR+a}`、`$$`。值来源依次为
-  `.env`、`CONTEXT_DIR`、运行配置的 `params`。比 Compose 严格的三条：
-  未定义且无默认值的引用拒绝；裸 `$VAR` 拒绝；env 文件值里的 `$` 拒绝。
+- 插值：`$VAR`、`${VAR}`、`${VAR:-d}`、`${VAR-d}`、`${VAR:+a}`、`${VAR+a}`、`$$`。值来自
+  `.env`、`CONTEXT_DIR`、运行配置的 `params`。未定义且无默认值的变量替换为空字符串，每个 Compose
+  文件用一条提示列出这些变量名。env 文件值里的 `$` 拒绝。
 - 镜像 tag 经 registry 固定为 digest，并从镜像 config 读 entrypoint、cmd、workdir、
   healthcheck、user。
 
@@ -574,7 +574,8 @@ driver 怎么完成这些操作（主机直接读写，或借平台实例）是 
 | `image`、`command`、`entrypoint`、`environment`、`env_file`、`working_dir`、`user`、`stop_signal`、`stop_grace_period`、`depends_on`、`healthcheck`、`volumes`、`secrets`、`configs`、`networks`、`links`、`volumes_from`、`extra_hosts`、`cpus`/`mem_limit`/`deploy.resources.limits` | 支持 | |
 | `ports`、`expose`、`init`、`labels`、`logging`、`pull_policy`、`domainname` | 等价 | 同网络互通所有端口 |
 | `platform` | 等价 | 只核对它与镜像 digest 的平台一致 |
-| `tmpfs`、`shm_size`、`read_only`、`cap_*`、`security_opt`、`group_add`、`ulimits`、`pids_limit`、`devices`、`privileged`、UDP 端口、`restart`、`hostname`、`tty`、`stdin_open`、`dns`、`dns_search`、`dns_opt`、`memswap_limit`、静态 IP、顶层卷的 driver 选项、非默认 `ipam`、命名卷从镜像拷初始内容 | 按平台能力 | |
+| `tty`、`stdin_open` | 忽略 | 设为 `true` 时提示未连接终端 |
+| `tmpfs`、`shm_size`、`read_only`、`cap_*`、`security_opt`、`group_add`、`ulimits`、`pids_limit`、`devices`、`privileged`、UDP 端口、`restart`、`hostname`、`dns`、`dns_search`、`dns_opt`、`memswap_limit`、静态 IP、顶层卷的 driver 选项、非默认 `ipam`、命名卷从镜像拷初始内容 | 按平台能力 | |
 | `sysctls` 中命名空间内的键（`net.*`、`kernel.shm*`、`fs.mqueue.*`） | 按平台能力 | |
 | `sysctls` 中其余的键 | 不支持 | 破坏隔离：影响宿主 |
 | `scale`、`profiles`、`extends`、顶层 `include`、`!reset`/`!override`、只改 healthcheck 时间参数而沿用镜像的 test | 未实现 | 待办 |
@@ -660,11 +661,13 @@ driver 怎么完成这些操作（主机直接读写，或借平台实例）是 
 1. **先停后取。** 所有 Actor 确认停止后才取证；停止无法确认，本次不判分。
 2. **没有分不是零分。** 无法判分的结果没有 `rewards`，只有状态与原因。
 3. **两组不同时存在。** 运行组与判分组之间只有 `artifacts/` 传过去。
+   内置取证将确认不存在的源记作 `failed`。查询文件状态、下载或写清单出错时，以可重试的 `Infra` 中止判分；
+   只有 `shared` 下的 `test.sh` 原地判分，副本仅作归档，才允许收集失败。
 
 ### 6.3 规划
 
-规划是同步的，不建任何实例。能从任务目录、运行配置和 harness 判断出来的错误都在这里报出，
-作为异常抛给调用方，不产生 `Reward`：
+规划是同步的，不建任何实例。它检查引用的路径，不遍历整个任务目录。
+规划错误作为异常抛给调用方，不产生 `Reward`：
 
 - 任务本身的错误（读取、字段、插值、Compose 解析、计划）：`origin = task`。
 - harness 绑定：每个 Actor 恰好一个 harness；Actor 要的 Skill、MCP 传输、MCP header 在 harness
@@ -737,12 +740,12 @@ Harness
 | Actor 超出时限 | 不是失败：结束原因记 `timeout`，照常判分 | | |
 | 一个组没能在时限内打开 | `infra` | `platform` | 是 |
 | 执行或文件通道失败（grading SDK 看到） | `infra` | `platform` | 是 |
-| 服务没起来：healthcheck 失败、一次性服务非零退出、主进程启动后退出 | `infra` | `task` | 是 |
+| 服务没起来（`SERVICE`）：healthcheck 失败、一次性服务非零退出、主进程启动后退出 | `infra` | `task` | 否 |
 | 主进程按 Docker 会重启的方式退出，而后端不支持 restart | `infra` | `platform` | 是 |
 | 平台明确拒绝请求为"不支持"（8.3） | `infra` | `platform` | 否 |
 | 平台配额不够、限流（7.2） | `infra` | `platform` | 是 |
 | 其他运行时错误 | `infra` | `platform` | 是 |
-| 任务脚本主动抛 `Infra`（未标可重试） | `infra` | `task` | 否 |
+| 任务脚本主动抛 `Infra`，直接原因不是 `FlotillaError` 或 `OSError` | `infra` | `task` | 按脚本指定 |
 | 其他未预期的异常 | `infra` | 当时在执行谁的代码 | 否 |
 
 ### 6.7 取消
@@ -833,7 +836,7 @@ Flotilla 不探测平台，也不按探测结果拒绝任务。每个平台都�
 | `flotilla.verifier`：`Context`、`Infra`、`Result` | 任务作者 | `setup.py`、`collect.py`、`verify.py` 用的 SDK |
 | `Backend`、`Storage` | 后端作者 | 第 3、4 章的协议 |
 | `flotilla.testing` | 下游测试 | 忠实实现协议的假后端与假存储 |
-| `flotilla inspect`、`flotilla gc` | 运维 | 对整个数据集跑 `plan`；收集已结束 launch 的目录 |
+| `flotilla inspect`、`flotilla gc` | 运维 | 对整个数据集跑 `plan` 并扫描上传源；收集已结束 launch 的目录 |
 
 不在表里的都是内部实现，可以随时改。不提供脱离 `run` 单独打开环境的公开接口。
 
@@ -845,7 +848,7 @@ Flotilla 不探测平台，也不按探测结果拒绝任务。每个平台都�
   环境变量名由 `config.registry.credential_envs` 给出，由调用方自己绑定。
 - `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`。
   规划可以不带 harness（跳过 harness 检查与挂载，`flotilla inspect` 就是这样查数据集的）；`run` 要求每个 Actor
-  恰好绑定一次。规划不读 `run_id` 与 `output_dir`。
+  恰好绑定一次。规划不读 `run_id` 与 `output_dir`。打开组前，`run` 要求 `output_dir` 不存在或为空目录，避免混入其他运行的证据。
 - `Plan` 与 `Group`：`plan.groups` 按运行打开的顺序给出组；`Group.services` 报告每个服务的尺寸，
   `Group.build_timeout_sec` 是打开它的那份预算，`Group.warnings` 是方言记下的 note。规划不建实例、不碰平台，
   只读任务目录与镜像配置。
@@ -909,7 +912,7 @@ import 契约保证的是层图，不是模块路径。1.0 之前 minor 版本�
 | `verifier` | 任务脚本的 SDK；只依赖服务句柄 |
 | `flow` | 一次运行、规划、harness 边界、`Reward` |
 | `client` | 公开客户端 `Flotilla`：`plan`、`run`、`close` |
-| `inspect` | `flotilla inspect` 的报告：对数据集跑 `client.plan` |
+| `inspect` | `flotilla inspect` 的报告：对数据集跑 `client.plan` 并检查上传源 |
 | `cli`、`testing`、`storage_build` | 最外层：命令、下游测试替身、构建存储镜像；内部不导入它们 |
 
 与"每层只依赖下面一层"的理想图相比有两处让步，都由代码结构决定：`config` 是独立一层，夹在 `core` 与

@@ -152,7 +152,7 @@ Flotilla 不支持的字段属于四类之一。含义是后端能兑现的字�
 | `healthcheck` | `test`、`interval`、`timeout`、`retries`、`start_period`、`start_interval`、`disable`。声明的 healthcheck 必须给出 `test`：只覆盖时间参数而沿用镜像的 test 未实现。没有声明 healthcheck 的服务继承镜像的 `HEALTHCHECK`；`["NONE"]` 或 `disable: true` 关掉它 |
 | `volumes` | 见 [卷与 bind 挂载](#卷与-bind-挂载) |
 | `secrets`、`configs` | 见 [Secret 与 config](#secret-与-config) |
-| `tmpfs`、`type: tmpfs` | 原生内存挂载；需要已验证的 `native_tmpfs`。短语法支持 size/mode/uid/gid；长语法支持 size/mode。不做目录模拟 |
+| `tmpfs`、`type: tmpfs` | 原生内存挂载；需要已验证的 `native_tmpfs`。短语法支持 size/mode/uid/gid，`rw` 等同默认值；长语法支持 size/mode。不做目录模拟 |
 | `shm_size` | `/dev/shm` 容量；需要 `sandbox-system-v1` 文件系统方言（在上游 OpenSandbox 上拒绝）。与 tmpfs 计入同一份内存预算。不写时用平台默认。见 [OpenSandbox](#opensandbox-后端) |
 | `networks` | 带 `aliases` 的列表或映射。`gw_priority`/`priority` 等价。静态 `ipv4_address`/`ipv6_address` 按平台能力（能力 `static_ip`；OpenSandbox 拒绝它们） |
 | `network_mode` | 只有 `none`。`host`、`bridge`、`service:*` 与 `container:*` 拒绝 |
@@ -177,13 +177,15 @@ Flotilla 不支持的字段属于四类之一。含义是后端能兑现的字�
 | `platform`、`domainname` | 等价：digest 固定镜像平台；域名只记录 |
 | `memswap_limit` | 按平台能力的内存加交换上限，字节，`-1` 表示无限或 `0` 表示未设 |
 | `pid`、`ipc`、`userns_mode`、`runtime`、`cgroup` | 拒绝（隔离） |
-| `tty`、`stdin_open` | 按平台能力，各自独立。`false` 表示两者都不要 |
+| `tty`、`stdin_open` | 忽略。设为 `true` 时会提示沙盒未连接终端 |
 | `devices` | `/dev/fuse`、`/dev/kvm` 与 `/dev/net/tun`，同一路径、`rwm`（默认），各自按平台能力（能力 `devices`）。其他宿主设备拒绝。OpenSandbox 上设备让服务跑在特权运行时 |
 | `extends`、`profiles`、`scale` | 拒绝（未实现）：每个都会展开成模型已有的东西 |
 | 其他任何键，包括资源上限之外的 `deploy` 键与 `x-*` | 拒绝 |
 
 一个服务可以既有要求健康的依赖者，也有要求成功完成的依赖者。两个条件独立跟踪；只要求成功完成的依赖者不要求该服务通过
-healthcheck。
+healthcheck。探测命令未超时且退出码为 126 或 127 时，即使在 `start_period` 内也立即判失败。这种失败和重试耗尽时，
+错误信息包含最后一次探测输出（stdout 接 stderr）的末尾 4096 字节和主进程日志尾部。若因执行通道不可用跳过探测，也会
+列出跳过的轮数。
 
 ### 卷与 bind 挂载
 
@@ -238,20 +240,15 @@ Compose `network_mode: none` 还会把服务排除在对端链接之外，所以
 
 ### 变量插值
 
-插值支持 `${VAR}`、`${VAR:-default}`、`${VAR-default}`、`${VAR:+alt}`、`${VAR+alt}`，以及 `$$` 表示字面美元符号，
+插值支持 `$VAR`、`${VAR}`、`${VAR:-default}`、`${VAR-default}`、`${VAR:+alt}`、`${VAR+alt}`，以及 `$$` 表示字面美元符号，
 默认值内允许引用。宿主环境从不读取：值来自 `environment/.env`、`CONTEXT_DIR`（绝对的环境目录），以及调用方为本次运行
 提供的值（`RunConfig.params`）。插值只发生一次，在任务规划时；打开时没有延迟替换。
 
-有三条规则比 Compose 更严格，每条都对应 Compose 替换了作者没写的东西的情形：
+未定义且无默认值的变量替换为空字符串，每个 Compose 文件用一条提示列出这些变量名。要把字面 `$` 传给沙盒里的 shell，
+写成 `$$`。
 
-- 没有任何定义、也没有默认值的引用**拒绝**。Compose 只警告并替换成空字符串，那会把空字符串烙进（例如）镜像引用，
-  很久之后才失败。
-- 裸 `$VAR` 拒绝；必须写 `${VAR}`。
-- env 文件值或变量名里的 `$` 拒绝，无论是否加引号：Compose 会拿这些值依次对 shell 环境、更早的键、更早的文件以及
-  服务自己的 `environment` 再插值。
-
-每条更严格的规则都由一个测试钉住，断言 Compose 会读取 Flotilla 拒绝的东西，所以它保持为一个有意的选择。
-`tests/contract/compose_differential.py` 是一致性的证据。
+env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla 不在 env 文件中继续插值。
+`tests/contract/compose_differential.py` 对照 Compose 检查解析结果。
 
 ## 部署文件
 
@@ -356,7 +353,7 @@ Compose `network_mode: none` 还会把服务排除在对端链接之外，所以
 
 | 键 | 默认值 | 含义 |
 |---|---|---|
-| `gc_window` | `180` | GC 两次观测之间的时间；两次观测都没有列出任何单元的 launch 被收集。必须大于 `platform.list_visibility_s` |
+| `gc_window` | `180` | GC 两次观测之间的时间；两次观测都没列出该 launch 的单元或存储沙盒才收集。必须大于 `platform.list_visibility_s` |
 | `trial_ttl` | `1800` | 每个服务沙盒的平台 TTL，环境存活期间不断续租 |
 | `renew_before_s` | `600` | 剩余 TTL 为这么多时续租（上限为 `trial_ttl / 2`） |
 | `renew_margin_s` | `120` | 续租的安全余量（上限为 `renew_before_s` 的一半） |
@@ -402,7 +399,8 @@ Compose `network_mode: none` 还会把服务排除在对端链接之外，所以
 `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=..., config={}, timeout_multiplier=None)`
 是一次运行决定的东西。`config` 是 `task.toml` 的形状，替换任务里的同名字段；`harnesses` 为每个 Actor 绑定一次。只做
 规划时 `harnesses` 可以为空（跳过 harness 检查与挂载，`flotilla inspect` 就是这样检查数据集的）；运行时要求每个 Actor
-恰好绑定一次。规划既不读 `run_id` 也不读 `output_dir`。
+恰好绑定一次。规划既不读 `run_id` 也不读 `output_dir`。运行时 `output_dir` 必须不存在或为空目录，否则
+`run` 在创建沙盒前抛出 `Refused`（origin 为 `flow`），保留已有文件。
 
 `Plan` 持有运行配置写成的任务（`definition`）、Actor 所在的组（`run`），以及 `separate` 模式下判分打开的组
 （`verifier`）；`plan.groups` 按打开顺序列出它们。每个 `Group` 报告它的 `services`（名字到打开尺寸）、
@@ -457,7 +455,7 @@ harness 返回带 `completed`、`max_turns` 或 `failed` 的 `ActorReport`；没
 目录下还剩什么。未确认的删除留在报告里，客户端在后台重试（1 s，倍增到 60 s）。
 
 `client.close()` 在同一个 close 超时内把每个仍未确认的清理再重试一次，使用保留的属主记录。它不碰 `launches/<launch>`：
-目录留在那里，直到 `flotilla gc` 在两次观测都看不到该 launch 的任何单元后把它收掉。
+目录留在那里，直到 `flotilla gc` 在两次观测都看不到该 launch 的单元或存储沙盒后把它收掉。
 
 经存储沙盒读取共享存储 `stat` 元数据时，对瞬时/限流的传输错误与未知命令响应会重试：最多五次尝试，延迟 0.5/1/2/4 s，
 重试准入窗口 30 s。命令退出失败与畸形输出不重试。这是瞬时读取恢复，不是修复存储服务，也不会解开硬 NFS 挂载上被内核
@@ -493,12 +491,16 @@ span 不带 argv、输出、环境值或凭据。
 
 ## 判分脚本
 
+没有 `tests/collect.py` 时，内置取证把确认不存在的文件在 `artifacts/manifest.json` 中记为 `failed`。
+使用 `separate` 或 `tests/verify.py` 时，查询文件状态、下载或写清单失败会以可重试的 `Infra` 中止取证。
+只有 `shared` 下的 `test.sh` 原地读取文件，归档副本才允许收集失败。
+
 任务的 `tests/verify.py`（以及任务声明时，`tests/setup.py`、`tests/collect.py`）从 `flotilla.verifier` 导入：
 
 | 名字 | 含义 |
 |---|---|
 | `Result(rewards, by_actor=None, evidence=None)` | 一个判分器返回的东西。`rewards` 把名字映射到有限数；`by_actor` 把 Actor 名映射到它们自己的 reward 映射；`evidence` 必须是 JSON |
-| `Infra(reason, retryable=False)` | 这次运行无法判分：没有分数，不是零分。平台失败、同一个任务可以直接重跑时 `retryable=True`；任务自己的脚本抛错或产出无法判分的结果时 `False` |
+| `Infra(reason, retryable=False)` | 这次运行无法判分：没有分数，不是零分。verdict 保留 `retryable`；直接原因是 `FlotillaError` 或 `OSError` 时归 `platform`，否则归 `task` |
 
 判分命令的非零退出是任务自己的结果。抛 `Infra` 属于基础设施问题。
 
@@ -552,6 +554,7 @@ span 不带 argv、输出、环境值或凭据。
 | 命令的 `timeout` 在发送前就已过 | `FlotillaError` | `CAPACITY` | 是——什么都没跑，环境仍可用 |
 | 清理无法确认删除 | `CleanupError` | — | 再次 close 或 `flotilla gc` |
 | 判分超出它的超时 | `infra` verdict | — | 策略选择 |
+| 读取 registry 时网络出错，或返回 HTTP 429、5xx | 规划时 `Refused`，`origin` 为 `platform` | — | 检查 registry 可用性 |
 | 任务数据畸形，或部署无法创建它 | 规划时 `Refused`，`origin` 为 `task` 或 `platform` | — | 修输入；同一个任务会以同样方式失败 |
 
 `retryable` 表示调用方可以再试，不表示有副作用的命令可以重放。运行时里没有任何东西重放 exec。
@@ -563,11 +566,11 @@ flotilla inspect TASK... --config platform.toml [--run-config run.toml] [--out r
 flotilla gc --config platform.toml [--launch ID]
 ```
 
-- `inspect` 完全按 `open` 的方式规划每个点名的任务目录（或包含它们的根），每个失败任务打印一行；非零退出表示至少有一个
-  打不开。`--run-config` 把一个 `task.toml` 形状的运行配置应用到每个任务。`--out` 写出完整 JSON 报告；`--json` 打印
-  它而不是逐行输出。把退出码用作提交门禁是提交方的策略。
-- `gc` 两次观测平台，间隔 `reaper.gc_window`，收集两次都没有列出任何单元的每个 launch。`--launch ID` 不等时间直接收集
-  一个 launch，它还有单元被列出时拒绝；只在确认属主已退出后使用。
+- `inspect` 逐个规划指定路径下的任务，再扫描服务上传源、卷的初始内容和内置判分器要上传的测试，拒绝其中的链接、特殊文件和
+  大小超过 `max_transfer_bytes` 的单个文件。每个失败任务打印一行；有失败就非零退出。`--run-config` 把一个 `task.toml`
+  形状的运行配置应用到每个任务。`--out` 写出完整 JSON 报告；`--json` 打印它而不是逐行输出。把退出码用作提交门禁是提交方的策略。
+- `gc` 两次观测平台，间隔 `reaper.gc_window`。任一次列出带该 launch 标签的单元或存储沙盒，便保留该 launch。
+  GC 自己的存储沙盒不带 launch 标签。`--launch ID` 跳过等待，连同该 launch 遗留的存储沙盒一起清理，但列出它的单元时拒绝收集；只在确认属主已退出后使用。
 
 ## OpenSandbox 后端
 
@@ -585,8 +588,8 @@ HTTP 客户端并显式关闭它们。错误消息保留 HTTP 状态与受限的
   `stop_signal`）。
 - execd 守护进程以 root 运行，所以每个任务镜像都必须声明 root `USER`（空、`0`、`0:0` 或 `root`）。用 `USER 0:0`
   发布镜像，用 Compose `user` 声明应用身份。
-- OpenSandbox 不能设置服务主机名、分配终端、保持 stdin 打开或应用交换上限；这些请求在准入时失败。它不重启主进程：服务
-  以 Docker 会重启的方式退出时本次运行作废。
+- OpenSandbox 不能设置服务主机名或应用交换上限；这些请求在准入时失败。它不重启主进程：服务以 Docker 会重启的方式
+  退出时本次运行作废。
 - 从未启动的前台命令（二进制缺失、不可执行、不在 `PATH`）是确定的非零退出，不是未知结果。因资源不足失败的 `fork`
   保持未知。拒绝请求的 400（例如 `cwd` 缺失）是确定的 `INVALID` 失败。
 - 只有命令流把 HTTP 409 `CONFLICT` 当作部署方的显式繁忙拒绝（`CommandBusy`）。裸 409、其他状态码以及其他路由上的冲突
@@ -624,8 +627,8 @@ HTTP 客户端并显式关闭它们。错误消息保留 HTTP 状态与受限的
 把 Compose `read_only`、`tmpfs` 与 `shm_size` 映射到内部生命周期 API，在启动前检查生效配置，并把不支持的请求当作不可
 重试。
 
-- **tmpfs。** 短语法：绝对目录加可选的 `size`、`mode`、`uid`、`gid`。长语法：`type: tmpfs`、`target`、
-  `tmpfs: {size, mode}`。不支持的选项（`noexec`、`nosuid`、只读 tmpfs）拒绝。`64m` → 67108864。不给 `size` →
+- **tmpfs。** 短语法：绝对目录加可选的 `rw`、`size`、`mode`、`uid`、`gid`。长语法：`type: tmpfs`、`target`、
+  `tmpfs: {size, mode}`。不支持的选项（`exec`、`noexec`、`nosuid`、只读 tmpfs）拒绝。`64m` → 67108864。不给 `size` →
   服务请求内存的一半，至少 64 MiB。最多八个挂载；tmpfs 加 `shm_size` 总量不超过请求内存；规范绝对路径，无重复/
   父子/卷重叠；永远不在 `/run`、`/var/run`、`/opt/opensandbox`、`/dev`、`/proc`、`/sys`、`/sandbox-data`、`/data`、
   `/var/lib/docker` 或 `/.flotilla` 处或其下；不在特权运行时上。tmpfs 计入沙盒内存。
@@ -703,7 +706,6 @@ image = "python:3.12-slim"        # 任一含 sh、mkdir、rm、ls、chown、chm
 |---|---|
 | 出网 `allowlist` | Docker 没有按容器的目标过滤；用 `no-network` 或 `public` |
 | `tmpfs`、`read_only` | archive API 会在 tmpfs 挂载之下写入，并拒绝只读根 |
-| `tty`、`stdin_open` | 主进程是后台 exec，输出写到文件 |
 | Docker 会应用的 `restart` | 主进程不重启；本次运行作废 |
 | GPU、`storage_mb`、静态地址、网络 `ipam`、卷 driver | 未映射 |
 

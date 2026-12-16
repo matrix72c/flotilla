@@ -322,8 +322,8 @@ The backend must guarantee:
 4. **The view is the instance's complete view.** Writing into a mount point writes into the volume.
 5. **"Absent" and "unreachable" are distinguishable.** A path that does not exist is a definite result; a channel
    failure is a different error. The first can be graded 0; the second cannot be graded.
-6. **Tree rules.** Putting in: only regular files and directories are accepted (links and special files in the task
-   directory are refused at planning). Taking out: Harbor's rules apply — a symlink inside the tree stays a link,
+6. **Tree rules.** Putting in: only regular files and directories are accepted. Uploads and `flotilla inspect` check
+   the trees they transfer. Taking out: Harbor's rules apply — a symlink inside the tree stays a link,
    links pointing outside the tree and special files are skipped one by one and recorded, and setuid/setgid bits are
    cleared; one bad entry does not fail the whole tree.
 7. **Size limits are a capability.** The limit on a single file and on one transfer is declared by the backend in
@@ -483,7 +483,7 @@ Capabilities are grouped by semantics, and each one asks whether the backend can
 | Network | Interconnecting instances; UDP; per-network isolation; the egress forms (`none`/`any`/`allowlist`); whether egress can be widened |
 | Mounts | Shared volumes; copying a named volume's initial content from the image; tmpfs; read-only root; `shm_size` |
 | Security | `cap_add`/`cap_drop`; `no-new-privileges`, `seccomp`; `group_add`; `ulimits`; `pids_limit`; `privileged`; each device (`fuse`, `kvm`, `tun`) declared separately |
-| Process and identity | A non-root image `USER`; `hostname` changing `gethostname()`; `tty`/`stdin_open` |
+| Process and identity | A non-root image `USER`; `hostname` changing `gethostname()` |
 | Resources | GPU; `storage_mb`; `os` |
 | The rest of Compose | Namespaced `sysctls`; `dns*`; static IPs; `memswap_limit` |
 
@@ -510,8 +510,9 @@ retryable. The policy for recreating after a failed create is the backend's.
 
 - **release**: stop processes first, then delete instances, confirming each deletion by label; an unconfirmed
   deletion is a `CleanupError`.
-- **GC**: two lists `gc_window` apart; seeing a launch's instance in either one means it is alive; a failed list
-  abandons that round. Only when both are empty is its directory collected.
+- **GC**: two observations `gc_window` apart. A unit or storage sandbox labelled with the launch in either
+  observation keeps it alive. GC's own storage sandbox has no launch label. A failed list abandons the round;
+  only two empty observations allow collection of the directory.
 - **Reconciliation**: a timed-out create response is not a failed create; the instance is found again by its labels.
 
 ## Chapter 4 Storage
@@ -611,10 +612,9 @@ Those three are the only reasons for "unsupported". Every other field's end stat
   only these kinds, and all confined to the task directory.
 - Without a Compose file, a project with only `main` is synthesized, its image taken from `[environment].docker_image`.
   With one, `main` stays running by default and the task's Compose is merged on top.
-- Interpolation: `${VAR}`, `${VAR:-d}`, `${VAR-d}`, `${VAR:+a}`, `${VAR+a}` and `$$`. Values come, in order, from
-  `.env`, from `CONTEXT_DIR` and from the run config's `params`. Three rules are stricter than Compose: a reference
-  that nothing defines and that has no default is refused; a bare `$VAR` is refused; a `$` in an env file value is
-  refused.
+- Interpolation: `$VAR`, `${VAR}`, `${VAR:-d}`, `${VAR-d}`, `${VAR:+a}`, `${VAR+a}` and `$$`. Values come from
+  `.env`, `CONTEXT_DIR` and the run config's `params`. Unset variables without defaults become empty strings;
+  one note per Compose file lists their names. A `$` in an env file value is refused.
 - An image tag is pinned to its digest through the registry, and entrypoint, cmd, workdir, healthcheck and user are
   read from the image config.
 
@@ -628,7 +628,8 @@ Docker are in [REFERENCE](REFERENCE.md#compose-support).
 | `image`, `command`, `entrypoint`, `environment`, `env_file`, `working_dir`, `user`, `stop_signal`, `stop_grace_period`, `depends_on`, `healthcheck`, `volumes`, `secrets`, `configs`, `networks`, `links`, `volumes_from`, `extra_hosts`, `cpus`/`mem_limit`/`deploy.resources.limits` | Supported | |
 | `ports`, `expose`, `init`, `labels`, `logging`, `pull_policy`, `domainname` | Equivalent | Services on one network reach each other on every port |
 | `platform` | Equivalent | Only checked for platform agreement with the image digest |
-| `tmpfs`, `shm_size`, `read_only`, `cap_*`, `security_opt`, `group_add`, `ulimits`, `pids_limit`, `devices`, `privileged`, UDP ports, `restart`, `hostname`, `tty`, `stdin_open`, `dns`, `dns_search`, `dns_opt`, `memswap_limit`, static IPs, a top-level volume's driver options, a non-default `ipam`, copying a named volume's initial content from the image | Platform-dependent | |
+| `tty`, `stdin_open` | Ignored | `true` adds a note because no terminal is attached |
+| `tmpfs`, `shm_size`, `read_only`, `cap_*`, `security_opt`, `group_add`, `ulimits`, `pids_limit`, `devices`, `privileged`, UDP ports, `restart`, `hostname`, `dns`, `dns_search`, `dns_opt`, `memswap_limit`, static IPs, a top-level volume's driver options, a non-default `ipam`, copying a named volume's initial content from the image | Platform-dependent | |
 | The namespaced keys among `sysctls` (`net.*`, `kernel.shm*`, `fs.mqueue.*`) | Platform-dependent | |
 | The remaining `sysctls` keys | Unsupported | Breaks isolation: they affect the host |
 | `scale`, `profiles`, `extends`, top-level `include`, `!reset`/`!override`, changing only a healthcheck's timing parameters while keeping the image's test | Unimplemented | To do |
@@ -717,11 +718,13 @@ The **run group** is the group of instances holding the task's services; in `sep
    confirmed, this trial is not graded.
 2. **No score is not a zero.** An ungradable result has no `rewards`, only a status and a reason.
 3. **The two groups never exist at once.** Only `artifacts/` passes between the run group and the grading group.
+   Built-in collection records a missing source as `failed`. Stat, download or manifest write errors stop grading
+   with retryable `Infra`, except for `shared` grading by `test.sh`, where copies are for archival only.
 
 ### 6.3 Planning
 
-Planning is synchronous and creates no instance. Every error distinguishable from the task directory, the run config
-and the harnesses is reported here, raised to the caller as an exception, with no `Reward`:
+Planning is synchronous and creates no instance. It checks referenced paths without walking the task directory.
+Planning errors are raised to the caller as exceptions, with no `Reward`:
 
 - An error in the task itself (reading, fields, interpolation, Compose parsing, the plan): `origin = task`.
 - A harness binding: exactly one harness per Actor, and the Skills, MCP transports and MCP headers an Actor needs are
@@ -799,12 +802,12 @@ The last three are `task.toml` fields, and the run config overrides them by the 
 | An Actor exceeds its limit | Not a failure: the ending is recorded as `timeout` and grading proceeds as usual | | |
 | A group does not open within its limit | `infra` | `platform` | Yes |
 | The execution or file channel fails (as the grading SDK sees it) | `infra` | `platform` | Yes |
-| A service does not come up: a failed healthcheck, a one-shot service exiting nonzero, the main process exiting after it started | `infra` | `task` | Yes |
+| A service does not come up (`SERVICE`): a failed healthcheck, a one-shot service exiting nonzero, the main process exiting after it started | `infra` | `task` | No |
 | The main process exits in a way Docker would restart, and the backend does not support restart | `infra` | `platform` | Yes |
 | The platform explicitly refuses the request as "unsupported" (8.3) | `infra` | `platform` | No |
 | The platform is out of quota, or rate limits (7.2) | `infra` | `platform` | Yes |
 | Any other runtime error | `infra` | `platform` | Yes |
-| A task script raises `Infra` itself (not marked retryable) | `infra` | `task` | No |
+| A task script raises `Infra` without a `FlotillaError` or `OSError` as its direct cause | `infra` | `task` | As set by the script |
 | Any other unexpected exception | `infra` | Whichever code was running at the time | No |
 
 ### 6.7 Cancellation
@@ -905,7 +908,7 @@ neither Flotilla nor voyager provides tools for it.
 | `flotilla.verifier`: `Context`, `Infra`, `Result` | Task authors | The SDK that `setup.py`, `collect.py` and `verify.py` use |
 | `Backend`, `Storage` | Backend authors | The protocols of Chapters 3 and 4 |
 | `flotilla.testing` | Downstream tests | A fake backend and fake storage that implement the protocol faithfully |
-| `flotilla inspect`, `flotilla gc` | Operators | Run `plan` over a whole dataset; collect the directories of launches that ended |
+| `flotilla inspect`, `flotilla gc` | Operators | Plan a dataset and scan its upload sources; collect the directories of launches that ended |
 
 Everything not in the table is internal and may change at any time. There is no public way to open an environment on
 its own, apart from `run`.
@@ -920,6 +923,7 @@ its own, apart from `run`.
 - `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`.
   Planning may go without harnesses (skipping the harness checks and mounts, which is how `flotilla inspect` checks
   a dataset); `run` requires every Actor bound exactly once. Planning reads neither `run_id` nor `output_dir`.
+  Before opening a group, `run` requires `output_dir` to be absent or an empty directory so evidence belongs to one run.
 - `Plan` and `Group`: `plan.groups` gives the groups in the order they are opened; `Group.services` reports each
   service's size, `Group.build_timeout_sec` is the one budget for opening it, and `Group.warnings` holds the notes the
   dialect recorded. Planning creates no instance, touches no platform, and reads only the task directory and image
@@ -996,7 +1000,7 @@ in a layer and enforces the order; four narrower contracts constrain what the or
 | `verifier` | The SDK for task scripts; depends only on the service handle |
 | `flow` | One trial, planning, the harness boundary, `Reward` |
 | `client` | The public client `Flotilla`: `plan`, `run`, `close` |
-| `inspect` | `flotilla inspect`'s report: running `client.plan` over a dataset |
+| `inspect` | `flotilla inspect`'s report: running `client.plan` and checking uploads across a dataset |
 | `cli`, `testing`, `storage_build` | Outermost: the command line, the downstream test doubles, building the storage image; nothing internal imports them |
 
 Two concessions to the ideal picture of "each layer depends only on the one below" are both forced by the code's

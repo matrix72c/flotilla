@@ -76,7 +76,7 @@ class Run:
     ready: Ready | None = None
     monitor: Monitor | None = None
     released: bool = False
-    recovering: set[str] = field(default_factory=set)  # units whose cancelled command is being confirmed
+    recovering: dict[str, int] = field(default_factory=dict)  # pending cancellation confirmations per unit
     timer: asyncio.Task[None] | None = None
     operations: set[asyncio.Task[object]] = field(default_factory=set)
     service_operations: dict[asyncio.Task[object], str] = field(default_factory=dict)
@@ -385,7 +385,7 @@ class Manager:
             else next((name for name, unit in run.ready.handles.items() if unit.iid == handle.iid), None)
         )
         if unit is not None:
-            run.recovering.add(unit)
+            run.recovering[unit] = run.recovering.get(unit, 0) + 1
         self.emit("cancel_requested", eid, command_id=attempt.command_id)
 
         async def confirm() -> None:
@@ -415,7 +415,9 @@ class Manager:
                     await self.release(eid, preserve_operation=operation)
                 finally:
                     if unit is not None:
-                        run.recovering.discard(unit)
+                        run.recovering[unit] -= 1
+                        if not run.recovering[unit]:
+                            del run.recovering[unit]
                     outcome = "released" if run.released else "confirmed"
                     cancel.set_attribute("flotilla.outcome", outcome)
                     self.emit("cancel_finished", eid, category=outcome, command_id=attempt.command_id)
