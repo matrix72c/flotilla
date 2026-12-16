@@ -314,15 +314,19 @@ class Service:
         key = _key(path)
         return await self._files(lambda files, run, manager: files.read(key))
 
-    async def write_file(self, path: str, data: bytes, *, mode: int = 0o644) -> None:
-        """Write one file, owned by the service's own identity."""
+    async def write_file(
+        self, path: str, data: bytes, *, mode: int = 0o644, uid: int | None = None, gid: int | None = None
+    ) -> None:
+        """Write one file as `uid`/`gid`, defaulting to the service's identity."""
         if not 0 <= mode <= 0o777:
             raise ValueError("invalid file mode")
         key = _key(path)
 
         async def write(files: FileRoot, run: Run, manager: Manager) -> None:
             ctx = run.plan.units[self.name].context
-            await files.write(key, data, mode=mode, uid=ctx.uid, gid=ctx.gid)
+            await files.write(
+                key, data, mode=mode, uid=ctx.uid if uid is None else uid, gid=ctx.gid if gid is None else gid
+            )
 
         await self._files(write)
 

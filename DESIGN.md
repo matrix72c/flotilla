@@ -958,7 +958,8 @@ A harness gets its own service (`ActorService`), with only that service's files 
 | `exec(argv, timeout=None, cwd=None, env=None, uid=None, gid=None)` | Foreground execution, returning `ExecResult(exit_code, stdout, stderr, timed_out)`; no implicit shell |
 | `start_process(argv, …, stdin=None, stdout=None, stderr=None)` | Starts in the background; the three paths are opened as the process's own identity, like a shell's `<`, `>` and `2>`; with no `stdin` the process ends before it starts |
 | `mkdir(path, mode=0o755, uid=None, gid=None)` | Equivalent to `mkdir -p`; a new directory belongs to that identity; an existing one keeps its owner and mode |
-| `stat`, `read_file`, `write_file` | What is at a path; reading and writing one file |
+| `stat`, `read_file` | What is at a path; reading one file |
+| `write_file(path, data, mode=0o644, uid=None, gid=None)` | Write one file, defaulting to the service identity |
 | `identity(user)` | Resolves to `uid:gid` by Docker's rules, reading the instance's `/etc/passwd` and `/etc/group` |
 | `upload_file`, `download_file`, `upload_dir`, `download_dir` | Transfer files between the local machine and the instance; a tree put in may name its owner; a tree taken out has its links and special files handled by Harbor's rules |
 

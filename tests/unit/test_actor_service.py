@@ -46,6 +46,28 @@ async def test_mkdir_creates_as_the_given_identity_or_the_services_own(
 
 
 @pytest.mark.asyncio
+async def test_write_file_defaults_each_owner_field_to_the_service_identity(
+    deployment: tuple[PlatformConfig, FakePlatform, SharedTree], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, platform, _ = deployment
+    written: list[tuple[int, int, int]] = []
+    original = platform.write_file
+
+    async def recorded(handle: InstanceHandle, path: str, data: bytes, *, mode: int, uid: int, gid: int) -> None:
+        written.append((mode, uid, gid))
+        await original(handle, path, data, mode=mode, uid=uid, gid=gid)
+
+    async with Fleet(config=cfg) as fleet, environment(fleet, FixtureRequest(task(), "write")) as env:
+        monkeypatch.setattr(platform, "write_file", recorded)
+        service = ActorService(env.agent)
+        await service.write_file("/tmp/private", b"config", mode=0o600, uid=1000, gid=1001)
+        await service.write_file("/tmp/user", b"", uid=1000)
+        await service.write_file("/tmp/group", b"", gid=1001)
+        await service.write_file("/tmp/plain", b"")
+        assert written == [(0o600, 1000, 1001), (0o644, 1000, 0), (0o644, 0, 1001), (0o644, 0, 0)]
+
+
+@pytest.mark.asyncio
 async def test_a_process_reads_and_writes_the_files_it_is_given(
     deployment: tuple[PlatformConfig, FakePlatform, SharedTree],
 ) -> None:

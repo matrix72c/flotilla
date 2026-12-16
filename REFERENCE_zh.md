@@ -420,7 +420,8 @@ env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla �
 | `await service.exec(argv, timeout=None, cwd=None, env=None, uid=None, gid=None)` | `ExecResult(exit_code, stdout, stderr, timed_out)`；字节。`argv` 是参数序列，没有隐式 shell。`timeout` 缺省为 `runtime.exec_default_timeout_s` |
 | `await service.start_process(argv, ..., stdin=None, stdout=None, stderr=None)` | 后台 `Process`。指定的文件以进程自己的身份打开，像 shell 的 `<`、`>`、`2>`；`stdin` 缺失时进程在启动前结束。`status()`、`wait(timeout=None, poll_interval=0.2)`（不停它）、`stop()`（确认终止后才返回） |
 | `await service.mkdir(path, mode=0o755, uid=None, gid=None)` | 以该身份执行 `mkdir -p`；已存在的目录保留属主与模式 |
-| `read_file` / `write_file` | 字节进出；写出的文件属于服务身份 |
+| `read_file(path)` | 读取字节 |
+| `write_file(path, data, mode=0o644, uid=None, gid=None)` | 写入字节；未指定的 uid、gid 分别取服务身份的值 |
 | `stat(path)` | 路径上有什么（什么都没有时为 `None`） |
 | `identity(user)` | 按 Docker 规则对照镜像的 `/etc/passwd` 与 `/etc/group`，把 `name[:group]` 解析成 `uid:gid` |
 | `upload_file`、`download_file`、`upload_dir`、`download_dir` | 本机路径。路径约束与后端的 `max_transfer_bytes` 强制执行；链接与特殊文件放入时拒绝、取出时保留在树内或跳过 |

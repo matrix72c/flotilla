@@ -96,9 +96,11 @@ class ActorService:
     async def read_file(self, path: str) -> bytes:
         return await self._service.read_file(path)
 
-    async def write_file(self, path: str, data: bytes, *, mode: int = 0o644) -> None:
-        """Write one file, owned by the service's own identity; the parent must exist."""
-        await self._service.write_file(path, data, mode=mode)
+    async def write_file(
+        self, path: str, data: bytes, *, mode: int = 0o644, uid: int | None = None, gid: int | None = None
+    ) -> None:
+        """Write one file as `uid`/`gid`, defaulting to the service's identity; the parent must exist."""
+        await self._service.write_file(path, data, mode=mode, uid=uid, gid=gid)
 
     async def upload_file(self, source: str | Path, target: str) -> None:
         await self._service.upload_file(source, target)
