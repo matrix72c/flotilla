@@ -54,17 +54,19 @@ def inspect_source(client: Flotilla, task_dir: Path, config: RunConfig) -> TaskR
     try:
         plan = client.plan(task_dir, config)
         limit = client._config.platform_capabilities().max_transfer_bytes
-        for group in plan.groups:
-            trial = group.trial
-            for unit in trial.units.values():
-                for upload in unit.uploads:
-                    if upload.source is not None:
-                        location = f"{upload.source}: "
-                        scan_tree(trial.task_dir / upload.source, limit)
-            for volume in trial.volumes:
-                if volume.copy_from is not None:
-                    location = f"{volume.copy_from}: "
-                    scan_tree(trial.task_dir / volume.copy_from, limit)
+        # A separate verifier group built from the task's environment uploads the same sources as the run group.
+        sources = {
+            str(source): group.trial.task_dir / source
+            for group in plan.groups
+            for source in (
+                *(upload.source for unit in group.trial.units.values() for upload in unit.uploads),
+                *(volume.copy_from for volume in group.trial.volumes),
+            )
+            if source is not None
+        }
+        for name, source in sources.items():
+            location = f"{name}: "
+            scan_tree(source, limit)
         if plan.definition.verify is None:
             location = "tests: "
             paths = TaskPaths(plan.definition.path)
