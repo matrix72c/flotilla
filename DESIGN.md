@@ -741,6 +741,8 @@ Planning reads these inputs:
 | `config` | A `task.toml`-shaped table | Overrides the task: the fields it writes replace the fields of the same name, the fields it does not write leave the task's. Tables merge by key (`environment.services` service by service, field by field), lists of named tables merge by name, everything else is replaced whole; `actors` merge by Actor name and add or remove no Actor |
 | `timeout_multiplier` | A positive number | Multiplies `[agent].timeout_sec`, each Actor's, `[verifier].timeout_sec`/`setup_timeout_sec`/`collect_timeout_sec`, each collection hook's timeout and `build_timeout_sec`; what had no cap still has none |
 | `default_resources` | `cpus`, `memory_mb` | The size of a service that neither the task nor Compose sized |
+| `default_network_mode` | `public`, `allowlist` or `no-network` | The network mode of a task whose `[environment]` names none (unset: Harbor's `public`) |
+| `added_hosts` | Hosts | Hosts the run itself needs (a reverse proxy), added to every phase that does not reach the public network; a `no-network` phase becomes an allowlist of just these. A phase that names no mode keeps the environment's |
 | `harnesses` | Actor name → harness | One per Actor; its `mounts` are mounted into the Actor's service (and into the service of the same name in the `separate` grading group) |
 
 Planning refuses (over and above task errors such as `[[steps]]`): unknown fields; `network_mode = "allowlist"` while
@@ -861,8 +863,9 @@ the request timeout starts when the request is sent.
 The deployment file's fields and defaults are in [REFERENCE](REFERENCE.md#deployment-file). The deployment file
 contains no task semantics. Where a site's special rules touch how a task is written (a site where "public" can only
 allow one reverse-proxy host, a service's default resources, an environment variable added to the agent service), the
-caller writes them in the run config using `task.toml` fields, for example `[agent] network_mode = "allowlist"` and
-`allowed_hosts = [...]`.
+caller writes them in the run config. Network is the exception: a run-specific host the task cannot name is
+`added_hosts`, which joins the task's allowlists instead of replacing them, and a site that cannot give a public network
+sets `default_network_mode` for tasks that state no network.
 
 ## Chapter 8 Platform facts and validation
 
@@ -914,7 +917,7 @@ neither Flotilla nor voyager provides tools for it.
 scans the planned uploads without creating anything. `--runtime` instead uses the plan's Actor names to bind idle
 harnesses and calls `client.run`, consuming platform resources. Each Actor does nothing: success means the task
 was graded, not that it earned a positive reward (0 is expected). `--repeat` sets attempts per task, `--concurrency`
-bounds simultaneous runs on one client and `--startup` overrides the environment's opening budget. Each attempt has
+bounds tasks planned, or run, at once on one client and `--startup` overrides the environment's opening budget. Each attempt has
 its own temporary output directory and run ID, which ties the opening events to its report.
 
 Everything not in the table is internal and may change at any time. There is no public way to open an environment on
@@ -927,7 +930,7 @@ its own, apart from `run`.
 - `PlatformConfig.from_toml(path)` loads the platform file; `bind_credentials(env_file)` binds only the platform
   credential; the environment variable names for registry credentials are given by `config.registry.credential_envs`,
   and the caller binds them itself.
-- `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`.
+- `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None, default_network_mode=None, added_hosts=())`.
   Planning may go without harnesses (skipping the harness checks and mounts, which is how `flotilla validate` checks
   a dataset); `run` requires every Actor bound exactly once. Planning reads neither `run_id` nor `output_dir`.
   Before opening a group, `run` requires `output_dir` to be absent or an empty directory so evidence belongs to one run.

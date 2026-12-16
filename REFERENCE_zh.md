@@ -396,7 +396,7 @@ env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla �
 规划读取任务目录与每个镜像的配置（registry，按 digest），不读其他远端的东西。只做过规划的客户端从未到达平台。运行时
 在第一次运行开始时启动，在自己的 event-loop 线程上做续租、监控与清理。同时有多少次运行在途由调用方决定；没有队列。
 
-`RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=..., config={}, timeout_multiplier=None)`
+`RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=..., config={}, timeout_multiplier=None, default_network_mode=None, added_hosts=())`
 是一次运行决定的东西。`config` 是 `task.toml` 的形状，替换任务里的同名字段；`harnesses` 为每个 Actor 绑定一次。只做
 规划时 `harnesses` 可以为空（跳过 harness 检查与挂载，如 `flotilla validate` 的静态模式）；运行时要求每个 Actor
 恰好绑定一次。规划既不读 `run_id` 也不读 `output_dir`。运行时 `output_dir` 必须不存在或为空目录，否则
@@ -563,19 +563,21 @@ span 不带 argv、输出、环境值或凭据。
 
 ```sh
 flotilla validate TASK... --config platform.toml [--run-config run.toml] [--param KEY=VALUE]... \
-  [--runtime [--concurrency N] [--repeat N] [--startup SECONDS]] [--out report.json] [--json]
+  [--default-network MODE] [--add-host HOST]... [--concurrency N] \
+  [--runtime [--repeat N] [--startup SECONDS]] [--out report.json] [--json]
 flotilla gc --config platform.toml [--launch ID]
 ```
 
 - `validate` 接受一个或多个目录。有 `task.toml` 的目录代表一个任务，否则检查该目录下的全部任务。只检查一部分时，
   直接传这些任务的目录。`--run-config` 把一个 `task.toml` 形状的 TOML 表应用到每个任务。可重复传
-  `--param KEY=VALUE` 设置 `RunConfig.params`。
+  `--param KEY=VALUE` 设置 `RunConfig.params`。`--default-network MODE` 设置 `RunConfig.default_network_mode`，
+  每个 `--add-host HOST` 追加一项 `RunConfig.added_hosts`。`--concurrency N` 同时规划（带 `--runtime` 时同时运行）N 个任务，默认 1。
   - 默认不绑定 harness，逐个规划任务，再扫描服务上传源、卷的初始内容和内置判分器要上传的测试，拒绝其中的链接、
-    特殊文件和大小超过 `max_transfer_bytes` 的单个文件。不建沙盒，每个失败任务打印一行，最后打印汇总。
+    特殊文件和大小超过 `max_transfer_bytes` 的单个文件。不建沙盒，相同的失败原因只打印一次，附失败任务数和几个示例，最后打印汇总。
   - `--runtime` 消耗平台资源，需要设置平台文件指定的凭据环境变量。每个 Actor 都不做任何事，任务仍执行准备、
     采集与判分。能判分（`scored`）就算通过，不看分数高低，奖励预期为 0。每次运行结束打印耗时、启动各阶段耗时、
-    奖励、环境 ID 和失败原因。以下选项仅限 `--runtime`：`--concurrency N` 限制并发数，`--repeat N` 指定每个任务的
-    运行次数（两者默认均为 1），`--startup SECONDS` 替换 `environment.build_timeout_sec`，包括 `--run-config` 中的值。
+    奖励、环境 ID 和失败原因。以下选项仅限 `--runtime`：`--repeat N` 指定每个任务的
+    运行次数（默认 1），`--startup SECONDS` 替换 `environment.build_timeout_sec`，包括 `--run-config` 中的值。
   - `--out` 写出 JSON 报告；`--json` 打印它而不是文本。两种模式都报告 `passed` 和 `failed` 数量。静态模式列出
     `tasks`，运行模式按任务顺序、再按从 0 开始的运行序号列出 `attempts`。有失败或清理不完整时退出码为 1。
 - `gc` 两次观测平台，间隔 `reaper.gc_window`。任一次列出带该 launch 标签的单元或存储沙盒，便保留该 launch。

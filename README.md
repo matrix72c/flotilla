@@ -154,7 +154,7 @@ A Harbor task without `[[actors]]` is one Actor named `main`; bind `harnesses={"
   config from the registry. `flotilla validate --config platform.toml TASK...` plans every task the way a run would
   and scans its uploads. Supply parameters with repeated `--param KEY=VALUE`. Add `--runtime` to spend platform
   resources on real runs: each Actor does nothing, and a run passes if graded, even with the expected reward of 0.
-  Set parallel runs with `--concurrency N`, attempts per task with `--repeat N` and the startup budget with
+  Set parallel tasks with `--concurrency N`, attempts per task with `--repeat N` and the startup budget with
   `--startup SECONDS`. Either mode exits nonzero on failure.
 - **Compose, parsed by Flotilla.** `depends_on` with health conditions, healthchecks, networks and aliases, volumes,
   bind mounts, `env_file`, `.env` interpolation, resource limits, `user`. Every key is supported, approximated or

@@ -61,7 +61,8 @@ def test_missing_arguments_exit_2(argv: list[str]) -> None:
     "options",
     [
         ["--param", "missing-equals"],
-        ["--concurrency", "1"],
+        ["--concurrency", "0"],
+        ["--default-network", "open"],
         ["--repeat", "1"],
         ["--startup", "5"],
         ["--runtime", "--concurrency", "0"],

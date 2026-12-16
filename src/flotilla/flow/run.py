@@ -83,6 +83,12 @@ class RunConfig:
     default_resources: EnvironmentResources = DEFAULT_RESOURCES
     config: Mapping[str, Any] = field(default_factory=dict)
     timeout_multiplier: float | None = None
+    #: The network mode of a task whose `[environment]` names none (`public`, `allowlist`, `no-network`);
+    #: None keeps Harbor's `public`.
+    default_network_mode: str | None = None
+    #: Hosts the run itself needs, added to every phase that does not reach the public network; a
+    #: `no-network` phase becomes an allowlist of just these.
+    added_hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -158,7 +164,12 @@ def plan(platform: PlatformConfig, configs: ImageConfigSource, task: Path, confi
     params = dict(config.params)
     try:
         definition = load_definition(
-            task, params=params, run_config=config.config, timeout_multiplier=config.timeout_multiplier
+            task,
+            params=params,
+            run_config=config.config,
+            timeout_multiplier=config.timeout_multiplier,
+            default_network_mode=config.default_network_mode,
+            added_hosts=config.added_hosts,
         )
     except TaskError as exc:
         raise Refused(str(exc)) from exc

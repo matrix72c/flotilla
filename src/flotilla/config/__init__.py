@@ -106,9 +106,9 @@ class PlatformConfig(_Model):
             "datasets": "removed: task files are read from the task directory the run names and uploaded into each "
             "sandbox, so nothing is published or mounted per dataset; pass the task directory (or dataset root) to "
             "the run or flotilla validate instead",
-            "network": "removed: what a public phase reaches is the task's [environment].allowed_hosts, set per run "
-            "through the run config (environment / agent / verifier: network_mode = allowlist, "
-            "allowed_hosts = [...])",
+            "network": "removed: a phase reaches what the task's network_mode and allowed_hosts say; the hosts a "
+            "run needs are RunConfig.added_hosts, and the mode of a task that names none is "
+            "RunConfig.default_network_mode",
             "resources": "removed: a service's default size is a run setting (RunConfig.default_resources); "
             "a service's own size is [environment.services.<name>] (cpus, memory_mb), in the task or the run config",
             "limits": "removed: the caller controls concurrency, and the backend paces its own API calls in its own "

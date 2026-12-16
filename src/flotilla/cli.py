@@ -14,8 +14,9 @@ import json
 import sys
 import tomllib
 from collections.abc import Awaitable, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from flotilla.config import ConfigError, PlatformConfig
 from flotilla.core.deletion import Deleter
@@ -24,6 +25,9 @@ from flotilla.core.volumes import LAUNCHES
 from flotilla.platform.base import FlotillaError
 from flotilla.platform.clock import SystemClock
 from flotilla.runtime.types import CleanupError, require_timeout
+
+if TYPE_CHECKING:
+    from flotilla.validate import TaskReport
 
 #: What every command takes: the platform's TOML file, the same one the client loaded.
 CONFIG_HELP = "platform configuration file (TOML)"
@@ -75,8 +79,22 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="set a run parameter (repeatable)",
     )
+    command.add_argument(
+        "--default-network",
+        choices=("public", "allowlist", "no-network"),
+        help="network mode of a task whose [environment] names none (default: public)",
+    )
+    command.add_argument(
+        "--add-host",
+        action="append",
+        metavar="HOST",
+        default=[],
+        help="a host the run needs, added to every phase that does not reach the public network (repeatable)",
+    )
     command.add_argument("--runtime", action="store_true", help="run and grade tasks on the platform with idle Actors")
-    command.add_argument("--concurrency", type=_count, metavar="N", help="concurrent runs with --runtime (default: 1)")
+    command.add_argument(
+        "--concurrency", type=_count, metavar="N", help="tasks planned, or with --runtime run, at once (default: 1)"
+    )
     command.add_argument("--repeat", type=_count, metavar="N", help="attempts per task with --runtime (default: 1)")
     command.add_argument(
         "--startup", type=_startup, metavar="SECONDS", help="override environment.build_timeout_sec with --runtime"
@@ -94,7 +112,7 @@ def _build_parser() -> argparse.ArgumentParser:
 async def _validate(args: argparse.Namespace) -> int:
     from flotilla.client import Flotilla
     from flotilla.flow.run import RunConfig
-    from flotilla.validate import Attempt, Recorder, TaskReport, sources_of, validate_runtime, validate_source
+    from flotilla.validate import Attempt, Recorder, sources_of, validate_runtime, validate_source
 
     cfg = PlatformConfig.from_toml(args.config)
     sources = sources_of(args.tasks)
@@ -107,7 +125,14 @@ async def _validate(args: argparse.Namespace) -> int:
     if args.startup is not None:
         overrides.setdefault("environment", {})["build_timeout_sec"] = args.startup
     # Planning reads neither the run id nor the output directory.
-    config = RunConfig(run_id="validate", output_dir=Path("."), config=overrides, params=dict(args.param))
+    config = RunConfig(
+        run_id="validate",
+        output_dir=Path("."),
+        config=overrides,
+        params=dict(args.param),
+        default_network_mode=args.default_network,
+        added_hosts=tuple(args.add_host),
+    )
     reports: list[TaskReport] | list[Attempt]
     clean = True
     if args.runtime:
@@ -128,11 +153,10 @@ async def _validate(args: argparse.Namespace) -> int:
             clean = False
     else:
         async with Flotilla(cfg) as client:
-            reports = [validate_source(client, source, config) for source in sources]
+            with ThreadPoolExecutor(args.concurrency or 1) as pool:  # planning waits on files and the registry
+                reports = list(pool.map(lambda source: validate_source(client, source, config), sources))
         if not args.json:
-            for report in reports:
-                if not report.passed:
-                    print(f"{report.task}: {report.error}")
+            _print_failures(reports)
     passed = sum(report.passed for report in reports)
     document = {
         "attempts" if args.runtime else "tasks": [report.to_json() for report in reports],
@@ -149,6 +173,20 @@ async def _validate(args: argparse.Namespace) -> int:
         outcome = "attempts graded" if args.runtime else "tasks would open"
         print(f"{passed} of {len(reports)} {outcome}")
     return 0 if clean and passed == len(reports) else 1
+
+
+def _print_failures(reports: Sequence[TaskReport]) -> None:
+    """Each distinct failure once, most frequent first, with how many tasks it failed and a few of them."""
+    failed: dict[str, list[str]] = {}
+    for report in reports:
+        if not report.passed:
+            failed.setdefault(report.error, []).append(report.task)
+    for error, tasks in sorted(failed.items(), key=lambda item: -len(item[1])):
+        if len(tasks) == 1:
+            print(f"{tasks[0]}: {error}")
+            continue
+        shown = ", ".join(tasks[:3]) + (f", ... ({len(tasks) - 3} more)" if len(tasks) > 3 else "")
+        print(f"{len(tasks)} tasks: {error}\n  {shown}")
 
 
 async def _gc(args: argparse.Namespace) -> int:
@@ -227,7 +265,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.command == "validate" and not args.runtime:
-        for option in ("concurrency", "repeat", "startup"):
+        for option in ("repeat", "startup"):
             if getattr(args, option) is not None:
                 parser.error(f"--{option} requires --runtime")
     handlers: dict[str, Callable[[argparse.Namespace], int]] = {
