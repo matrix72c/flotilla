@@ -147,8 +147,8 @@ class Trial:
         """Copy a volume's content from the task directory into the work storage, before any instance mounts it.
 
         The content is written as the volume's one writer when it has one, else as root; making it writable by
-        every writer is the backend's. A source the client cannot copy is the task's error; the storage's own
-        errors keep theirs.
+        every writer is the backend's. Invalid content is the task's error, local read failures are retryable,
+        and the storage's own errors keep theirs.
         """
         assert volume.copy_from is not None
         owners = volumes.writers(self._plan, volume.key)
@@ -156,6 +156,13 @@ class Trial:
         key = volumes.resolve(volume.key, self._launch_id, self._trial_id)
         try:
             await self._storage.files.put_tree(self._plan.task_dir / volume.copy_from, key, uid=uid, gid=gid)
+        except OSError as exc:
+            raise FlotillaError(
+                f"volume {volume.key} content cannot be read: {exc}",
+                stage="prepare",
+                category=ErrorCategory.TRANSIENT,
+                retryable=True,
+            ) from exc
         except ValueError as exc:
             raise FlotillaError(
                 f"volume {volume.key} content cannot be copied: {exc}",
@@ -176,12 +183,27 @@ class Trial:
         # Within a unit the plan's order holds: an outer target is uploaded before a nested one.
         for upload in spec.uploads:
             source = None if upload.source is None else self._plan.task_dir / upload.source
-            await unit_root.put_tree(
-                source,
-                upload.target.lstrip("/"),
-                uid=spec.context.uid,
-                gid=spec.context.gid,
-            )
+            try:
+                await unit_root.put_tree(
+                    source,
+                    upload.target.lstrip("/"),
+                    uid=spec.context.uid,
+                    gid=spec.context.gid,
+                )
+            except OSError as exc:
+                raise FlotillaError(
+                    f"upload for {unit}:{upload.target} cannot be read: {exc}",
+                    stage="upload",
+                    category=ErrorCategory.TRANSIENT,
+                    retryable=True,
+                ) from exc
+            except ValueError as exc:
+                raise FlotillaError(
+                    f"upload for {unit}:{upload.target} cannot be copied: {exc}",
+                    stage="upload",
+                    category=ErrorCategory.INVALID,
+                    retryable=False,
+                ) from exc
 
     async def _create_all(self) -> None:
         await run_all(self._create_unit(u) for u in sorted(self._plan.units))
@@ -224,8 +246,6 @@ class Trial:
         return InstanceSpec(
             image=u.image,
             hostname=u.hostname,
-            tty=u.tty,
-            stdin_open=u.stdin_open,
             memswap_limit=u.memswap_limit,
             main=process.main_process(u),
             labels=self._labels(unit),

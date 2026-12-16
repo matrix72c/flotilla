@@ -170,7 +170,7 @@ never here: it is platform-dependent, kept in the plan, and checked before any s
 | `healthcheck` | `test`, `interval`, `timeout`, `retries`, `start_period`, `start_interval`, `disable`. A declared healthcheck must give `test`: overriding timings while inheriting the image's test is unimplemented. A service that declares no healthcheck inherits the image's `HEALTHCHECK`; `["NONE"]` or `disable: true` turns it off |
 | `volumes` | See [Volumes and bind mounts](#volumes-and-bind-mounts) |
 | `secrets`, `configs` | See [Secrets and configs](#secrets-and-configs) |
-| `tmpfs`, `type: tmpfs` | Native memory mounts; requires verified `native_tmpfs`. Short syntax supports size/mode/uid/gid; long syntax supports size/mode. No directory emulation |
+| `tmpfs`, `type: tmpfs` | Native memory mounts; requires verified `native_tmpfs`. Short syntax supports size/mode/uid/gid and accepts `rw` as the default; long syntax supports size/mode. No directory emulation |
 | `shm_size` | `/dev/shm` capacity; requires the `sandbox-system-v1` filesystem dialect (rejected on upstream OpenSandbox). Counts against the same memory budget as tmpfs. Without it the platform default applies. See [OpenSandbox](#opensandbox) |
 | `networks` | List or map with `aliases`. `gw_priority`/`priority` are equivalent. Static `ipv4_address`/`ipv6_address` are platform-dependent (capability `static_ip`; OpenSandbox refuses them) |
 | `network_mode` | Only `none`. `host`, `bridge`, `service:*`, and `container:*` are rejected |
@@ -195,13 +195,16 @@ never here: it is platform-dependent, kept in the plan, and checked before any s
 | `platform`, `domainname` | Equivalent: the digest fixes the image platform; the domain name is recorded only |
 | `memswap_limit` | Platform-dependent memory-plus-swap limit in bytes, `-1` for unlimited or `0` for unset |
 | `pid`, `ipc`, `userns_mode`, `runtime`, `cgroup` | Rejected (isolation) |
-| `tty`, `stdin_open` | Platform-dependent, independently. `false` requests neither feature |
+| `tty`, `stdin_open` | Ignored. `true` adds a note because the sandbox has no attached terminal |
 | `devices` | `/dev/fuse`, `/dev/kvm` and `/dev/net/tun`, at the same path with `rwm` (the default), each platform-dependent on its own (capability `devices`). Other host devices are rejected. On OpenSandbox a device puts the service on the privileged runtime |
 | `extends`, `profiles`, `scale` | Rejected (unimplemented): each would expand into something the model already has |
 | Any other key, including `deploy` keys other than resource limits and `x-*` | Rejected |
 
 A service can have dependents requiring health and others requiring successful completion. Both conditions are
 tracked independently; a service required only for successful completion does not need to pass its healthcheck.
+A probe that exits with 126 or 127 without timing out fails immediately, even during `start_period`. This failure
+and exhausted retries report the last 4096 bytes of probe output (stdout then stderr), the number of rounds skipped
+because the exec channel was unavailable, if any, and the main process log tail.
 
 ### Volumes and bind mounts
 
@@ -272,22 +275,17 @@ sandbox's network interface.
 
 ### Variable interpolation
 
-Interpolation supports `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}` and `$$` for a
+Interpolation supports `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}` and `$$` for a
 literal dollar, with references allowed inside a default. The host environment is never read: values come from
 `environment/.env`, from `CONTEXT_DIR` (the absolute environment directory), and from the values the caller supplies
 for the run (`RunConfig.params`). Interpolation happens once, when the task is planned; there is no deferred
 substitution at open time.
 
-Three rules are stricter than Compose, each a case where Compose substitutes something the author did not write:
+Unset variables without defaults become empty strings. One note per Compose file lists their names. Use `$$` to
+pass a literal `$` to a shell in the sandbox.
 
-- A reference that nothing defines and has no default is **rejected**. Compose only warns and substitutes a blank
-  string, which would bake an empty string into (for example) an image reference and fail much later.
-- A bare `$VAR` is rejected; `${VAR}` is required.
-- A `$` in an env file value or variable name is rejected, quoted or not: Compose interpolates those values in turn
-  against the shell environment, earlier keys, earlier files, and the service's own `environment`.
-
-Each stricter rule is pinned by a test asserting Compose reads what Flotilla refuses, so it stays a deliberate choice.
-`tests/contract/compose_differential.py` is the agreement evidence.
+A `$` in an env file value or variable name is rejected, quoted or not. Flotilla does not perform further
+interpolation inside env files. `tests/contract/compose_differential.py` compares the parser with Compose.
 
 ## Deployment file
 
@@ -656,9 +654,8 @@ the HTTP status and constrained error codes/request IDs, never raw response bodi
   within `stop_grace_period` (execd takes no signal, so no `stop_signal` is declared).
 - The daemon runs as root, so every task image must declare a root `USER` (empty, `0`, `0:0`, or `root`). Publish the
   image with `USER 0:0` and declare the application identity with Compose `user`.
-- OpenSandbox cannot set the service hostname, allocate a terminal, hold stdin open or apply a swap limit; requests for
-  these fail admission. It does not restart a main process: a service that exits the way Docker would restart voids
-  the run.
+- OpenSandbox cannot set the service hostname or apply a swap limit; these requests fail admission. It does not
+  restart a main process: a service that exits the way Docker would restart voids the run.
 - A foreground command that never started (missing binary, not executable, not in `PATH`) is a definite nonzero exit,
   not an unknown outcome. A `fork` that failed for lack of resources stays unknown. A 400 rejecting the request (for
   example a missing `cwd`) is a definite `INVALID` failure.
@@ -703,8 +700,8 @@ Selected by `opensandbox.filesystem_protocol`. `"upstream"` sends no extension f
 them; `"sandbox-system-v1"` maps Compose `read_only`, `tmpfs` and `shm_size` to the internal lifecycle API, checks the
 effective configuration before startup, and treats unsupported requests as non-retryable.
 
-- **tmpfs.** Short syntax: absolute dir plus optional `size`, `mode`, `uid`, `gid`. Long syntax: `type: tmpfs`,
-  `target`, `tmpfs: {size, mode}`. Unsupported options (`noexec`, `nosuid`, read-only tmpfs) are rejected. `64m` →
+- **tmpfs.** Short syntax: absolute dir plus optional `rw`, `size`, `mode`, `uid`, `gid`. Long syntax: `type: tmpfs`,
+  `target`, `tmpfs: {size, mode}`. Unsupported options (`exec`, `noexec`, `nosuid`, read-only tmpfs) are rejected. `64m` →
   67108864. No `size` → half the service's requested memory, at least 64 MiB. At most eight mounts; total tmpfs plus
   `shm_size` no greater than requested memory; canonical absolute paths with no duplicate/parent-child/volume
   overlap; never at or under `/run`, `/var/run`, `/opt/opensandbox`, `/dev`, `/proc`, `/sys`, `/sandbox-data`,
@@ -796,7 +793,6 @@ image = "python:3.12-slim"        # any local image with sh, mkdir, rm, ls, chow
 |---|---|
 | Egress `allowlist` | Docker has no per-container destination filter; use `no-network` or `public` |
 | `tmpfs`, `read_only` | The archive API writes beneath a tmpfs mount and refuses a read-only root |
-| `tty`, `stdin_open` | The main process is a background exec whose output goes to a file |
 | A `restart` Docker would apply | The main process is not restarted; the run is voided instead |
 | GPUs, `storage_mb`, static addresses, network `ipam`, volume drivers | Not mapped |
 

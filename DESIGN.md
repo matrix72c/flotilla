@@ -483,7 +483,7 @@ Capabilities are grouped by semantics, and each one asks whether the backend can
 | Network | Interconnecting instances; UDP; per-network isolation; the egress forms (`none`/`any`/`allowlist`); whether egress can be widened |
 | Mounts | Shared volumes; copying a named volume's initial content from the image; tmpfs; read-only root; `shm_size` |
 | Security | `cap_add`/`cap_drop`; `no-new-privileges`, `seccomp`; `group_add`; `ulimits`; `pids_limit`; `privileged`; each device (`fuse`, `kvm`, `tun`) declared separately |
-| Process and identity | A non-root image `USER`; `hostname` changing `gethostname()`; `tty`/`stdin_open` |
+| Process and identity | A non-root image `USER`; `hostname` changing `gethostname()` |
 | Resources | GPU; `storage_mb`; `os` |
 | The rest of Compose | Namespaced `sysctls`; `dns*`; static IPs; `memswap_limit` |
 
@@ -611,10 +611,9 @@ Those three are the only reasons for "unsupported". Every other field's end stat
   only these kinds, and all confined to the task directory.
 - Without a Compose file, a project with only `main` is synthesized, its image taken from `[environment].docker_image`.
   With one, `main` stays running by default and the task's Compose is merged on top.
-- Interpolation: `${VAR}`, `${VAR:-d}`, `${VAR-d}`, `${VAR:+a}`, `${VAR+a}` and `$$`. Values come, in order, from
-  `.env`, from `CONTEXT_DIR` and from the run config's `params`. Three rules are stricter than Compose: a reference
-  that nothing defines and that has no default is refused; a bare `$VAR` is refused; a `$` in an env file value is
-  refused.
+- Interpolation: `$VAR`, `${VAR}`, `${VAR:-d}`, `${VAR-d}`, `${VAR:+a}`, `${VAR+a}` and `$$`. Values come from
+  `.env`, `CONTEXT_DIR` and the run config's `params`. Unset variables without defaults become empty strings;
+  one note per Compose file lists their names. A `$` in an env file value is refused.
 - An image tag is pinned to its digest through the registry, and entrypoint, cmd, workdir, healthcheck and user are
   read from the image config.
 
@@ -628,7 +627,8 @@ Docker are in [REFERENCE](REFERENCE.md#compose-support).
 | `image`, `command`, `entrypoint`, `environment`, `env_file`, `working_dir`, `user`, `stop_signal`, `stop_grace_period`, `depends_on`, `healthcheck`, `volumes`, `secrets`, `configs`, `networks`, `links`, `volumes_from`, `extra_hosts`, `cpus`/`mem_limit`/`deploy.resources.limits` | Supported | |
 | `ports`, `expose`, `init`, `labels`, `logging`, `pull_policy`, `domainname` | Equivalent | Services on one network reach each other on every port |
 | `platform` | Equivalent | Only checked for platform agreement with the image digest |
-| `tmpfs`, `shm_size`, `read_only`, `cap_*`, `security_opt`, `group_add`, `ulimits`, `pids_limit`, `devices`, `privileged`, UDP ports, `restart`, `hostname`, `tty`, `stdin_open`, `dns`, `dns_search`, `dns_opt`, `memswap_limit`, static IPs, a top-level volume's driver options, a non-default `ipam`, copying a named volume's initial content from the image | Platform-dependent | |
+| `tty`, `stdin_open` | Ignored | `true` adds a note because no terminal is attached |
+| `tmpfs`, `shm_size`, `read_only`, `cap_*`, `security_opt`, `group_add`, `ulimits`, `pids_limit`, `devices`, `privileged`, UDP ports, `restart`, `hostname`, `dns`, `dns_search`, `dns_opt`, `memswap_limit`, static IPs, a top-level volume's driver options, a non-default `ipam`, copying a named volume's initial content from the image | Platform-dependent | |
 | The namespaced keys among `sysctls` (`net.*`, `kernel.shm*`, `fs.mqueue.*`) | Platform-dependent | |
 | The remaining `sysctls` keys | Unsupported | Breaks isolation: they affect the host |
 | `scale`, `profiles`, `extends`, top-level `include`, `!reset`/`!override`, changing only a healthcheck's timing parameters while keeping the image's test | Unimplemented | To do |

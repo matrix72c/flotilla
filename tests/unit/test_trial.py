@@ -4,8 +4,10 @@ attribution."""
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -444,24 +446,40 @@ async def test_storage_failure_is_a_prepare_infrastructure_error_before_any_unit
 
 
 @pytest.mark.asyncio
-async def test_content_the_client_cannot_copy_is_the_tasks_error(
+@pytest.mark.parametrize("stage", ["prepare", "upload"])
+@pytest.mark.parametrize("unreadable", [True, False])
+async def test_local_read_failures_are_retryable_but_invalid_content_is_not(
     platform: FakePlatform,
     clock: ManualClock,
     reaper: Reaper,
     tree: SharedTree,
     shell: Shell,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    unreadable: bool,
 ) -> None:
-    (tmp_path / "seed").mkdir()
-    (tmp_path / "seed" / "link").symlink_to("/etc/passwd")
-    plan = replace(
-        _with_shared_volume(app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("seed", "/seed", False),))),
-        task_dir=tmp_path,
-        volumes=(TrialVolume("seed", copy_from="seed"),),
-    )
-    with pytest.raises(FlotillaError, match="content cannot be copied") as exc:
+    source = tmp_path / "seed"
+    source.mkdir()
+    if unreadable:
+        (source / "blocked").mkdir()
+        listings = [os.scandir(source), PermissionError("unreadable subdirectory")]
+        monkeypatch.setattr(os, "scandir", Mock(side_effect=listings))
+        message, category = "cannot be read: unreadable subdirectory", ErrorCategory.TRANSIENT
+    else:
+        (source / "link").symlink_to("/etc/passwd")
+        message, category = "cannot be copied", ErrorCategory.INVALID
+    if stage == "prepare":
+        plan = replace(
+            _with_shared_volume(app=_unit(context=_as(1000, 1000), mounts=(SharedVolume("seed", "/seed", False),))),
+            task_dir=tmp_path,
+            volumes=(TrialVolume("seed", copy_from="seed"),),
+        )
+    else:
+        plan = TrialPlan("upload", tmp_path, {"main": _unit(uploads=(Upload(Path("seed"), "/seed"),))})
+    with pytest.raises(FlotillaError, match=message) as exc:
         await clock.run(_new_trial(platform, clock, reaper, plan).start())
-    assert (exc.value.stage, exc.value.category, exc.value.retryable) == ("prepare", ErrorCategory.INVALID, False)
+    assert (exc.value.stage, exc.value.category, exc.value.retryable) == (stage, category, unreadable)
     assert not any(f.startswith(f"{BASE}/seed/") for f in tree.files)  # nothing half-copied
     reaper.release("t1")
     await clock.run(reaper.close())

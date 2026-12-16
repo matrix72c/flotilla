@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from flotilla.compose.model import MAIN
+from flotilla.compose.model import MAIN, Finding
 from flotilla.compose.normalize import KEEPALIVE
 from flotilla.compose.parse import ComposeError, load_project
 
@@ -61,6 +61,7 @@ def test_build_is_declared_so_it_can_be_rejected_by_name(tmp_path: Path) -> None
     "value,expected",
     [
         ("${GIVEN}", "value"),
+        ("pre-$GIVEN-$GIVEN", "pre-value-value"),
         ("pre-${GIVEN}", "pre-value"),
         ("${ABSENT:-default}", "default"),
         ("${ABSENT-default}", "default"),
@@ -82,15 +83,17 @@ def test_interpolation_forms(tmp_path: Path, value: str, expected: str) -> None:
     assert project.services[MAIN].environment["RESULT"] == expected
 
 
-def test_a_reference_with_no_value_and_no_default_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ComposeError, match="NOWHERE"):
-        load(tmp_path, f"services:\n  {MAIN}:\n    image: app:${{NOWHERE}}\n")
-
-
-def test_a_bare_reference_is_refused(tmp_path: Path) -> None:
-    """Compose substitutes it; requiring the braces keeps a shell-looking value literal."""
-    with pytest.raises(ComposeError, match="bare"):
-        load(tmp_path, f"services:\n  {MAIN}:\n    working_dir: $GIVEN\n", variables={"GIVEN": "value"})
+def test_missing_references_become_empty_with_one_note_per_file(tmp_path: Path) -> None:
+    project = load(
+        tmp_path,
+        "services:\n  main:\n    environment:\n      FIRST: '$Z${A}$Z${Z:-default}'\n",
+        "services:\n  main:\n    environment:\n      SECOND: '${MISSING}'\n",
+    )
+    assert project.services[MAIN].environment == {"FIRST": "default", "SECOND": ""}
+    assert project.findings == (
+        Finding("compose-0.yaml", "note", "variables not set, substituted an empty string: ['A', 'Z']"),
+        Finding("compose-1.yaml", "note", "variables not set, substituted an empty string: ['MISSING']"),
+    )
 
 
 def test_caller_values_override_dotenv(tmp_path: Path) -> None:

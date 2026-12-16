@@ -440,7 +440,7 @@ tmpfs 挂载保持现在的形状（大小、权限位、属主），按能力�
 | 网络 | 多实例互连；UDP；按网络隔离；出网形态（`none`/`any`/`allowlist`）；出网能否放开 |
 | 挂载 | 共享卷；命名卷从镜像拷初始内容；tmpfs；只读根；`shm_size` |
 | 安全 | `cap_add`/`cap_drop`；`no-new-privileges`、`seccomp`；`group_add`；`ulimits`；`pids_limit`；`privileged`；各设备（`fuse`、`kvm`、`tun`）分别声明 |
-| 进程与身份 | 镜像 `USER` 非 root；`hostname` 改 `gethostname()`；`tty`/`stdin_open` |
+| 进程与身份 | 镜像 `USER` 非 root；`hostname` 改 `gethostname()` |
 | 资源 | GPU；`storage_mb`；`os` |
 | 其余 Compose | 命名空间内的 `sysctls`；`dns*`；静态 IP；`memswap_limit` |
 
@@ -557,9 +557,9 @@ driver 怎么完成这些操作（主机直接读写，或借平台实例）是 
   `env_file`；只读这几类，且都限制在任务目录内。
 - 没有 Compose 文件时合成一个只有 `main` 的项目，镜像取 `[environment].docker_image`。有
   Compose 时 `main` 默认保持运行，任务的 Compose 合并在上面。
-- 插值：`${VAR}`、`${VAR:-d}`、`${VAR-d}`、`${VAR:+a}`、`${VAR+a}`、`$$`。值来源依次为
-  `.env`、`CONTEXT_DIR`、运行配置的 `params`。比 Compose 严格的三条：
-  未定义且无默认值的引用拒绝；裸 `$VAR` 拒绝；env 文件值里的 `$` 拒绝。
+- 插值：`$VAR`、`${VAR}`、`${VAR:-d}`、`${VAR-d}`、`${VAR:+a}`、`${VAR+a}`、`$$`。值来自
+  `.env`、`CONTEXT_DIR`、运行配置的 `params`。未定义且无默认值的变量替换为空字符串，每个 Compose
+  文件用一条提示列出这些变量名。env 文件值里的 `$` 拒绝。
 - 镜像 tag 经 registry 固定为 digest，并从镜像 config 读 entrypoint、cmd、workdir、
   healthcheck、user。
 
@@ -574,7 +574,8 @@ driver 怎么完成这些操作（主机直接读写，或借平台实例）是 
 | `image`、`command`、`entrypoint`、`environment`、`env_file`、`working_dir`、`user`、`stop_signal`、`stop_grace_period`、`depends_on`、`healthcheck`、`volumes`、`secrets`、`configs`、`networks`、`links`、`volumes_from`、`extra_hosts`、`cpus`/`mem_limit`/`deploy.resources.limits` | 支持 | |
 | `ports`、`expose`、`init`、`labels`、`logging`、`pull_policy`、`domainname` | 等价 | 同网络互通所有端口 |
 | `platform` | 等价 | 只核对它与镜像 digest 的平台一致 |
-| `tmpfs`、`shm_size`、`read_only`、`cap_*`、`security_opt`、`group_add`、`ulimits`、`pids_limit`、`devices`、`privileged`、UDP 端口、`restart`、`hostname`、`tty`、`stdin_open`、`dns`、`dns_search`、`dns_opt`、`memswap_limit`、静态 IP、顶层卷的 driver 选项、非默认 `ipam`、命名卷从镜像拷初始内容 | 按平台能力 | |
+| `tty`、`stdin_open` | 忽略 | 设为 `true` 时提示未连接终端 |
+| `tmpfs`、`shm_size`、`read_only`、`cap_*`、`security_opt`、`group_add`、`ulimits`、`pids_limit`、`devices`、`privileged`、UDP 端口、`restart`、`hostname`、`dns`、`dns_search`、`dns_opt`、`memswap_limit`、静态 IP、顶层卷的 driver 选项、非默认 `ipam`、命名卷从镜像拷初始内容 | 按平台能力 | |
 | `sysctls` 中命名空间内的键（`net.*`、`kernel.shm*`、`fs.mqueue.*`） | 按平台能力 | |
 | `sysctls` 中其余的键 | 不支持 | 破坏隔离：影响宿主 |
 | `scale`、`profiles`、`extends`、顶层 `include`、`!reset`/`!override`、只改 healthcheck 时间参数而沿用镜像的 test | 未实现 | 待办 |

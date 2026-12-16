@@ -34,7 +34,7 @@ def test_compose_filesystem_fields_roundtrip_to_the_plan(tmp_path: Path) -> None
     image: {APP}
     read_only: true
     user: "1000:1001"
-    tmpfs: ["/tmp:size=16m,mode=0750,uid=1000,gid=1001"]
+    tmpfs: ["/tmp:rw,size=16m,mode=0750,uid=1000,gid=1001"]
     mem_limit: 1g
     cpus: 1
     volumes:
@@ -62,6 +62,7 @@ def test_compose_filesystem_fields_roundtrip_to_the_plan(tmp_path: Path) -> None
     "fields",
     [
         {"tmpfs": ["/tmp:noexec"]},
+        {"tmpfs": ["/tmp:exec"]},
         {"tmpfs": ["/tmp:size=1m,size=2m"]},
         {"tmpfs": ["/tmp:mode=0899"]},
         {"tmpfs": ["/tmp:uid=-1"]},

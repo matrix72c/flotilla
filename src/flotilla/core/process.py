@@ -77,7 +77,7 @@ async def wait_healthy(
     """Run healthchecks with Docker semantics until the first healthy result. Raise a `service` error on unhealthy.
 
     - The first check runs one interval after start; `start_interval` within `start_period`, `interval` after;
-    - exit code 0 is healthy; timeout or non-zero is a failure; failures within `start_period` don't count to `retries`;
+    - exit code 0 is healthy; 126 and 127 fail immediately; timeouts and other failures count after `start_period`;
     - retryable exec channel errors are not check results; that round is skipped;
     - after each check with a result, the process is checked: if it exited, fail immediately. In Docker the container
       exits with its main process, so failures don't wait out retries and success doesn't count (checks like
@@ -85,13 +85,17 @@ async def wait_healthy(
     """
     hc = unit.healthcheck
     assert hc is not None
-    failures = 0
+    failures = skipped = 0
     while True:
         await clock.sleep(_interval(hc, clock.monotonic() - started_at))
         in_start_period = clock.monotonic() - started_at < hc.start_period_s
         result = await _probe(platform, handle, service, unit, hc)
         if result is None:
+            skipped += 1
             continue
+        if result.exit_code in (126, 127) and not result.timed_out:
+            why = f"healthcheck command cannot run (exit code {result.exit_code})"
+            break
         exit_code = await _exited(platform, handle, service)
         if exit_code is not None:
             raise await _service_error(
@@ -102,10 +106,15 @@ async def wait_healthy(
         if not in_start_period:
             failures += 1
         if failures >= hc.retries:
-            why = "timeout" if result.timed_out else f"exit code {result.exit_code}"
-            raise await _service_error(
-                platform, handle, service, f"healthcheck failed {failures} consecutive times (last: {why})"
-            )
+            last = "timeout" if result.timed_out else f"exit code {result.exit_code}"
+            why = f"healthcheck failed {failures} consecutive times (last: {last})"
+            break
+    if skipped:
+        why += f" ({skipped} rounds skipped: exec channel unavailable)"
+    output = (result.stdout + result.stderr)[-TAIL_BYTES:]
+    if output:
+        why += f"\n--- healthcheck output ---\n{output.decode(errors='replace')}"
+    raise await _service_error(platform, handle, service, why)
 
 
 async def wait_exit(

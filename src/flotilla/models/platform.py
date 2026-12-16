@@ -363,8 +363,6 @@ class Sandbox:
     image: str  # repo@sha256:... once planned
     resources: Resources
     hostname: str | None = None
-    tty: bool = False
-    stdin_open: bool = False
     memswap_limit: int | None = None  # memory plus swap in bytes; -1 is unlimited
     dns: tuple[str, ...] = ()
     dns_search: tuple[str, ...] = ()

@@ -152,7 +152,7 @@ Flotilla 不支持的字段属于四类之一。含义是后端能兑现的字�
 | `healthcheck` | `test`、`interval`、`timeout`、`retries`、`start_period`、`start_interval`、`disable`。声明的 healthcheck 必须给出 `test`：只覆盖时间参数而沿用镜像的 test 未实现。没有声明 healthcheck 的服务继承镜像的 `HEALTHCHECK`；`["NONE"]` 或 `disable: true` 关掉它 |
 | `volumes` | 见 [卷与 bind 挂载](#卷与-bind-挂载) |
 | `secrets`、`configs` | 见 [Secret 与 config](#secret-与-config) |
-| `tmpfs`、`type: tmpfs` | 原生内存挂载；需要已验证的 `native_tmpfs`。短语法支持 size/mode/uid/gid；长语法支持 size/mode。不做目录模拟 |
+| `tmpfs`、`type: tmpfs` | 原生内存挂载；需要已验证的 `native_tmpfs`。短语法支持 size/mode/uid/gid，`rw` 等同默认值；长语法支持 size/mode。不做目录模拟 |
 | `shm_size` | `/dev/shm` 容量；需要 `sandbox-system-v1` 文件系统方言（在上游 OpenSandbox 上拒绝）。与 tmpfs 计入同一份内存预算。不写时用平台默认。见 [OpenSandbox](#opensandbox-后端) |
 | `networks` | 带 `aliases` 的列表或映射。`gw_priority`/`priority` 等价。静态 `ipv4_address`/`ipv6_address` 按平台能力（能力 `static_ip`；OpenSandbox 拒绝它们） |
 | `network_mode` | 只有 `none`。`host`、`bridge`、`service:*` 与 `container:*` 拒绝 |
@@ -177,13 +177,15 @@ Flotilla 不支持的字段属于四类之一。含义是后端能兑现的字�
 | `platform`、`domainname` | 等价：digest 固定镜像平台；域名只记录 |
 | `memswap_limit` | 按平台能力的内存加交换上限，字节，`-1` 表示无限或 `0` 表示未设 |
 | `pid`、`ipc`、`userns_mode`、`runtime`、`cgroup` | 拒绝（隔离） |
-| `tty`、`stdin_open` | 按平台能力，各自独立。`false` 表示两者都不要 |
+| `tty`、`stdin_open` | 忽略。设为 `true` 时会提示沙盒未连接终端 |
 | `devices` | `/dev/fuse`、`/dev/kvm` 与 `/dev/net/tun`，同一路径、`rwm`（默认），各自按平台能力（能力 `devices`）。其他宿主设备拒绝。OpenSandbox 上设备让服务跑在特权运行时 |
 | `extends`、`profiles`、`scale` | 拒绝（未实现）：每个都会展开成模型已有的东西 |
 | 其他任何键，包括资源上限之外的 `deploy` 键与 `x-*` | 拒绝 |
 
 一个服务可以既有要求健康的依赖者，也有要求成功完成的依赖者。两个条件独立跟踪；只要求成功完成的依赖者不要求该服务通过
-healthcheck。
+healthcheck。探测命令未超时且退出码为 126 或 127 时，即使在 `start_period` 内也立即判失败。这种失败和重试耗尽时，
+错误信息包含最后一次探测输出（stdout 接 stderr）的末尾 4096 字节和主进程日志尾部。若因执行通道不可用跳过探测，也会
+列出跳过的轮数。
 
 ### 卷与 bind 挂载
 
@@ -238,20 +240,15 @@ Compose `network_mode: none` 还会把服务排除在对端链接之外，所以
 
 ### 变量插值
 
-插值支持 `${VAR}`、`${VAR:-default}`、`${VAR-default}`、`${VAR:+alt}`、`${VAR+alt}`，以及 `$$` 表示字面美元符号，
+插值支持 `$VAR`、`${VAR}`、`${VAR:-default}`、`${VAR-default}`、`${VAR:+alt}`、`${VAR+alt}`，以及 `$$` 表示字面美元符号，
 默认值内允许引用。宿主环境从不读取：值来自 `environment/.env`、`CONTEXT_DIR`（绝对的环境目录），以及调用方为本次运行
 提供的值（`RunConfig.params`）。插值只发生一次，在任务规划时；打开时没有延迟替换。
 
-有三条规则比 Compose 更严格，每条都对应 Compose 替换了作者没写的东西的情形：
+未定义且无默认值的变量替换为空字符串，每个 Compose 文件用一条提示列出这些变量名。要把字面 `$` 传给沙盒里的 shell，
+写成 `$$`。
 
-- 没有任何定义、也没有默认值的引用**拒绝**。Compose 只警告并替换成空字符串，那会把空字符串烙进（例如）镜像引用，
-  很久之后才失败。
-- 裸 `$VAR` 拒绝；必须写 `${VAR}`。
-- env 文件值或变量名里的 `$` 拒绝，无论是否加引号：Compose 会拿这些值依次对 shell 环境、更早的键、更早的文件以及
-  服务自己的 `environment` 再插值。
-
-每条更严格的规则都由一个测试钉住，断言 Compose 会读取 Flotilla 拒绝的东西，所以它保持为一个有意的选择。
-`tests/contract/compose_differential.py` 是一致性的证据。
+env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla 不在 env 文件中继续插值。
+`tests/contract/compose_differential.py` 对照 Compose 检查解析结果。
 
 ## 部署文件
 
@@ -585,8 +582,8 @@ HTTP 客户端并显式关闭它们。错误消息保留 HTTP 状态与受限的
   `stop_signal`）。
 - execd 守护进程以 root 运行，所以每个任务镜像都必须声明 root `USER`（空、`0`、`0:0` 或 `root`）。用 `USER 0:0`
   发布镜像，用 Compose `user` 声明应用身份。
-- OpenSandbox 不能设置服务主机名、分配终端、保持 stdin 打开或应用交换上限；这些请求在准入时失败。它不重启主进程：服务
-  以 Docker 会重启的方式退出时本次运行作废。
+- OpenSandbox 不能设置服务主机名或应用交换上限；这些请求在准入时失败。它不重启主进程：服务以 Docker 会重启的方式
+  退出时本次运行作废。
 - 从未启动的前台命令（二进制缺失、不可执行、不在 `PATH`）是确定的非零退出，不是未知结果。因资源不足失败的 `fork`
   保持未知。拒绝请求的 400（例如 `cwd` 缺失）是确定的 `INVALID` 失败。
 - 只有命令流把 HTTP 409 `CONFLICT` 当作部署方的显式繁忙拒绝（`CommandBusy`）。裸 409、其他状态码以及其他路由上的冲突
@@ -624,8 +621,8 @@ HTTP 客户端并显式关闭它们。错误消息保留 HTTP 状态与受限的
 把 Compose `read_only`、`tmpfs` 与 `shm_size` 映射到内部生命周期 API，在启动前检查生效配置，并把不支持的请求当作不可
 重试。
 
-- **tmpfs。** 短语法：绝对目录加可选的 `size`、`mode`、`uid`、`gid`。长语法：`type: tmpfs`、`target`、
-  `tmpfs: {size, mode}`。不支持的选项（`noexec`、`nosuid`、只读 tmpfs）拒绝。`64m` → 67108864。不给 `size` →
+- **tmpfs。** 短语法：绝对目录加可选的 `rw`、`size`、`mode`、`uid`、`gid`。长语法：`type: tmpfs`、`target`、
+  `tmpfs: {size, mode}`。不支持的选项（`exec`、`noexec`、`nosuid`、只读 tmpfs）拒绝。`64m` → 67108864。不给 `size` →
   服务请求内存的一半，至少 64 MiB。最多八个挂载；tmpfs 加 `shm_size` 总量不超过请求内存；规范绝对路径，无重复/
   父子/卷重叠；永远不在 `/run`、`/var/run`、`/opt/opensandbox`、`/dev`、`/proc`、`/sys`、`/sandbox-data`、`/data`、
   `/var/lib/docker` 或 `/.flotilla` 处或其下；不在特权运行时上。tmpfs 计入沙盒内存。
@@ -703,7 +700,6 @@ image = "python:3.12-slim"        # 任一含 sh、mkdir、rm、ls、chown、chm
 |---|---|
 | 出网 `allowlist` | Docker 没有按容器的目标过滤；用 `no-network` 或 `public` |
 | `tmpfs`、`read_only` | archive API 会在 tmpfs 挂载之下写入，并拒绝只读根 |
-| `tty`、`stdin_open` | 主进程是后台 exec，输出写到文件 |
 | Docker 会应用的 `restart` | 主进程不重启；本次运行作废 |
 | GPU、`storage_mb`、静态地址、网络 `ipam`、卷 driver | 未映射 |
 

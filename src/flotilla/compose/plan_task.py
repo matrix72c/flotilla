@@ -271,8 +271,6 @@ def _unit(
         restart=svc.restart,
         non_root_image_user=meta.non_root_image_user,
         hostname=svc.hostname,
-        tty=svc.tty,
-        stdin_open=svc.stdin_open,
         memswap_limit=svc.memswap_limit,
         dns=svc.dns,
         dns_search=svc.dns_search,
