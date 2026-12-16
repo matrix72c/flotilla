@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -187,7 +187,9 @@ async def test_sandbox_put_tree_creates_every_depth_whatever_order_the_source_is
     (source / "shallow" / "p").mkdir(parents=True)
     (source / "shallow" / "p" / "g.txt").write_text("g")
 
-    def walk(top: Path, *, followlinks: bool) -> Iterator[tuple[Path, list[str], list[str]]]:
+    def walk(
+        top: Path, *, onerror: Callable[[OSError], None], followlinks: bool
+    ) -> Iterator[tuple[Path, list[str], list[str]]]:
         yield top, ["deep", "shallow"], []
         yield top / "deep", ["x"], []
         yield top / "deep" / "x", ["y"], []

@@ -11,7 +11,27 @@ from pathlib import Path
 
 import pytest
 
-from flotilla.platform.fileroot import pack_dir, unpack_dir
+from flotilla.compose.task import find_tasks
+from flotilla.platform.fileroot import pack_dir, scan_tree, unpack_dir
+
+
+def test_walks_surface_unreadable_subdirectories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    scandir = os.scandir
+
+    def listing(path: str) -> object:
+        if Path(path) == blocked:
+            raise PermissionError("unreadable subdirectory")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", listing)
+    with pytest.raises(PermissionError, match="unreadable subdirectory"):
+        scan_tree(tmp_path)
+    with pytest.raises(PermissionError, match="unreadable subdirectory"):
+        pack_dir(tmp_path)
+    with pytest.raises(PermissionError, match="unreadable subdirectory"):
+        list(find_tasks([tmp_path]))
 
 
 def archive(*members: tuple[tarfile.TarInfo, bytes | None]) -> bytes:

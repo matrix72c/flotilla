@@ -42,6 +42,10 @@ class TreeEntry:
     is_dir: bool
 
 
+def _raise_walk_error(exc: OSError) -> None:
+    raise exc
+
+
 def scan_tree(source: Path, limit: int | None = None) -> tuple[TreeEntry, ...]:
     """The local file or directory `source` and everything below it, parents before children.
 
@@ -56,7 +60,7 @@ def scan_tree(source: Path, limit: int | None = None) -> tuple[TreeEntry, ...]:
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError("directory transfer requires a real directory or a regular file")
     entries = [TreeEntry((), info.st_mode & 0o7777, True)]
-    for current, dirs, files in os.walk(source, followlinks=False):
+    for current, dirs, files in os.walk(source, onerror=_raise_walk_error, followlinks=False):
         for name in sorted(dirs):
             path = Path(current) / name
             info = path.lstat()
@@ -154,7 +158,7 @@ def pack_dir(root: Path, limit: int | None = None, exclude: Sequence[str] = ()) 
     buf = io.BytesIO()
     size = 0
     with tarfile.open(fileobj=buf, mode="w") as archive:
-        for current, dirs, files in os.walk(root, followlinks=False):
+        for current, dirs, files in os.walk(root, onerror=_raise_walk_error, followlinks=False):
             for name in sorted([*dirs, *files]):
                 path = Path(current) / name
                 if excluded(path.relative_to(root).as_posix(), exclude):

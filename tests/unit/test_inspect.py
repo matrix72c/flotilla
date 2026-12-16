@@ -118,8 +118,8 @@ def test_targets_are_required_and_each_must_hold_a_task(tmp_path: Path) -> None:
     empty.mkdir()
     with pytest.raises(ValueError, match="no task directory below"):
         sources_of([str(empty)])
-    with pytest.raises(ValueError, match="no task directory below"):
-        sources_of(["not-a-directory"])
+    with pytest.raises(FileNotFoundError):
+        sources_of([str(tmp_path / "missing")])
 
 
 @pytest.mark.parametrize(
