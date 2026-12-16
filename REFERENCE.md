@@ -641,7 +641,8 @@ flotilla gc --config platform.toml [--launch ID]
   the exit code a submit gate is the submitter's policy.
 - `gc` observes the platform twice, `reaper.gc_window` apart. If either observation lists a unit or storage sandbox
   with the launch label, the launch is kept. GC's own storage sandbox carries no launch label. `--launch ID` skips
-  the wait but refuses while either kind is listed for that launch; use it only after confirming the owner has exited.
+  the wait and sweeps that launch's storage sandboxes too, but refuses while a unit of it is listed; use it only after
+  confirming the owner has exited.
 
 ## OpenSandbox backend
 

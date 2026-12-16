@@ -99,22 +99,23 @@ class Gc:
     async def collect(self, launch: str) -> bool:
         """CLI `flotilla gc --launch <id>`: handle only the given launch, skipping the two-observation wait.
 
-        The operator confirms the process has exited; refused while a unit or storage sandbox is listed. Without
+        The operator confirms the process has exited; refused while a unit of the launch is listed. A leftover
+        storage sandbox is swept with the rest. Without
         two observations, creates sent before the process exited may not be listed yet: repeatedly list by label and
         delete until a listing after `list_visibility_s` is empty. Returns whether everything is gone.
         """
-        if launch in await self._live_launches():
+        if launch in await self._live_launches((labels.ROLE_UNIT,)):
             raise FlotillaError(
-                f"launch {launch} still has units or storage sandboxes; refusing to collect (process may be alive)",
+                f"launch {launch} still has units; refusing to collect (process may be alive; retry later)",
                 stage="run",
                 category=ErrorCategory.INVALID,
                 retryable=False,
             )
         return await self._remove_launch(launch, until=self._clock.monotonic() + self._platform.caps.list_visibility_s)
 
-    async def _live_launches(self) -> set[str]:
+    async def _live_launches(self, roles: tuple[str, ...] = (labels.ROLE_UNIT, labels.ROLE_STORAGE)) -> set[str]:
         alive: set[str] = set()
-        for role in (labels.ROLE_UNIT, labels.ROLE_STORAGE):
+        for role in roles:
             instances = await self._platform.list({labels.ROLE: role})
             alive.update(st.labels[labels.LAUNCH] for st in instances if labels.LAUNCH in st.labels)
         return alive

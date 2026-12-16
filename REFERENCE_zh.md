@@ -573,7 +573,7 @@ flotilla gc --config platform.toml [--launch ID]
   打不开。`--run-config` 把一个 `task.toml` 形状的运行配置应用到每个任务。`--out` 写出完整 JSON 报告；`--json` 打印
   它而不是逐行输出。把退出码用作提交门禁是提交方的策略。
 - `gc` 两次观测平台，间隔 `reaper.gc_window`。任一次列出带该 launch 标签的单元或存储沙盒，便保留该 launch。
-  GC 自己的存储沙盒不带 launch 标签。`--launch ID` 跳过等待，但仍会在列出任一种实例时拒绝收集；只在确认属主已退出后使用。
+  GC 自己的存储沙盒不带 launch 标签。`--launch ID` 跳过等待，连同该 launch 遗留的存储沙盒一起清理，但列出它的单元时拒绝收集；只在确认属主已退出后使用。
 
 ## OpenSandbox 后端
 

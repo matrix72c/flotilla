@@ -290,6 +290,18 @@ async def test_collect_launch_refuses_while_units_are_listed(
 
 
 @pytest.mark.asyncio
+async def test_collect_launch_sweeps_its_leftover_storage_sandbox(
+    platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
+) -> None:
+    # The operator confirmed the owner exited; a storage sandbox it left behind is swept, not a reason to refuse.
+    await _dead(tree, "L0")
+    await platform.create(_instance("L0", labels.ROLE_STORAGE))
+    await clock.advance(VIS)
+    assert await clock.run(gc.collect("L0"))
+    assert _of(platform, "L0") == [] and "launches/L0" not in tree.dirs
+
+
+@pytest.mark.asyncio
 async def test_collect_launch_waits_out_the_visibility_delay(
     platform: FakePlatform, clock: ManualClock, tree: SharedTree, gc: Gc
 ) -> None:
