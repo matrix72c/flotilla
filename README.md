@@ -1,6 +1,6 @@
 # Flotilla
 
-[![CI](https://github.com/matrix72c/flotilla/actions/workflows/ci.yml/badge.svg)](https://github.com/matrix72c/flotilla/actions/workflows/ci.yml)
+[![CI](https://github.com/pjlab-model-safety/flotilla/actions/workflows/ci.yml/badge.svg)](https://github.com/pjlab-model-safety/flotilla/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
 
@@ -171,7 +171,7 @@ A Harbor task without `[[actors]]` is one Actor named `main`; bind `harnesses={"
 Flotilla runs on **Linux x86_64 with Python 3.12**. It needs no Harbor, Docker, Compose binary or GPU stack.
 
 ```sh
-git clone https://github.com/matrix72c/flotilla.git
+git clone https://github.com/pjlab-model-safety/flotilla.git
 cd flotilla
 python -m pip install .
 ```

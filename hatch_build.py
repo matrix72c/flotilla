@@ -31,7 +31,11 @@ class CustomBuildHook(BuildHookInterface):
                 )
             status = git("status", "--porcelain", "--untracked-files=normal")
             dirty = bool(status) if status is not None else os.environ.get("FLOTILLA_BUILD_DIRTY", "true") == "true"
-            provenance = {"commit": commit, "dirty": dirty, "url": "https://github.com/matrix72c/flotilla.git"}
+            provenance = {
+                "commit": commit,
+                "dirty": dirty,
+                "url": "https://github.com/pjlab-model-safety/flotilla.git",
+            }
         self._temporary = tempfile.TemporaryDirectory(prefix="flotilla-provenance-")
         source = Path(self._temporary.name) / "provenance.json"
         source.write_text(json.dumps(provenance, sort_keys=True) + "\n")

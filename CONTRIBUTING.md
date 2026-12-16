@@ -7,7 +7,7 @@ Thanks for your interest in Flotilla. Bug reports, documentation fixes, and code
 Develop on Linux x86_64 with Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-git clone https://github.com/matrix72c/flotilla.git
+git clone https://github.com/pjlab-model-safety/flotilla.git
 cd flotilla
 uv sync --all-groups --frozen
 ```

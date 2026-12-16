@@ -1,6 +1,6 @@
 # Flotilla
 
-[![CI](https://github.com/matrix72c/flotilla/actions/workflows/ci.yml/badge.svg)](https://github.com/matrix72c/flotilla/actions/workflows/ci.yml)
+[![CI](https://github.com/pjlab-model-safety/flotilla/actions/workflows/ci.yml/badge.svg)](https://github.com/pjlab-model-safety/flotilla/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
 
@@ -162,7 +162,7 @@ asyncio.run(main())
 Flotilla 运行在 **Linux x86_64 + Python 3.12**，不需要 Harbor、Docker、Compose 二进制或 GPU 栈。
 
 ```sh
-git clone https://github.com/matrix72c/flotilla.git
+git clone https://github.com/pjlab-model-safety/flotilla.git
 cd flotilla
 python -m pip install .
 ```
