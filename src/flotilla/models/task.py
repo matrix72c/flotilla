@@ -55,7 +55,6 @@ class TaskDefinition:
     setup: Path | None
     collect: Path | None
     verify: Path | None
-    task_hash: str
     run_config: Mapping[str, Any] = field(default_factory=dict)  # what the run config wrote over the task
     timeout_multiplier: float | None = None
     harbor_form: bool = False

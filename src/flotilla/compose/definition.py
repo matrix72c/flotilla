@@ -6,12 +6,9 @@ Offline: task scripts are located, never imported, and nothing is substituted in
 from __future__ import annotations
 
 import copy
-import hashlib
-import json
-import os
 import re
 import tomllib
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, get_args, get_origin
 
@@ -62,7 +59,6 @@ def load_definition(
     root = path.resolve()
     try:
         TaskPaths(root).validate_input_tree(root)
-        files = sorted(_files(root))
     except (ValueError, RuntimeError, OSError) as exc:
         raise TaskError(f"task input: {exc}") from exc
     given = copy.deepcopy(dict(run_config or {}))
@@ -119,7 +115,6 @@ def load_definition(
         setup=scripts["setup"],
         collect=scripts["collect"],
         verify=scripts["verify"],
-        task_hash=_task_hash(root, config, specs, files),
         run_config=given,
         timeout_multiplier=timeout_multiplier,
         harbor_form=harbor_form,
@@ -396,52 +391,6 @@ def _check_placeholders(config: TaskConfig, specs: tuple[ActorSpec, ...], params
             substitute(value, params)
         except KeyError as exc:
             raise TaskError(f"{where}: ${{{exc.args[0]}}} has no value in params and no default") from None
-
-
-def _task_hash(root: Path, config: TaskConfig, specs: tuple[ActorSpec, ...], files: list[tuple[str, str]]) -> str:
-    """sha256 over the merged task as canonical JSON and every file of the task (relative path, content hash)."""
-    task = {
-        "config": config.model_dump(mode="json"),
-        "actors": [
-            {
-                "name": spec.name,
-                "service": spec.service,
-                "instruction": spec.instruction,
-                "timeout_sec": spec.timeout_sec,
-                "user": spec.user,
-                "env": dict(spec.env),
-                "workdir": spec.workdir,
-                "mcp_servers": [server.model_dump(mode="json") for server in spec.mcp_servers],
-                "skills_dir": spec.skills_dir,
-                "skills": [skill.relative_to(root).as_posix() for skill in spec.skills],
-                "trajectory": None if spec.trajectory is None else spec.trajectory.relative_to(root).as_posix(),
-            }
-            for spec in specs
-        ],
-    }
-    digest = hashlib.sha256(json.dumps(task, sort_keys=True, separators=(",", ":")).encode())
-    for relative, content in files:
-        digest.update(f"\n{relative}\0{content}".encode())
-    return digest.hexdigest()
-
-
-def _files(root: Path) -> Iterator[tuple[str, str]]:
-    def walk(directory: Path) -> Iterator[tuple[str, str]]:
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                path = Path(entry.path)
-                if entry.is_dir():
-                    if entry.is_symlink():
-                        yield path.relative_to(root).as_posix(), path.resolve().relative_to(root).as_posix() + "/"
-                    else:
-                        yield from walk(path)
-                elif entry.is_file():
-                    with path.open("rb") as f:
-                        yield path.relative_to(root).as_posix(), hashlib.file_digest(f, "sha256").hexdigest()
-                else:
-                    raise TaskError(f"{path.relative_to(root)}: expected a regular task file")
-
-    yield from walk(root)
 
 
 def _script(root: Path, name: str) -> Path | None:

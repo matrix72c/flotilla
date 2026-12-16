@@ -15,7 +15,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 from flotilla.client import Flotilla
-from flotilla.compose.definition import load_definition
 from flotilla.config import PlatformConfig
 from flotilla.core.labels import ROLE, ROLE_UNIT, UNIT
 from flotilla.flow.harness import ActorReport, ActorService, HarnessCapabilities
@@ -421,14 +420,11 @@ async def test_each_actor_mounts_its_bound_runtime(case: Case) -> None:
 
 
 async def test_timeout_multiplier(case: Case) -> None:
-    case.never_finish(120)
-    unscaled = await case.play(output_dir=case.tmp / "unscaled")
-    case.scripts.update(case.actions())
     case.never_finish(60)
     scaled = await case.play(timeout_multiplier=0.5)
     score(scaled, 1, 1)
     assert scaled["actors"]["inspector"] == {"reason": "timeout", "duration_sec": 60}
-    assert scaled["timeout_multiplier"] == 0.5 and scaled["task_hash"] != unscaled["task_hash"]
+    assert scaled["timeout_multiplier"] == 0.5
 
 
 async def test_header_from_override_also_requires_capability(case: Case) -> None:
@@ -665,9 +661,6 @@ async def test_collect_budget_from_the_run_config(case: Case) -> None:
     v = await case.play(config={"verifier": {"collect_timeout_sec": 0.05}})
     infra(v, "collect", "task")
     assert v["reason"] == "the phase exceeded its budget (0.05 s)"
-    # The budget is part of the configuration as merged, so it is part of the hash.
-    config = {"verifier": {"collect_timeout_sec": 0.05}}
-    assert v["task_hash"] == load_definition(case.task, params=case.config.params, run_config=config).task_hash
 
 
 @pytest.mark.parametrize(
