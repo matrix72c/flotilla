@@ -15,7 +15,10 @@ def confined(root: Path, relative: str) -> Path:
     path = Path(relative)
     if path.is_absolute():
         raise ValueError(f"absolute input path is not allowed: {relative!r}")
-    resolved = (root / path).resolve()
+    try:
+        resolved = (root / path).resolve()
+    except RuntimeError as exc:
+        raise ValueError(f"{relative}: link loop") from exc
     if not resolved.is_relative_to(root.resolve()):
         raise ValueError(f"path escapes {root}: {relative!r}")
     return resolved

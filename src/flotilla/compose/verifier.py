@@ -14,7 +14,6 @@ from flotilla.models.harbor import (
     EnvironmentConfig,
     StepConfig,
     TaskConfig,
-    TaskFileFilter,
     TaskPaths,
     VerifierConfig,
     VerifierEnvironmentMode,
@@ -66,21 +65,17 @@ def resolve_verifier_environment(
     config = _effective_environment(task_config, step)
     if config is None:
         return None
-    file_filter = TaskFileFilter(paths.task_dir)
     candidates: list[tuple[EnvironmentConfig | None, Path]] = []
     if step is not None:
         candidates.append((step.verifier.environment, paths.step_tests_dir(step.name)))
     candidates.append((task_config.verifier.environment, paths.tests_dir))
     for environment, directory in candidates:
-        paths.validate_input_tree(directory, exclude=file_filter.is_excluded)
         if environment is not None and environment.docker_image:
             return VerifierEnvironment(
                 config.model_copy(update={"docker_image": environment.docker_image}), directory, True
             )
         if any((directory / name).is_file() for name in ("Dockerfile", "docker-compose.yaml")):
-            paths.validate_input_tree(directory)
             return VerifierEnvironment(config.model_copy(update={"docker_image": None}), directory, True)
-    paths.validate_input_tree(paths.environment_dir)
     return VerifierEnvironment(
         config.model_copy(
             update={

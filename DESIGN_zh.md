@@ -298,7 +298,7 @@ task/
 4. **看到的是实例的完整视图。** 写进挂载点即写进卷。
 5. **"不存在"与"取不到"可区分。** 路径不存在是一个确定的结果，通道失败是另一种错误；前者
    可以判 0 分，后者无法判分。
-6. **树的规则。** 放入：只接受普通文件与目录（任务目录里的链接与特殊文件在规划时拒绝）。
+6. **树的规则。** 放入：只接受普通文件与目录，上传时和 `flotilla inspect` 都检查待传的树。
    取出：沿用 Harbor 的规则——树内的符号链接保留为链接，指向树外的链接与特殊文件逐个跳过并
    记录，清除 setuid/setgid 位；一个坏条目不让整棵树失败。
 7. **大小上限是能力。** 单个文件与单次传输的上限由后端在 `Capabilities` 里声明，core 不写死。
@@ -663,8 +663,8 @@ driver 怎么完成这些操作（主机直接读写，或借平台实例）是 
 
 ### 6.3 规划
 
-规划是同步的，不建任何实例。能从任务目录、运行配置和 harness 判断出来的错误都在这里报出，
-作为异常抛给调用方，不产生 `Reward`：
+规划是同步的，不建任何实例。它检查引用的路径，不遍历整个任务目录。
+规划错误作为异常抛给调用方，不产生 `Reward`：
 
 - 任务本身的错误（读取、字段、插值、Compose 解析、计划）：`origin = task`。
 - harness 绑定：每个 Actor 恰好一个 harness；Actor 要的 Skill、MCP 传输、MCP header 在 harness
@@ -833,7 +833,7 @@ Flotilla 不探测平台，也不按探测结果拒绝任务。每个平台都�
 | `flotilla.verifier`：`Context`、`Infra`、`Result` | 任务作者 | `setup.py`、`collect.py`、`verify.py` 用的 SDK |
 | `Backend`、`Storage` | 后端作者 | 第 3、4 章的协议 |
 | `flotilla.testing` | 下游测试 | 忠实实现协议的假后端与假存储 |
-| `flotilla inspect`、`flotilla gc` | 运维 | 对整个数据集跑 `plan`；收集已结束 launch 的目录 |
+| `flotilla inspect`、`flotilla gc` | 运维 | 对整个数据集跑 `plan` 并扫描上传源；收集已结束 launch 的目录 |
 
 不在表里的都是内部实现，可以随时改。不提供脱离 `run` 单独打开环境的公开接口。
 
@@ -909,7 +909,7 @@ import 契约保证的是层图，不是模块路径。1.0 之前 minor 版本�
 | `verifier` | 任务脚本的 SDK；只依赖服务句柄 |
 | `flow` | 一次运行、规划、harness 边界、`Reward` |
 | `client` | 公开客户端 `Flotilla`：`plan`、`run`、`close` |
-| `inspect` | `flotilla inspect` 的报告：对数据集跑 `client.plan` |
+| `inspect` | `flotilla inspect` 的报告：对数据集跑 `client.plan` 并检查上传源 |
 | `cli`、`testing`、`storage_build` | 最外层：命令、下游测试替身、构建存储镜像；内部不导入它们 |
 
 与"每层只依赖下面一层"的理想图相比有两处让步，都由代码结构决定：`config` 是独立一层，夹在 `core` 与

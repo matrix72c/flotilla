@@ -57,10 +57,6 @@ def load_definition(
     if timeout_multiplier is not None and not timeout_multiplier > 0:
         raise TaskError(f"timeout_multiplier must be positive, got {timeout_multiplier}")
     root = path.resolve()
-    try:
-        TaskPaths(root).validate_input_tree(root)
-    except (ValueError, RuntimeError, OSError) as exc:
-        raise TaskError(f"task input: {exc}") from exc
     given = copy.deepcopy(dict(run_config or {}))
     over = copy.deepcopy(given)
     try:
@@ -319,7 +315,8 @@ def _separate_bundles_tests(root: Path, config: TaskConfig) -> bool:
     if definition is None or not definition.bundled_tests:
         return False
     if definition.config.docker_image is None:  # built from tests/, not from [verifier.environment].docker_image
-        compose = definition.directory / "docker-compose.yaml"
+        relative = (definition.directory / "docker-compose.yaml").relative_to(root).as_posix()
+        compose = _inside(root, relative, relative)
         if not compose.is_file():
             raise TaskError("tests/Dockerfile: Flotilla does not support building the separate verifier image")
         try:

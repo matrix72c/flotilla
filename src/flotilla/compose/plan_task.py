@@ -27,6 +27,7 @@ from typing import Any, Protocol
 from flotilla.compose.image_meta import _identity, parse_config
 from flotilla.compose.layout import Layout, classify
 from flotilla.compose.model import MAIN, ImageMeta, Project, Service, VolumeDriver
+from flotilla.compose.paths import confined
 from flotilla.compose.scan import scan
 from flotilla.compose.task import HarborTask
 from flotilla.models.filesystem import unsized_tmpfs_bytes
@@ -160,9 +161,8 @@ def _check_sources(task: HarborTask, plan: TrialPlan) -> None:
         for upload in unit.uploads:
             if upload.source is None:
                 continue
-            source = plan.task_dir / upload.source
             what = f"upload of {name} at {upload.target}"
-            _require_readable(task, source, what)
+            source = _require_readable(task, plan.task_dir, upload.source, what)
             if unit.readonly_rootfs and source.is_file():
                 raise PlanError(
                     f"{task.name}: {what} is a file on a service with a read-only root, which can "
@@ -171,12 +171,17 @@ def _check_sources(task: HarborTask, plan: TrialPlan) -> None:
                 )
     for volume in plan.volumes:
         if volume.copy_from is not None:
-            _require_readable(task, plan.task_dir / volume.copy_from, f"volume {volume.key} source")
+            _require_readable(task, plan.task_dir, volume.copy_from, f"volume {volume.key} source")
 
 
-def _require_readable(task: HarborTask, path: Path, what: str) -> None:
-    if path.is_symlink() or not (path.is_dir() or path.is_file()):
+def _require_readable(task: HarborTask, task_dir: Path, relative: Path | str, what: str) -> Path:
+    try:
+        path = confined(task_dir, str(relative))
+    except ValueError as exc:
+        raise PlanError(f"{task.name}: {what} escapes the task directory") from exc
+    if (task_dir / relative).is_symlink() or not (path.is_dir() or path.is_file()):
         raise PlanError(f"{task.name}: {what} is not a file or directory the client can read: {path}")
+    return path
 
 
 def _is_file(task_dir: Path, env_prefix: str) -> Callable[[str], bool]:

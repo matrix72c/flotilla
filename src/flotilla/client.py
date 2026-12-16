@@ -54,8 +54,7 @@ class Flotilla:
         Raises `Refused` before anything is created when planning refuses the task or an Actor has no
         harness. Every other end of the run is a verdict, apart from a release the runtime could not confirm.
 
-        Planning runs in a thread: it reads and hashes the task's whole input tree, seconds per task on a
-        network file system, and every run of this client shares the caller's event loop.
+        Planning runs in a thread so task and image-config reads do not block other runs on the same event loop.
         """
         plan = await asyncio.to_thread(self.plan, task, config)
         return await flow.run(self._fleet, plan, config, clock=self._clock)

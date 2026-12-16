@@ -49,6 +49,50 @@ def test_a_task_that_plans_reports_its_services(tmp_path: Path) -> None:
     assert report.task == str(root / "pair") and not report.error
 
 
+def test_inspect_reports_a_loop_in_the_instruction_path(tmp_path: Path) -> None:
+    path = _task(tmp_path, "loop", compose=f"services:\n  main:\n    image: {APP}\n")
+    instruction = path / "instruction.md"
+    instruction.unlink()
+    instruction.symlink_to(instruction)
+    report = inspect_source(path, FakeConfigs())
+    assert not report.planned and report.origin == "task"
+    assert "instruction.md: link loop" in report.error
+
+
+@pytest.mark.parametrize("binds", ["./seed:/data", "./seed:/data, ./seed:/shared"])
+def test_inspect_reports_links_inside_uploads_and_volume_sources(tmp_path: Path, binds: str) -> None:
+    path = _task(tmp_path, "bind", compose=f"services:\n  main:\n    image: {APP}\n    volumes: [{binds}]\n")
+    seed = path / "environment/seed"
+    seed.mkdir()
+    (seed / "link").symlink_to(path / "instruction.md")
+    report = inspect_source(path, FakeConfigs())
+    assert not report.planned and report.origin == "task"
+    assert "environment/seed" in report.error and "reject links" in report.error
+
+
+def test_inspect_ignores_an_escaping_link_in_an_unused_directory(tmp_path: Path) -> None:
+    path = _task(tmp_path, "unused", compose=f"services:\n  main:\n    image: {APP}\n")
+    unused = path / "environment/unused"
+    unused.mkdir()
+    (unused / "link").symlink_to(tmp_path)
+    assert inspect_source(path, FakeConfigs()).planned
+
+
+def test_inspect_checks_only_the_tests_the_builtin_verifier_uploads(tmp_path: Path) -> None:
+    path = _task(tmp_path, "tests-upload", toml=f'[environment]\ndocker_image="{APP}"')
+    (path / "tests/link").symlink_to(path / "instruction.md")
+    report = inspect_source(path, FakeConfigs())
+    assert not report.planned and report.origin == "task"
+    assert "tests" in report.error and "reject links" in report.error
+    (path / "tests/.harborignore").write_text("link\n")
+    assert inspect_source(path, FakeConfigs()).planned
+    (path / "tests/.harborignore").unlink()
+    (path / "task.toml").write_text(
+        f'[environment]\ndocker_image="{APP}"\n[verifier.environment]\ndocker_image="{APP}"'
+    )
+    assert inspect_source(path, FakeConfigs()).planned
+
+
 def test_a_refused_field_is_reported_without_reaching_the_registry(tmp_path: Path) -> None:
     """A field the dialect refuses costs no network: the scan runs before anything is read."""
     root = _tasks(tmp_path / "tasks")

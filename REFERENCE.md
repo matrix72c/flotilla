@@ -628,8 +628,9 @@ flotilla inspect TASK... --config platform.toml [--run-config run.toml] [--out r
 flotilla gc --config platform.toml [--launch ID]
 ```
 
-- `inspect` plans every named task directory (or root holding them) exactly as `open` would and prints one line per
-  failing task; a nonzero exit means at least one would not open. `--run-config` applies a run config in
+- `inspect` plans each task under the named paths, then scans service uploads, volume sources and any tests the
+  built-in verifier uploads. It rejects links, special files and files over `max_transfer_bytes` in those inputs.
+  It prints one line per failing task and exits nonzero if any fail. `--run-config` applies a run config in
   `task.toml`'s shape to every task. `--out` writes the full JSON report; `--json` prints it instead of lines. Making
   the exit code a submit gate is the submitter's policy.
 - `gc` observes the platform twice, `reaper.gc_window` apart, and collects every launch with no listed unit at both.
