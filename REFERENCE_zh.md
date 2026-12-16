@@ -563,9 +563,9 @@ flotilla inspect TASK... --config platform.toml [--run-config run.toml] [--out r
 flotilla gc --config platform.toml [--launch ID]
 ```
 
-- `inspect` 完全按 `open` 的方式规划每个点名的任务目录（或包含它们的根），每个失败任务打印一行；非零退出表示至少有一个
-  打不开。`--run-config` 把一个 `task.toml` 形状的运行配置应用到每个任务。`--out` 写出完整 JSON 报告；`--json` 打印
-  它而不是逐行输出。把退出码用作提交门禁是提交方的策略。
+- `inspect` 逐个规划指定路径下的任务，再扫描服务上传源、卷的初始内容和内置判分器要上传的测试，拒绝其中的链接、特殊文件和
+  大小超过 `max_transfer_bytes` 的单个文件。每个失败任务打印一行；有失败就非零退出。`--run-config` 把一个 `task.toml`
+  形状的运行配置应用到每个任务。`--out` 写出完整 JSON 报告；`--json` 打印它而不是逐行输出。把退出码用作提交门禁是提交方的策略。
 - `gc` 两次观测平台，间隔 `reaper.gc_window`，收集两次都没有列出任何单元的每个 launch。`--launch ID` 不等时间直接收集
   一个 launch，它还有单元被列出时拒绝；只在确认属主已退出后使用。
 

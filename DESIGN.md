@@ -322,8 +322,8 @@ The backend must guarantee:
 4. **The view is the instance's complete view.** Writing into a mount point writes into the volume.
 5. **"Absent" and "unreachable" are distinguishable.** A path that does not exist is a definite result; a channel
    failure is a different error. The first can be graded 0; the second cannot be graded.
-6. **Tree rules.** Putting in: only regular files and directories are accepted (links and special files in the task
-   directory are refused at planning). Taking out: Harbor's rules apply — a symlink inside the tree stays a link,
+6. **Tree rules.** Putting in: only regular files and directories are accepted. Uploads and `flotilla inspect` check
+   the trees they transfer. Taking out: Harbor's rules apply — a symlink inside the tree stays a link,
    links pointing outside the tree and special files are skipped one by one and recorded, and setuid/setgid bits are
    cleared; one bad entry does not fail the whole tree.
 7. **Size limits are a capability.** The limit on a single file and on one transfer is declared by the backend in
@@ -720,8 +720,8 @@ The **run group** is the group of instances holding the task's services; in `sep
 
 ### 6.3 Planning
 
-Planning is synchronous and creates no instance. Every error distinguishable from the task directory, the run config
-and the harnesses is reported here, raised to the caller as an exception, with no `Reward`:
+Planning is synchronous and creates no instance. It checks referenced paths without walking the task directory.
+Planning errors are raised to the caller as exceptions, with no `Reward`:
 
 - An error in the task itself (reading, fields, interpolation, Compose parsing, the plan): `origin = task`.
 - A harness binding: exactly one harness per Actor, and the Skills, MCP transports and MCP headers an Actor needs are
@@ -905,7 +905,7 @@ neither Flotilla nor voyager provides tools for it.
 | `flotilla.verifier`: `Context`, `Infra`, `Result` | Task authors | The SDK that `setup.py`, `collect.py` and `verify.py` use |
 | `Backend`, `Storage` | Backend authors | The protocols of Chapters 3 and 4 |
 | `flotilla.testing` | Downstream tests | A fake backend and fake storage that implement the protocol faithfully |
-| `flotilla inspect`, `flotilla gc` | Operators | Run `plan` over a whole dataset; collect the directories of launches that ended |
+| `flotilla inspect`, `flotilla gc` | Operators | Plan a dataset and scan its upload sources; collect the directories of launches that ended |
 
 Everything not in the table is internal and may change at any time. There is no public way to open an environment on
 its own, apart from `run`.
@@ -996,7 +996,7 @@ in a layer and enforces the order; four narrower contracts constrain what the or
 | `verifier` | The SDK for task scripts; depends only on the service handle |
 | `flow` | One trial, planning, the harness boundary, `Reward` |
 | `client` | The public client `Flotilla`: `plan`, `run`, `close` |
-| `inspect` | `flotilla inspect`'s report: running `client.plan` over a dataset |
+| `inspect` | `flotilla inspect`'s report: running `client.plan` and checking uploads across a dataset |
 | `cli`, `testing`, `storage_build` | Outermost: the command line, the downstream test doubles, building the storage image; nothing internal imports them |
 
 Two concessions to the ideal picture of "each layer depends only on the one below" are both forced by the code's

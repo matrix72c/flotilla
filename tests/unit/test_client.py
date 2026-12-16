@@ -110,6 +110,34 @@ async def test_planning_needs_no_platform_and_a_client_that_only_planned_closes_
     assert report.clean and report.cleaned == 0
 
 
+def test_planning_does_not_scan_unused_directories(
+    published: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, task = published
+    unused = task / "environment/unused"
+    unused.mkdir()
+    (unused / "data").write_text("unused")
+    scandir = os.scandir
+
+    def checked(directory: Path) -> Any:
+        assert Path(directory) != unused
+        return scandir(directory)
+
+    monkeypatch.setattr(os, "scandir", checked)
+    Flotilla(PlatformConfig.from_toml(path)).plan(task, PLANNING)
+
+
+@pytest.mark.parametrize("binds", ["./parent/data:/data", "./parent/data:/data, ./parent/data:/shared"])
+def test_planning_refuses_a_source_under_an_escaping_link(published: tuple[Path, Path], binds: str) -> None:
+    path, task = published
+    env = task / "environment"
+    (task.parent / "data").mkdir()
+    (env / "parent").symlink_to(task.parent, target_is_directory=True)
+    (env / "docker-compose.yaml").write_text(f"services:\n  main:\n    volumes: [{binds}]\n")
+    with pytest.raises(Refused, match="task directory"):
+        Flotilla(PlatformConfig.from_toml(path)).plan(task, PLANNING)
+
+
 @pytest.mark.asyncio
 async def test_a_client_releases_its_image_configs_on_close(
     published: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
@@ -181,8 +209,7 @@ async def test_a_run_plans_with_the_clients_own_plan(
 async def test_a_run_plans_off_the_event_loop(
     tmp_path: Path, published: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Planning reads and hashes the task's whole input tree, seconds per task on a network file system: it
-    runs on a thread, so the loop that every run of this client shares keeps serving the others meanwhile."""
+    """Task and image-config reads must not block the event loop shared by the client's runs."""
     gate, read_on, wait_s = threading.Event(), [], 2.0
     original = Flotilla.plan
 

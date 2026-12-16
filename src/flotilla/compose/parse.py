@@ -268,7 +268,10 @@ def _declared_environment(value: object) -> dict[str, Any]:
 
 def _dotenv(root: Path) -> dict[str, str]:
     """The task's own `.env`, which supplies interpolation values only."""
-    path = root / DOTENV
+    try:
+        path = confined(root, DOTENV)
+    except ValueError as exc:
+        raise ComposeError(f".env: {exc}") from exc
     return read_env_file(path) if path.is_file() else {}
 
 
