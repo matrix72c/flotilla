@@ -202,6 +202,9 @@ never here: it is platform-dependent, kept in the plan, and checked before any s
 
 A service can have dependents requiring health and others requiring successful completion. Both conditions are
 tracked independently; a service required only for successful completion does not need to pass its healthcheck.
+A probe that exits with 126 or 127 without timing out fails immediately, even during `start_period`. This failure
+and exhausted retries report the last 4096 bytes of probe output (stdout then stderr), the number of rounds skipped
+because the exec channel was unavailable, if any, and the main process log tail.
 
 ### Volumes and bind mounts
 
