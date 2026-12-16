@@ -847,7 +847,7 @@ Flotilla 不探测平台，也不按探测结果拒绝任务。每个平台都�
   环境变量名由 `config.registry.credential_envs` 给出，由调用方自己绑定。
 - `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`。
   规划可以不带 harness（跳过 harness 检查与挂载，`flotilla inspect` 就是这样查数据集的）；`run` 要求每个 Actor
-  恰好绑定一次。规划不读 `run_id` 与 `output_dir`。
+  恰好绑定一次。规划不读 `run_id` 与 `output_dir`。打开组前，`run` 要求 `output_dir` 不存在或为空目录，避免混入其他运行的证据。
 - `Plan` 与 `Group`：`plan.groups` 按运行打开的顺序给出组；`Group.services` 报告每个服务的尺寸，
   `Group.build_timeout_sec` 是打开它的那份预算，`Group.warnings` 是方言记下的 note。规划不建实例、不碰平台，
   只读任务目录与镜像配置。

@@ -922,6 +922,7 @@ its own, apart from `run`.
 - `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`.
   Planning may go without harnesses (skipping the harness checks and mounts, which is how `flotilla inspect` checks
   a dataset); `run` requires every Actor bound exactly once. Planning reads neither `run_id` nor `output_dir`.
+  Before opening a group, `run` requires `output_dir` to be absent or an empty directory so evidence belongs to one run.
 - `Plan` and `Group`: `plan.groups` gives the groups in the order they are opened; `Group.services` reports each
   service's size, `Group.build_timeout_sec` is the one budget for opening it, and `Group.warnings` holds the notes the
   dialect recorded. Planning creates no instance, touches no platform, and reads only the task directory and image

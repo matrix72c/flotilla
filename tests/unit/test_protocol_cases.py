@@ -154,6 +154,20 @@ def infra(verdict: dict[str, Any], phase: str, origin: str) -> None:
     assert "rewards" not in verdict
 
 
+async def test_nonempty_output_is_refused_before_create(case: Case) -> None:
+    manifest = case.out / "artifacts/manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("[]")
+    refused = await case.rejected()
+    assert refused.origin == "flow" and str(refused) == f"output_dir is not empty: {case.out}"
+    assert manifest.read_text() == "[]"
+
+
+async def test_precreated_empty_output_is_accepted(case: Case) -> None:
+    case.out.mkdir()
+    score(await case.play(), 1, 1)
+
+
 async def test_storage_limit_is_a_platform_gap_before_create(case: Case) -> None:
     case.harbor("exit 0")
     refused = await case.rejected(config={"environment": {"storage_mb": 128}})

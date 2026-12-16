@@ -133,7 +133,8 @@ async def run(fleet: Fleet, plan: Plan, config: RunConfig, *, clock: Clock | Non
     are released: a failed release is a run error and does not change what was written.
     """
     _require_bound(plan.definition, config.harnesses)
-    (config.output_dir / "verdict.json").unlink(missing_ok=True)
+    if config.output_dir.exists() and (not config.output_dir.is_dir() or any(config.output_dir.iterdir())):
+        raise Refused(f"output_dir is not empty: {config.output_dir}", origin="flow")
     groups: list[Environment] = []
     try:
         verdict = await _execute(fleet, config, plan, groups, clock or SystemClock())

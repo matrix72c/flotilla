@@ -445,7 +445,8 @@ cleanup on its own event-loop thread. How many runs are in flight is the caller'
 is what one run decides. `config` is in `task.toml`'s shape and replaces the task's fields of the same name;
 `harnesses` binds each Actor once. Planning alone may leave `harnesses` empty (this skips harness checks and mounts,
 which is how `flotilla inspect` checks a dataset); a run refuses unless every Actor is bound exactly once. Planning
-reads neither `run_id` nor `output_dir`.
+reads neither `run_id` nor `output_dir`. At run time `output_dir` must be absent or an empty directory. Otherwise
+`run` raises `Refused` with origin `flow` before creating any sandbox and leaves existing files untouched.
 
 A `Plan` holds the task as the run config wrote it (`definition`), the group the Actors run in (`run`), and in
 `separate` mode the group grading opens (`verifier`); `plan.groups` lists them in open order. Each `Group` reports

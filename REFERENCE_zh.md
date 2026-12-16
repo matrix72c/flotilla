@@ -402,7 +402,8 @@ Compose `network_mode: none` 还会把服务排除在对端链接之外，所以
 `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=..., config={}, timeout_multiplier=None)`
 是一次运行决定的东西。`config` 是 `task.toml` 的形状，替换任务里的同名字段；`harnesses` 为每个 Actor 绑定一次。只做
 规划时 `harnesses` 可以为空（跳过 harness 检查与挂载，`flotilla inspect` 就是这样检查数据集的）；运行时要求每个 Actor
-恰好绑定一次。规划既不读 `run_id` 也不读 `output_dir`。
+恰好绑定一次。规划既不读 `run_id` 也不读 `output_dir`。运行时 `output_dir` 必须不存在或为空目录，否则
+`run` 在创建沙盒前抛出 `Refused`（origin 为 `flow`），保留已有文件。
 
 `Plan` 持有运行配置写成的任务（`definition`）、Actor 所在的组（`run`），以及 `separate` 模式下判分打开的组
 （`verifier`）；`plan.groups` 按打开顺序列出它们。每个 `Group` 报告它的 `services`（名字到打开尺寸）、
