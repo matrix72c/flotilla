@@ -4,7 +4,7 @@
 
 Please do not report security vulnerabilities through public issues, discussions, or pull requests.
 
-Report them privately through GitHub's [private vulnerability reporting](https://github.com/matrix72c/flotilla/security/advisories/new), or by email to **matrix72c@gmail.com**. Include:
+Report them privately through GitHub's [private vulnerability reporting](https://github.com/pjlab-model-safety/flotilla/security/advisories/new), or by email to **matrix72c@gmail.com**. Include:
 
 - the affected version or commit,
 - a description of the issue and its impact,
