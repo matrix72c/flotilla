@@ -395,7 +395,7 @@ Facts a request cannot discover, where a wrong value refuses nothing and misbeha
 
 | Key | Default | Meaning |
 |---|---|---|
-| `gc_window` | `180` | Time between GC's two observations; a launch with no listed unit at both is collected. Must exceed `platform.list_visibility_s` |
+| `gc_window` | `180` | Time between GC's two observations; a launch is collected if neither observation lists a unit or storage sandbox belonging to it. Must exceed `platform.list_visibility_s` |
 | `trial_ttl` | `1800` | Platform TTL of each service sandbox, renewed while the environment is alive |
 | `renew_before_s` | `600` | Renew when this much TTL remains (capped at `trial_ttl / 2`) |
 | `renew_margin_s` | `120` | Safety margin for renewal (capped at half of `renew_before_s`) |
@@ -443,7 +443,8 @@ cleanup on its own event-loop thread. How many runs are in flight is the caller'
 is what one run decides. `config` is in `task.toml`'s shape and replaces the task's fields of the same name;
 `harnesses` binds each Actor once. Planning alone may leave `harnesses` empty (this skips harness checks and mounts,
 which is how `flotilla inspect` checks a dataset); a run refuses unless every Actor is bound exactly once. Planning
-reads neither `run_id` nor `output_dir`.
+reads neither `run_id` nor `output_dir`. At run time `output_dir` must be absent or an empty directory. Otherwise
+`run` raises `Refused` with origin `flow` before creating any sandbox and leaves existing files untouched.
 
 A `Plan` holds the task as the run config wrote it (`definition`), the group the Actors run in (`run`), and in
 `separate` mode the group grading opens (`verifier`); `plan.groups` lists them in open order. Each `Group` reports
@@ -509,8 +510,8 @@ deleted the record is clean, whatever remains under the launch directory on shar
 stays in the report and the client retries it in the background (1 s, doubling to 60 s).
 
 `client.close()` retries each still-unconfirmed cleanup once within the same close timeout, using retained ownership
-records. It does not touch `launches/<launch>`: the directory stays until `flotilla gc` collects it, once no unit of
-the launch is listed at two observations.
+records. It does not touch `launches/<launch>`: `flotilla gc` collects the directory after two observations list
+neither units nor storage sandboxes belonging to the launch.
 
 Shared-storage `stat` metadata reads through a storage sandbox retry transient/rate-limited transport errors and
 unknown command responses: at most five attempts with 0.5/1/2/4 s delays and a 30 s retry-admission window. Command
@@ -551,13 +552,18 @@ stage has an event of its name, `execution_admitted` carries the slot wait and `
 
 ## Verifier scripts
 
+Without `tests/collect.py`, built-in collection records a confirmed missing artifact as `failed` in
+`artifacts/manifest.json`. In `separate` mode or with `tests/verify.py`, a stat, download or manifest write error
+stops collection with retryable `Infra`. Only `shared` grading by `test.sh` reads files in place, so its archive
+copies are best effort.
+
 A task's `tests/verify.py` (and, where the task declares them, `tests/setup.py`, `tests/collect.py`) imports from
 `flotilla.verifier`:
 
 | Name | Meaning |
 |---|---|
 | `Result(rewards, by_actor=None, evidence=None)` | What a verifier returns. `rewards` maps names to finite numbers; `by_actor` maps Actor names to their own reward maps; `evidence` must be JSON |
-| `Infra(reason, retryable=False)` | This run cannot be graded: no score, not a zero. `retryable=True` when the platform failed and the same task may simply be run again; `False` when the task's own scripts raised or produced an ungradable result |
+| `Infra(reason, retryable=False)` | This run cannot be graded: no score, not a zero. The verdict keeps `retryable` and attributes the error to the task unless the direct cause is `FlotillaError` or `OSError`, in which case the origin is `platform` |
 
 A nonzero exit from a grading command is the task's own result. Raising `Infra` is infrastructure.
 
@@ -614,6 +620,7 @@ Before 1.0, minor versions may contain breaking changes; Git history records the
 | A command's `timeout` passes before it is sent | `FlotillaError` | `CAPACITY` | Yes — nothing ran, environment still usable |
 | Cleanup cannot confirm deletion | `CleanupError` | — | Close again or `flotilla gc` |
 | Grading exceeds its timeout | `infra` verdict | — | Policy choice |
+| Registry read fails in transit or returns HTTP 429 or 5xx | `Refused` at planning, `origin` `platform` | — | Check registry availability |
 | Task data malformed, or the deployment cannot create it | `Refused` at planning, `origin` `task` or `platform` | — | Fix the input; the same task fails the same way |
 
 `retryable` means the caller may try again, not that a command with side effects may be replayed. Nothing in the
@@ -631,9 +638,10 @@ flotilla gc --config platform.toml [--launch ID]
   It prints one line per failing task and exits nonzero if any fail. `--run-config` applies a run config in
   `task.toml`'s shape to every task. `--out` writes the full JSON report; `--json` prints it instead of lines. Making
   the exit code a submit gate is the submitter's policy.
-- `gc` observes the platform twice, `reaper.gc_window` apart, and collects every launch with no listed unit at both.
-  `--launch ID` collects one launch without the wait and refuses while a unit of it is still listed; use it only
-  after confirming the owner has exited.
+- `gc` observes the platform twice, `reaper.gc_window` apart. If either observation lists a unit or storage sandbox
+  with the launch label, the launch is kept. GC's own storage sandbox carries no launch label. `--launch ID` skips
+  the wait and sweeps that launch's storage sandboxes too, but refuses while a unit of it is listed; use it only after
+  confirming the owner has exited.
 
 ## OpenSandbox backend
 

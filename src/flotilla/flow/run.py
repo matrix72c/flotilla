@@ -133,7 +133,8 @@ async def run(fleet: Fleet, plan: Plan, config: RunConfig, *, clock: Clock | Non
     are released: a failed release is a run error and does not change what was written.
     """
     _require_bound(plan.definition, config.harnesses)
-    (config.output_dir / "verdict.json").unlink(missing_ok=True)
+    if config.output_dir.exists() and (not config.output_dir.is_dir() or any(config.output_dir.iterdir())):
+        raise Refused(f"output_dir is not empty: {config.output_dir}", origin="flow")
     groups: list[Environment] = []
     try:
         verdict = await _execute(fleet, config, plan, groups, clock or SystemClock())
@@ -270,6 +271,8 @@ def _group(
         trial.validate()
     except UnimplementedCompose as exc:
         raise Refused(str(exc), origin="flow") from exc
+    except OSError as exc:
+        raise Refused(str(exc), origin="platform") from exc
     except ValueError as exc:
         raise Refused(f"{task.name} does not resolve to a consistent trial: {exc}") from exc
     notes = (f"{f.path}: {f.reason}" for f in (*task.findings, *task.project.findings) if f.kind == "note")
@@ -595,7 +598,7 @@ def _unscored(
     match exc:
         case Infra() as raised:
             reason, retryable = raised.reason, raised.retryable
-            origin = "platform" if raised.retryable else "task"
+            origin = "platform" if isinstance(raised.__cause__, (FlotillaError, OSError)) else "task"
         case UnknownService() | ScriptError() | _TaskFault():
             reason, retryable, origin = str(exc), None, "task"
         case TimeoutError():
@@ -615,7 +618,8 @@ def _unscored(
         case FlotillaError() as raised:
             # SERVICE covers a service that did not come up: the task's own fault, not the platform's.
             origin = "task" if raised.category is ErrorCategory.SERVICE else "platform"
-            reason, retryable = f"{type(exc).__name__}: {exc}", True
+            reason = f"{type(exc).__name__}: {exc}"
+            retryable = raised.category not in (ErrorCategory.INVALID, ErrorCategory.SERVICE)
         case CleanupError():
             origin = "platform"
             reason, retryable = f"{type(exc).__name__}: {exc}", True

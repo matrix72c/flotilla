@@ -8,7 +8,7 @@ which is Flotilla's `Environment` addressed the way they need -- a command as a 
 by container path, a service by name. The license text is in `LICENSES/harbor-Apache-2.0.txt`.
 
 What stays Harbor's own: an artifact is collected from one service into `<out>/artifacts` by its
-source path (or its declared destination), the collection is best effort and records every attempt
+source path (or its declared destination), the collection records every attempt
 in `artifacts/manifest.json`, and grading uploads a task's `tests/` under `.harborignore`, runs
 `test.sh` there as `/tests`, and reads `/logs/verifier/reward.{json,txt}`.
 """
@@ -41,6 +41,7 @@ from flotilla.models.harbor import (
     selected_directory,
 )
 from flotilla.runtime.environment import Environment, Service
+from flotilla.verifier import Infra
 
 _MANIFEST_FILENAME = "manifest.json"
 _WINDOWS_DRIVE_PATTERN = re.compile(r"^[A-Za-z]:[/\\]")
@@ -351,8 +352,9 @@ def artifact_host_path(artifacts_dir: Path, artifact: ArtifactConfig) -> Path:
 class ArtifactHandler:
     """Collects artifacts from a trial's services into `<out>/artifacts`, one manifest entry per attempt."""
 
-    def __init__(self, *, artifacts: Sequence[str | ArtifactConfig], logger: logging.Logger) -> None:
+    def __init__(self, *, artifacts: Sequence[str | ArtifactConfig], logger: logging.Logger, strict: bool) -> None:
         self.artifacts = list(artifacts)
+        self.strict = strict
         self.logger = logger
         self._claimed_targets: list[tuple[Path, ArtifactConfig]] = []
 
@@ -365,7 +367,7 @@ class ArtifactHandler:
     async def download_artifacts(
         self, trial: Trial, artifacts_dir: Path, *, source_artifacts_dir: str, services: Collection[str] | None = None
     ) -> None:
-        """Best-effort download, restricted to `services` when given; the manifest accumulates across calls."""
+        """Download only from `services` when given; the manifest accumulates across calls."""
         artifacts_dir.mkdir(parents=True, exist_ok=True)
         entries: list[ArtifactManifestEntry] = []
         for artifact in with_convention_entry(self.artifacts, convention_source=source_artifacts_dir):
@@ -412,10 +414,23 @@ class ArtifactHandler:
             )
         self._claimed_targets.append((target, artifact))
 
-        is_dir = not Path(source).suffix
         try:
-            with suppress(Exception):
-                is_dir = await trial.service_is_dir(source, service=artifact.service, user="root")
+            if self.strict:
+                found = await trial.service(artifact.service).stat(source, follow=True)
+                if found is None:
+                    return ArtifactManifestEntry(
+                        source=source,
+                        destination=manifest_destination,
+                        type="file",
+                        status="failed",
+                        service=artifact.service,
+                        exclude=[],
+                    )
+                is_dir = found.kind == "dir"
+            else:
+                is_dir = not Path(source).suffix
+                with suppress(Exception):
+                    is_dir = await trial.service_is_dir(source, service=artifact.service, user="root")
             if is_dir:
                 target.mkdir(parents=True, exist_ok=True)
                 await trial.download_dir(source, target, service=artifact.service, exclude=tuple(artifact.exclude))
@@ -432,7 +447,9 @@ class ArtifactHandler:
                 service=artifact.service,
                 exclude=list(artifact.exclude) if is_dir else [],
             )
-        except Exception:
+        except Exception as exc:
+            if self.strict:
+                raise Infra(f"cannot collect artifact {source!r}: {type(exc).__name__}", retryable=True) from exc
             self.logger.debug(
                 "Failed to download artifact '%s' from service '%s' (best-effort)", source, service, exc_info=True
             )
@@ -474,7 +491,11 @@ class ArtifactHandler:
             return
         try:
             manifest_path.write_text(json.dumps([entry.model_dump(mode="json") for entry in complete], indent=2))
-        except Exception:
+        except Exception as exc:
+            if self.strict:
+                raise Infra(
+                    f"cannot collect artifact {_MANIFEST_FILENAME!r}: {type(exc).__name__}", retryable=True
+                ) from exc
             self.logger.debug("Failed to write artifacts manifest", exc_info=True)
 
 

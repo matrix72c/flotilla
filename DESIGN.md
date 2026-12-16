@@ -510,8 +510,9 @@ retryable. The policy for recreating after a failed create is the backend's.
 
 - **release**: stop processes first, then delete instances, confirming each deletion by label; an unconfirmed
   deletion is a `CleanupError`.
-- **GC**: two lists `gc_window` apart; seeing a launch's instance in either one means it is alive; a failed list
-  abandons that round. Only when both are empty is its directory collected.
+- **GC**: two observations `gc_window` apart. A unit or storage sandbox labelled with the launch in either
+  observation keeps it alive. GC's own storage sandbox has no launch label. A failed list abandons the round;
+  only two empty observations allow collection of the directory.
 - **Reconciliation**: a timed-out create response is not a failed create; the instance is found again by its labels.
 
 ## Chapter 4 Storage
@@ -717,6 +718,8 @@ The **run group** is the group of instances holding the task's services; in `sep
    confirmed, this trial is not graded.
 2. **No score is not a zero.** An ungradable result has no `rewards`, only a status and a reason.
 3. **The two groups never exist at once.** Only `artifacts/` passes between the run group and the grading group.
+   Built-in collection records a missing source as `failed`. Stat, download or manifest write errors stop grading
+   with retryable `Infra`, except for `shared` grading by `test.sh`, where copies are for archival only.
 
 ### 6.3 Planning
 
@@ -799,12 +802,12 @@ The last three are `task.toml` fields, and the run config overrides them by the 
 | An Actor exceeds its limit | Not a failure: the ending is recorded as `timeout` and grading proceeds as usual | | |
 | A group does not open within its limit | `infra` | `platform` | Yes |
 | The execution or file channel fails (as the grading SDK sees it) | `infra` | `platform` | Yes |
-| A service does not come up: a failed healthcheck, a one-shot service exiting nonzero, the main process exiting after it started | `infra` | `task` | Yes |
+| A service does not come up (`SERVICE`): a failed healthcheck, a one-shot service exiting nonzero, the main process exiting after it started | `infra` | `task` | No |
 | The main process exits in a way Docker would restart, and the backend does not support restart | `infra` | `platform` | Yes |
 | The platform explicitly refuses the request as "unsupported" (8.3) | `infra` | `platform` | No |
 | The platform is out of quota, or rate limits (7.2) | `infra` | `platform` | Yes |
 | Any other runtime error | `infra` | `platform` | Yes |
-| A task script raises `Infra` itself (not marked retryable) | `infra` | `task` | No |
+| A task script raises `Infra` without a `FlotillaError` or `OSError` as its direct cause | `infra` | `task` | As set by the script |
 | Any other unexpected exception | `infra` | Whichever code was running at the time | No |
 
 ### 6.7 Cancellation
@@ -920,6 +923,7 @@ its own, apart from `run`.
 - `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=…, config={}, timeout_multiplier=None)`.
   Planning may go without harnesses (skipping the harness checks and mounts, which is how `flotilla inspect` checks
   a dataset); `run` requires every Actor bound exactly once. Planning reads neither `run_id` nor `output_dir`.
+  Before opening a group, `run` requires `output_dir` to be absent or an empty directory so evidence belongs to one run.
 - `Plan` and `Group`: `plan.groups` gives the groups in the order they are opened; `Group.services` reports each
   service's size, `Group.build_timeout_sec` is the one budget for opening it, and `Group.warnings` holds the notes the
   dialect recorded. Planning creates no instance, touches no platform, and reads only the task directory and image

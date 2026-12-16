@@ -353,7 +353,7 @@ env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla �
 
 | 键 | 默认值 | 含义 |
 |---|---|---|
-| `gc_window` | `180` | GC 两次观测之间的时间；两次观测都没有列出任何单元的 launch 被收集。必须大于 `platform.list_visibility_s` |
+| `gc_window` | `180` | GC 两次观测之间的时间；两次观测都没列出该 launch 的单元或存储沙盒才收集。必须大于 `platform.list_visibility_s` |
 | `trial_ttl` | `1800` | 每个服务沙盒的平台 TTL，环境存活期间不断续租 |
 | `renew_before_s` | `600` | 剩余 TTL 为这么多时续租（上限为 `trial_ttl / 2`） |
 | `renew_margin_s` | `120` | 续租的安全余量（上限为 `renew_before_s` 的一半） |
@@ -399,7 +399,8 @@ env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla �
 `RunConfig(run_id, output_dir, harnesses={}, params={}, default_resources=..., config={}, timeout_multiplier=None)`
 是一次运行决定的东西。`config` 是 `task.toml` 的形状，替换任务里的同名字段；`harnesses` 为每个 Actor 绑定一次。只做
 规划时 `harnesses` 可以为空（跳过 harness 检查与挂载，`flotilla inspect` 就是这样检查数据集的）；运行时要求每个 Actor
-恰好绑定一次。规划既不读 `run_id` 也不读 `output_dir`。
+恰好绑定一次。规划既不读 `run_id` 也不读 `output_dir`。运行时 `output_dir` 必须不存在或为空目录，否则
+`run` 在创建沙盒前抛出 `Refused`（origin 为 `flow`），保留已有文件。
 
 `Plan` 持有运行配置写成的任务（`definition`）、Actor 所在的组（`run`），以及 `separate` 模式下判分打开的组
 （`verifier`）；`plan.groups` 按打开顺序列出它们。每个 `Group` 报告它的 `services`（名字到打开尺寸）、
@@ -454,7 +455,7 @@ harness 返回带 `completed`、`max_turns` 或 `failed` 的 `ActorReport`；没
 目录下还剩什么。未确认的删除留在报告里，客户端在后台重试（1 s，倍增到 60 s）。
 
 `client.close()` 在同一个 close 超时内把每个仍未确认的清理再重试一次，使用保留的属主记录。它不碰 `launches/<launch>`：
-目录留在那里，直到 `flotilla gc` 在两次观测都看不到该 launch 的任何单元后把它收掉。
+目录留在那里，直到 `flotilla gc` 在两次观测都看不到该 launch 的单元或存储沙盒后把它收掉。
 
 经存储沙盒读取共享存储 `stat` 元数据时，对瞬时/限流的传输错误与未知命令响应会重试：最多五次尝试，延迟 0.5/1/2/4 s，
 重试准入窗口 30 s。命令退出失败与畸形输出不重试。这是瞬时读取恢复，不是修复存储服务，也不会解开硬 NFS 挂载上被内核
@@ -490,12 +491,16 @@ span 不带 argv、输出、环境值或凭据。
 
 ## 判分脚本
 
+没有 `tests/collect.py` 时，内置取证把确认不存在的文件在 `artifacts/manifest.json` 中记为 `failed`。
+使用 `separate` 或 `tests/verify.py` 时，查询文件状态、下载或写清单失败会以可重试的 `Infra` 中止取证。
+只有 `shared` 下的 `test.sh` 原地读取文件，归档副本才允许收集失败。
+
 任务的 `tests/verify.py`（以及任务声明时，`tests/setup.py`、`tests/collect.py`）从 `flotilla.verifier` 导入：
 
 | 名字 | 含义 |
 |---|---|
 | `Result(rewards, by_actor=None, evidence=None)` | 一个判分器返回的东西。`rewards` 把名字映射到有限数；`by_actor` 把 Actor 名映射到它们自己的 reward 映射；`evidence` 必须是 JSON |
-| `Infra(reason, retryable=False)` | 这次运行无法判分：没有分数，不是零分。平台失败、同一个任务可以直接重跑时 `retryable=True`；任务自己的脚本抛错或产出无法判分的结果时 `False` |
+| `Infra(reason, retryable=False)` | 这次运行无法判分：没有分数，不是零分。verdict 保留 `retryable`；直接原因是 `FlotillaError` 或 `OSError` 时归 `platform`，否则归 `task` |
 
 判分命令的非零退出是任务自己的结果。抛 `Infra` 属于基础设施问题。
 
@@ -549,6 +554,7 @@ span 不带 argv、输出、环境值或凭据。
 | 命令的 `timeout` 在发送前就已过 | `FlotillaError` | `CAPACITY` | 是——什么都没跑，环境仍可用 |
 | 清理无法确认删除 | `CleanupError` | — | 再次 close 或 `flotilla gc` |
 | 判分超出它的超时 | `infra` verdict | — | 策略选择 |
+| 读取 registry 时网络出错，或返回 HTTP 429、5xx | 规划时 `Refused`，`origin` 为 `platform` | — | 检查 registry 可用性 |
 | 任务数据畸形，或部署无法创建它 | 规划时 `Refused`，`origin` 为 `task` 或 `platform` | — | 修输入；同一个任务会以同样方式失败 |
 
 `retryable` 表示调用方可以再试，不表示有副作用的命令可以重放。运行时里没有任何东西重放 exec。
@@ -563,8 +569,8 @@ flotilla gc --config platform.toml [--launch ID]
 - `inspect` 逐个规划指定路径下的任务，再扫描服务上传源、卷的初始内容和内置判分器要上传的测试，拒绝其中的链接、特殊文件和
   大小超过 `max_transfer_bytes` 的单个文件。每个失败任务打印一行；有失败就非零退出。`--run-config` 把一个 `task.toml`
   形状的运行配置应用到每个任务。`--out` 写出完整 JSON 报告；`--json` 打印它而不是逐行输出。把退出码用作提交门禁是提交方的策略。
-- `gc` 两次观测平台，间隔 `reaper.gc_window`，收集两次都没有列出任何单元的每个 launch。`--launch ID` 不等时间直接收集
-  一个 launch，它还有单元被列出时拒绝；只在确认属主已退出后使用。
+- `gc` 两次观测平台，间隔 `reaper.gc_window`。任一次列出带该 launch 标签的单元或存储沙盒，便保留该 launch。
+  GC 自己的存储沙盒不带 launch 标签。`--launch ID` 跳过等待，连同该 launch 遗留的存储沙盒一起清理，但列出它的单元时拒绝收集；只在确认属主已退出后使用。
 
 ## OpenSandbox 后端
 

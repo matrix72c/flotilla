@@ -133,7 +133,8 @@ def test_a_registry_failure_is_reported_against_the_task(tmp_path: Path) -> None
             raise OSError("registry unreachable")
 
     report = inspect_source(root / "solo", Refusing())
-    assert not report.planned and "OSError" in report.error
+    assert not report.planned and report.origin == "platform"
+    assert report.error == "registry unreachable"
 
 
 def test_planning_fills_the_image_config_cache(tmp_path: Path) -> None:

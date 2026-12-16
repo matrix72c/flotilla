@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 class GcReport:
     """Result of one gc round, for logs and CLI output."""
 
-    alive: frozenset[str]  # launches with units
+    alive: frozenset[str]  # launches with units or storage sandboxes
     candidates: frozenset[str]  # candidates not yet past W
     removed: frozenset[str]  # instances gone, directory removed (storage mode)
     pending: frozenset[str]  # past W but not fully deleted; retried next round
@@ -31,8 +31,8 @@ class GcReport:
 class Gc:
     """Per-process gc state: candidates and when each was first observed. The operator explicitly calls `run_once`.
 
-    A launch is alive while a listing shows its units. Every other launch is a candidate, and one that two
-    observations `window_s` (`W`) apart both find without units is collected: its instances are swept by label,
+    A launch is alive while a listing shows its units or storage sandboxes. Every other launch is a candidate.
+    If two observations `window_s` (`W`) apart find neither, the launch's instances are swept by label,
     then `root` removes `launches/<id>`. `root` is the work storage's `files`, assigned before the round. With
     `root=None` (the storage cannot be reached) gc runs platform-only: it sweeps what it can and reports the
     directories as skipped.
@@ -57,11 +57,10 @@ class Gc:
         self.root = root
 
     async def run_once(self) -> GcReport:
-        """Run one gc round. Raises and abandons the round if listing units or directories fails: "cannot list"
-        must never be taken as "no unit"."""
+        """Run one gc round. Abandon the round if listing instances or directories fails."""
         observed = self._clock.monotonic()
-        alive = await self._launches_with_units()
-        # A launch can have units but no directory yet (it died before its first mount), or a directory but no units.
+        alive = await self._live_launches()
+        # A launch can have instances but no directory yet, or a directory but no instances.
         found = set(alive)
         if self.root is not None:
             try:
@@ -69,7 +68,7 @@ class Gc:
             except FlotillaError as exc:
                 raise at_stage(exc, "run") from exc
         # Tracked candidates stay tracked when this round cannot see directories (platform-only). A launch whose
-        # unit appeared is alive, and one whose directory vanished is no longer listed.
+        # instance appeared is alive, and one whose directory vanished is no longer listed.
         tracked = set(self._first_seen) if self.root is None else set()
         orphans = (tracked | found) - alive
 
@@ -100,11 +99,12 @@ class Gc:
     async def collect(self, launch: str) -> bool:
         """CLI `flotilla gc --launch <id>`: handle only the given launch, skipping the two-observation wait.
 
-        The operator confirms the launch's process has exited; refused while a unit of the launch is listed. Without
+        The operator confirms the process has exited; refused while a unit of the launch is listed. A leftover
+        storage sandbox is swept with the rest. Without
         two observations, creates sent before the process exited may not be listed yet: repeatedly list by label and
         delete until a listing after `list_visibility_s` is empty. Returns whether everything is gone.
         """
-        if launch in await self._launches_with_units():
+        if launch in await self._live_launches((labels.ROLE_UNIT,)):
             raise FlotillaError(
                 f"launch {launch} still has units; refusing to collect (process may be alive; retry later)",
                 stage="run",
@@ -113,9 +113,12 @@ class Gc:
             )
         return await self._remove_launch(launch, until=self._clock.monotonic() + self._platform.caps.list_visibility_s)
 
-    async def _launches_with_units(self) -> set[str]:
-        units = await self._platform.list({labels.ROLE: labels.ROLE_UNIT})
-        return {st.labels[labels.LAUNCH] for st in units if labels.LAUNCH in st.labels}
+    async def _live_launches(self, roles: tuple[str, ...] = (labels.ROLE_UNIT, labels.ROLE_STORAGE)) -> set[str]:
+        alive: set[str] = set()
+        for role in roles:
+            instances = await self._platform.list({labels.ROLE: role})
+            alive.update(st.labels[labels.LAUNCH] for st in instances if labels.LAUNCH in st.labels)
+        return alive
 
     async def _remove_launch(self, launch: str, *, until: float | None = None) -> bool:
         """Delete all of the launch's instances (empty listing after `until`), then its directory.
