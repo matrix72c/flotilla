@@ -23,7 +23,7 @@ import stat
 import tempfile
 import tomllib
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -94,7 +94,7 @@ def _normalize_ip_network(host: str) -> str | None:
     return network.compressed
 
 
-def _validate_allowed_host_names(hosts: list[str]) -> list[str]:
+def normalize_allowed_hosts(hosts: Iterable[str]) -> list[str]:
     """Hostnames, IP literals and CIDR ranges, normalized; anything else is refused."""
     normalized: list[str] = []
     for host in hosts:
@@ -151,7 +151,7 @@ class _AllowedHostsValidation:
     @field_validator("allowed_hosts")
     @classmethod
     def validate_host_names(cls, hosts: list[str] | None) -> list[str] | None:
-        return None if hosts is None else _validate_allowed_host_names(hosts)
+        return None if hosts is None else normalize_allowed_hosts(hosts)
 
 
 class PhaseNetworkPolicyConfig(_AllowedHostsValidation, BaseModel):

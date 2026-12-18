@@ -606,7 +606,7 @@ driver 怎么完成这些操作（主机直接读写，或借平台实例）是 
   `network_mode: none` 的服务不出网。
 - 阶段策略：agent 阶段用 `[agent].network_mode`（缺省 `[environment]`），判分阶段用
   `[verifier].network_mode`；取值 `public`、`no-network`、`allowlist`，分别对应 `set_egress` 的
-  `any`、`none`、`allowlist`。阶段之间由 flow 切换。
+  `any`、`none`、`allowlist`，再应用平台上限和运行追加的放行项（7.3）。阶段之间由 flow 切换。
 - 后端表达不了 `allowlist` 时在准入阶段按平台缺口拒绝。
 
 ### 5.7 计划的形状
@@ -794,9 +794,9 @@ create 在其中排队时核心不设时限，请求超时从请求发出时算�
 | 部署配置（平台文件） | 选哪个后端及其设置、存储（第 4 章）、构造请求要用的数字（8.2） | 部署方 |
 | 运行配置 | 与 `task.toml` 同形的字段，加运行级字段（2.5） | 调用方（训练里是 recipe） |
 
-部署配置的字段与默认值见 [REFERENCE](REFERENCE_zh.md#部署文件)。部署配置不含任务语义。站点的特殊规则若涉及任务写法（某站点的"public"只能放行一台反代主机、
-服务的缺省资源、给 agent 服务加的环境变量），由调用方在运行配置里写。联网例外：任务写不了的、每次运行各自的主机放在 `added_hosts`，追加进任务的白名单而不是替换；
-站点给不了公网时，用 `default_network_mode` 给没写联网要求的任务定模式。
+部署配置的字段与默认值见 [REFERENCE](REFERENCE_zh.md#部署文件)。部署配置不含任务语义。服务的缺省资源、给 agent 服务加的
+环境变量由调用方在运行配置里写。任务没写网络模式时用 `default_network_mode`。OpenSandbox 可用 `egress_allowlist` 限制各阶段的出网范围，任务显式要求 `public`
+也受此限。规划时先应用这个上限，再追加可信调用方的 `added_hosts`。
 
 ## 第 8 章 平台事实与校验
 

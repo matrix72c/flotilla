@@ -508,24 +508,29 @@ async def test_builtin_scripts_need_the_agent_service(case: Case) -> None:
     await case.rejected()
 
 
-async def test_phase_network_policy(case: Case) -> None:
-    # The environment is declared no-network; the Actors' phase is public, which the fake platform can express.
+@pytest.mark.parametrize("limited", [False, True])
+async def test_phase_network_policy(case: Case, limited: bool) -> None:
+    if limited:
+        data = case.cfg.model_dump(mode="json")
+        data["opensandbox"]["network"] = {"link": "sandbox", "egress_allowlist": ["mirror.example"]}
+        case.cfg = PlatformConfig.from_mapping(data)
     case.edit("task.toml", "[verifier]", '[agent]\nnetwork_mode = "public"\n\n[verifier]')
-    switches: list[tuple[bool, str, str]] = []
+    switches: list[tuple[bool, str, ExternalPolicy]] = []
     set_egress = case.platform.set_egress
 
     async def recording(handle: InstanceHandle, policy: ExternalPolicy) -> None:
         done = all((case.units[s], "/logs/agent/scripted.log") in case.fs.files for s in ("desk-a", "desk-b"))
-        switches.append((done, handle.iid, policy.mode))
+        switches.append((done, handle.iid, policy))
         await set_egress(handle, policy)
 
     case.patch.setattr(case.platform, "set_egress", recording)
     score(await case.play(), 1, 1)
     assert all(case.specs[s].external.mode == "none" for s in case.specs)  # opened with no egress
-    # The Actors work with the internet; the declared isolation is back before anything is collected.
-    opened = {iid for done, iid, mode in switches if not done and mode == "any"}
+    acting = ExternalPolicy.allowlist(["mirror.example"]) if limited else ExternalPolicy(mode="any")
+    assert {policy for done, _, policy in switches if not done} == {acting}
+    opened = {iid for done, iid, _ in switches if not done}
     assert {case.units["desk-a"], case.units["desk-b"]} <= opened
-    assert {mode for done, _, mode in switches if done} == {"none"}
+    assert {policy.mode for done, _, policy in switches if done} == {"none"}
 
 
 async def test_service_sizes_in_the_task_and_the_run_config(case: Case) -> None:

@@ -465,3 +465,44 @@ def test_a_phase_that_names_its_own_mode_gets_the_hosts_and_one_that_inherits_ke
     assert config.environment.allowed_hosts == ["gw.example"]  # not listed twice
     assert config.agent.network_mode is None  # inherits the environment's, hosts included
     assert config.verifier.allowed_hosts == ["grader.example", "gw.example"]
+
+
+def test_empty_site_allowlist_caps_the_implicit_public_baseline(harbor: Path) -> None:
+    _network(harbor, "")
+    config = load_definition(harbor, params={}, egress_allowlist=()).config
+    assert config.environment.network_mode == "allowlist"
+    assert config.environment.allowed_hosts == []
+    assert config.agent.network_mode is None
+    assert config.verifier.network_mode is None
+
+
+def test_task_allowlist_keeps_only_the_overlap_with_the_site(harbor: Path) -> None:
+    _network(
+        harbor,
+        'network_mode = "allowlist"\nallowed_hosts = ["*.dev.example", "EXAMPLE.", "Other.Example.", '
+        '"notexample", "192.0.2.0/24", "2001:db8::1", "198.51.100.8", "203.0.113.1"]',
+        agent='network_mode = "allowlist"\nallowed_hosts = ["*.example", "10.0.0.0/8"]',
+        verifier='network_mode = "no-network"',
+    )
+    config = load_definition(
+        harbor,
+        params={},
+        egress_allowlist=("*.example", "192.0.2.128/25", "2001:db8::/64", "198.51.100.8/32"),
+    ).config
+    assert config.environment.allowed_hosts == [
+        "*.dev.example",
+        "other.example",
+        "192.0.2.128/25",
+        "2001:db8::1",
+        "198.51.100.8",
+    ]
+    assert config.agent.allowed_hosts == ["*.example"]
+    assert config.verifier.network_mode == "no-network"
+
+
+def test_task_wildcard_cannot_expand_site_hosts_or_turn_them_into_ip_rules(harbor: Path) -> None:
+    _network(harbor, 'network_mode = "allowlist"\nallowed_hosts = ["*.example", "*.0.1"]')
+    config = load_definition(
+        harbor, params={}, egress_allowlist=("pkg.example", "*.internal.example", "10.0.0.1")
+    ).config
+    assert config.environment.allowed_hosts == ["pkg.example", "*.internal.example"]

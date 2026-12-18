@@ -662,7 +662,7 @@ phase.
   networks, or with `network_mode: none`, does not egress.
 - The phase policy: the agent phase uses `[agent].network_mode` (defaulting to `[environment]`), the grading phase
   `[verifier].network_mode`; the values `public`, `no-network` and `allowlist` correspond to `set_egress`'s `any`,
-  `none` and `allowlist`. The flow switches between phases.
+  `none` and `allowlist` before platform limits and run-specific additions (7.3). The flow switches between phases.
 - When the backend cannot express `allowlist`, the task is refused at admission as a platform gap.
 
 ### 5.7 The shape of a plan
@@ -861,11 +861,10 @@ the request timeout starts when the request is sent.
 | The run config | `task.toml`-shaped fields plus the run-level ones (2.5) | The caller (a recipe, in training) |
 
 The deployment file's fields and defaults are in [REFERENCE](REFERENCE.md#deployment-file). The deployment file
-contains no task semantics. Where a site's special rules touch how a task is written (a site where "public" can only
-allow one reverse-proxy host, a service's default resources, an environment variable added to the agent service), the
-caller writes them in the run config. Network is the exception: a run-specific host the task cannot name is
-`added_hosts`, which joins the task's allowlists instead of replacing them, and a site that cannot give a public network
-sets `default_network_mode` for tasks that state no network.
+contains no task semantics. The caller sets a service's default resources and any extra environment variables for
+the agent service in the run config. For egress, `default_network_mode` supplies a missing task mode. OpenSandbox's
+optional `egress_allowlist` limits what each phase can reach, even when the task explicitly requests `public`.
+Planning adds the trusted caller's `added_hosts` after applying that limit.
 
 ## Chapter 8 Platform facts and validation
 
