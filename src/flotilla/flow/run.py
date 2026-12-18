@@ -169,6 +169,7 @@ def plan(platform: PlatformConfig, configs: ImageConfigSource, task: Path, confi
             run_config=config.config,
             timeout_multiplier=config.timeout_multiplier,
             default_network_mode=config.default_network_mode,
+            egress_allowlist=platform.egress_allowlist,
             added_hosts=config.added_hosts,
         )
     except TaskError as exc:

@@ -196,6 +196,10 @@ class PlatformConfig(_Model):
             raise ConfigError([f"backend {self.backend!r} has no [opensandbox] settings"])
         return self.opensandbox
 
+    @property
+    def egress_allowlist(self) -> tuple[str, ...] | None:
+        return self.opensandbox.network.egress_allowlist if self.opensandbox is not None else None
+
     def image_configs(self) -> ImageConfigSource:
         """Where compose reads each image's config from, as the selected backend provides it.
 

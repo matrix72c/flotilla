@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from flotilla.backends import BackendSettings, CreatePacing, ExecPacing, Pacing, ReapPacing
+from flotilla.models.harbor import normalize_allowed_hosts
 from flotilla.platform.opensandbox.filesystem import FilesystemProtocol
 
 PositiveInt = Annotated[int, Field(gt=0)]
@@ -25,6 +26,17 @@ class OpenSandboxNetwork(_Model):
     sandbox_cidrs: tuple[str, ...] = ()
     platform_cidrs: tuple[str, ...] = ()
     max_rules: PositiveInt = 4096
+    egress_allowlist: tuple[str, ...] | None = None
+
+    @field_validator("egress_allowlist")
+    @classmethod
+    def _egress(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        if value is None:
+            return None
+        hosts = normalize_allowed_hosts(value)
+        if any(host.endswith("/0") for host in hosts):
+            raise ValueError("egress_allowlist cannot contain a catch-all CIDR")
+        return tuple(hosts)
 
     @field_validator("sandbox_cidrs", "platform_cidrs")
     @classmethod

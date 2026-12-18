@@ -98,7 +98,7 @@ task/
 | `[environment].workdir` | `working_dir` of `main` |
 | `[environment].cpus` | CPU of `main` |
 | `[environment].memory` / `memory_mb` | Memory of `main` (set only one) |
-| `[environment].network_mode` | `"public"`, `"allowlist"` or `"no-network"`; `no-network` opens every service with no external access while preserving their Compose networks |
+| `[environment].network_mode` | `"public"`, `"allowlist"` or `"no-network"`; `no-network` requests no external access while preserving Compose networks. The caller can still add `RunConfig.added_hosts` |
 | `[environment].allowed_hosts` | With `network_mode = "allowlist"`: the hosts, wildcards (`*.example.com`) and CIDRs a service may reach |
 | `[environment].allow_internet` | `false` selects `no-network`, `true` selects `public`. Explicit `network_mode` takes precedence; otherwise ignored when `allowed_hosts` is present |
 
@@ -294,7 +294,7 @@ A deployment is one TOML file, loaded with `PlatformConfig.from_toml(path)`. Com
 tables (`[opensandbox.network]` is the `network` table of `[opensandbox]`). Durations are seconds. Validation errors
 show field paths, not input values.
 
-The file describes one platform. What a task or caller decides — a service's size, a phase's egress, how many
+The file describes one platform. What a task or caller decides — a service's size, a phase's requested egress, how many
 environments run at once — is not here.
 
 ### `backend` and `[backends.<name>]`
@@ -349,7 +349,14 @@ Exactly one backend table may be present.
 | `ingress` | `"deployment"` | Use the platform's own inbound isolation, or opt into sandbox-identity ingress rules (`"sandbox"`, requires `link = "sandbox"`) |
 | `sandbox_cidrs` | `[]` | Sandbox address ranges; used when `link = "cidr"` |
 | `platform_cidrs` | `[]` | Platform infrastructure ranges excluded from an `any` egress policy. `any` under `link = "cidr"` requires these |
+| `egress_allowlist` | unset | Upper bound on task egress. Like `allowed_hosts`, an array of strings: domain names, wildcards (`*.example.com`), IP addresses or CIDRs |
 | `max_rules` | `4096` | Maximum rules in one network policy |
+
+Planning resolves each phase's request from the task and `RunConfig.default_network_mode`, then applies
+`egress_allowlist` if set. `public` (including `allow_internet = true`) gets the platform list. `allowlist` gets the
+intersection of `allowed_hosts` and the platform list. `no-network` stays closed. `[]` allows no task-selected destinations;
+omitting the key leaves the request unchanged. Planning adds the trusted caller's `RunConfig.added_hosts` last,
+so a model proxy listed there remains reachable even with `[]` or `no-network`.
 
 ### `[storage]` (required)
 

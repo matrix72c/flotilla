@@ -86,7 +86,7 @@ task/
 | `[environment].workdir` | `main` 的 `working_dir` |
 | `[environment].cpus` | `main` 的 CPU |
 | `[environment].memory` / `memory_mb` | `main` 的内存（只设一个） |
-| `[environment].network_mode` | `"public"`、`"allowlist"` 或 `"no-network"`；`no-network` 让每个服务都没有外部访问，同时保留它们的 Compose 网络 |
+| `[environment].network_mode` | `"public"`、`"allowlist"` 或 `"no-network"`；`no-network` 要求禁止出网，同时保留 Compose 网络。调用方仍可通过 `RunConfig.added_hosts` 追加放行目标 |
 | `[environment].allowed_hosts` | 配合 `network_mode = "allowlist"`：服务可访问的主机、通配符（`*.example.com`）与 CIDR |
 | `[environment].allow_internet` | `false` 选择 `no-network`，`true` 选择 `public`。显式的 `network_mode` 优先；否则在存在 `allowed_hosts` 时忽略 |
 
@@ -256,7 +256,7 @@ env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla �
 接受 `--config <path>` 并加载同一个文件。字段路径按 TOML 表书写（`[opensandbox.network]` 是 `[opensandbox]` 的
 `network` 表）。时长以秒为单位。校验错误显示字段路径，不显示输入值。
 
-该文件描述一个平台。任务或调用方决定的东西——服务的尺寸、阶段的出网、同时运行多少个环境——不在这里。
+该文件描述一个平台。任务或调用方决定的东西——服务的尺寸、各阶段的出网要求、同时运行多少个环境——不在这里。
 
 ### `backend` 与 `[backends.<name>]`
 
@@ -310,7 +310,13 @@ env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla �
 | `ingress` | `"deployment"` | 使用平台自己的入站隔离，或选择按沙盒身份的入站规则（`"sandbox"`，需要 `link = "sandbox"`） |
 | `sandbox_cidrs` | `[]` | 沙盒地址段；`link = "cidr"` 时使用 |
 | `platform_cidrs` | `[]` | 从 `any` 出网策略中排除的平台基础设施段。`link = "cidr"` 下的 `any` 需要这些 |
+| `egress_allowlist` | 未设 | 任务出网范围的上限。与 `allowed_hosts` 一样是字符串数组：域名、通配符（`*.example.com`）、IP 地址或 CIDR |
 | `max_rules` | `4096` | 一个网络策略里的最大规则数 |
+
+规划时先按任务声明和 `RunConfig.default_network_mode` 确定各阶段的出网要求，再应用 `egress_allowlist`。
+`public`（含 `allow_internet = true`）只放行平台名单，`allowlist` 取 `allowed_hosts` 与平台名单的交集，`no-network` 仍禁止出网。
+设为 `[]` 不放行任何任务自选的目标；未设则保留原要求。最后追加可信调用方的 `RunConfig.added_hosts`，因此即使设为 `[]`
+或阶段为 `no-network`，列在 `added_hosts` 里的模型代理仍可访问。
 
 ### `[storage]`（必填）
 

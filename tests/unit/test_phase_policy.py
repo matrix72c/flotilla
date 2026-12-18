@@ -35,3 +35,29 @@ def test_a_phase_egress_the_deployment_cannot_express_is_refused_before_create(t
     with pytest.raises(Refused, match=r"\[agent\] network_mode") as refused:
         plan(platform, FakeConfigs(), task, run)
     assert refused.value.origin == "platform"
+
+
+@pytest.mark.parametrize("limit", [[], ["Mirror.Example."]])
+def test_sandbox_caps_public_egress_before_adding_run_hosts(tmp_path: Path, limit: list[str]) -> None:
+    task = write_task(tmp_path / "t", image=APP, verifier=True) / "ds" / "task-a"
+    network = {"link": "sandbox", "egress_allowlist": limit}
+    platform = config(opensandbox={**config_data()["opensandbox"], "network": network})
+    run = RunConfig(
+        run_id="r",
+        output_dir=tmp_path / "out",
+        default_network_mode="allowlist",
+        added_hosts=("proxy.example",),
+        config={
+            "environment": {"allow_internet": True},
+            "agent": {"network_mode": "no-network"},
+            "verifier": {"network_mode": "public"},
+        },
+    )
+    planned = plan(platform, FakeConfigs(), task, run)
+    expected = ("mirror.example", "proxy.example") if limit else ("proxy.example",)
+    assert planned.verifier is not None
+    for group in planned.groups:
+        assert group.trial.external.mode == "allowlist"
+        assert group.trial.external.hosts == expected
+    assert _phase_policy(planned.definition.config.agent).hosts == ("proxy.example",)
+    assert _phase_policy(planned.definition.config.verifier).hosts == expected

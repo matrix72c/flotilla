@@ -152,6 +152,12 @@ def test_unrestricted_egress_needs_a_cidr_link_with_platform_cidrs() -> None:
     assert config().platform_capabilities().external_forms == {"none", "allowlist", "any"}
 
 
+@pytest.mark.parametrize("host", ["https://mirror.example", "sandbox:any", "0.0.0.0/0", "::/0"])
+def test_egress_limit_rejects_invalid_targets(host: str) -> None:
+    with pytest.raises(ValidationError, match="egress_allowlist"):
+        config(opensandbox={**config_data()["opensandbox"], "network": {"egress_allowlist": [host]}})
+
+
 def test_sandbox_link_is_explicit_and_translated_without_sandbox_cidrs() -> None:
     assert config().network_settings().link == "cidr"
     cfg = config(opensandbox={**config_data()["opensandbox"], "network": {"link": "sandbox"}})

@@ -9,6 +9,7 @@ import copy
 import re
 import tomllib
 from collections.abc import Mapping, Sequence
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from typing import Any, get_args, get_origin
 
@@ -17,14 +18,16 @@ from pydantic import BaseModel, ValidationError
 from flotilla.compose.model import MAIN, Finding
 from flotilla.compose.parse import ComposeError, read_document
 from flotilla.compose.paths import confined, valid_name
-from flotilla.compose.task import ALLOWLIST, NO_NETWORK, TaskError, load_environment, network_mode
+from flotilla.compose.task import TaskError, load_environment, network_mode
 from flotilla.compose.verifier import resolve_verifier_environment, verifier_environment_mode
 from flotilla.models.harbor import (
     AgentConfig,
     ArtifactConfig,
     EnvironmentConfig,
+    NetworkMode,
     TaskConfig,
     TaskPaths,
+    normalize_allowed_hosts,
 )
 from flotilla.models.task import ActorSpec, EnvironmentMode, TaskDefinition
 
@@ -47,12 +50,13 @@ def load_definition(
     run_config: Mapping[str, Any] | None = None,
     timeout_multiplier: float | None = None,
     default_network_mode: str | None = None,
+    egress_allowlist: Sequence[str] | None = None,
     added_hosts: Sequence[str] = (),
 ) -> TaskDefinition:
     """Read, normalize the Harbor form, merge the run config, apply the run's network, the multiplier, check.
 
     `run_config` is in `task.toml`'s shape: what it writes replaces the task's field of the same name.
-    `default_network_mode` and `added_hosts` are the run's network over the merged task (`_run_network`).
+    `default_network_mode` fills an unset baseline; `egress_allowlist` limits the task before `added_hosts`.
 
     Raises `TaskError` for every planning error of design 4.2 that needs only the task and the
     parameters (harness and platform checks are the caller's).
@@ -84,8 +88,12 @@ def load_definition(
             if picked:
                 task[section] = {**_table(task, section), **picked}
 
-    _run_network(task, default_network_mode, added_hosts)
+    if default_network_mode is not None:
+        environment = task.setdefault("environment", {})
+        if isinstance(environment, dict) and network_mode(environment) is None:
+            environment["network_mode"] = default_network_mode
     config = _validate(TaskConfig, task, "")
+    _run_network(config, egress_allowlist, added_hosts)
     if timeout_multiplier is not None:
         _multiply(config, timeout_multiplier)
     specs = tuple(
@@ -169,27 +177,50 @@ def _merge_actors(actors: dict[str, dict[str, Any]], over: Any) -> None:
         actors[name] = _merge(actors[name], table)
 
 
-def _run_network(task: dict[str, Any], default_mode: str | None, added_hosts: Sequence[str]) -> None:
-    """The run's network over the task's: `default_mode` where `[environment]` names no network mode, then
-    `added_hosts` into every phase that does not reach the public network.
-
-    A phase that names no mode keeps the environment's, so only the environment and the phases that name
-    their own get the hosts; a `no-network` phase becomes an allowlist of just them.
-    """
-    environment = task.setdefault("environment", {})
-    if not isinstance(environment, dict):
-        return  # not a table: validation says so
-    if default_mode is not None and network_mode(environment) is None:
-        environment["network_mode"] = default_mode
-    if not added_hosts:
+def _run_network(config: TaskConfig, limit: Sequence[str] | None, added_hosts: Sequence[str]) -> None:
+    """Limit validated task destinations before adding trusted run hosts; unset phases inherit the result."""
+    if limit is None and not added_hosts:
         return
-    for name in ("environment", "agent", "verifier"):
-        table = task.get(name)
-        if not isinstance(table, dict) or network_mode(table) not in (ALLOWLIST, NO_NETWORK):
+    try:
+        extra = normalize_allowed_hosts(added_hosts)
+    except ValueError as exc:
+        raise TaskError(f"added_hosts: {exc}") from exc
+    for phase in (config.environment, config.agent, config.verifier):
+        mode = phase.network_mode
+        if mode is None or (mode == NetworkMode.NO_NETWORK and not extra):
             continue
-        hosts = list(table.get("allowed_hosts") or ())
-        table["network_mode"] = ALLOWLIST
-        table["allowed_hosts"] = [*hosts, *(host for host in added_hosts if host not in hosts)]
+        hosts: Sequence[str] = phase.allowed_hosts or ()
+        if mode == NetworkMode.PUBLIC:
+            if limit is None:
+                continue
+            hosts = limit
+        elif limit is not None:
+            hosts = _intersection(hosts, limit)
+        phase.network_mode = NetworkMode.ALLOWLIST
+        phase.allowed_hosts = list(dict.fromkeys([*hosts, *extra]))
+
+
+def _intersection(requested: Sequence[str], limit: Sequence[str]) -> list[str]:
+    """Overlapping CIDRs or domain patterns always intersect at the narrower of the two."""
+    networks: dict[str, IPv4Network | IPv6Network | None] = {}
+    for target in (*requested, *limit):
+        try:
+            networks[target] = ip_network(target)
+        except ValueError:
+            networks[target] = None
+    result = []
+    for host in requested:
+        for rule in limit:
+            a, b = networks[host], networks[rule]
+            if a is not None and b is not None:
+                if a.overlaps(b):
+                    result.append(host if a.prefixlen >= b.prefixlen else rule)
+            elif a is None and b is None:
+                if host == rule or (rule.startswith("*.") and host.endswith(rule[1:])):
+                    result.append(host)
+                elif host.startswith("*.") and rule.endswith(host[1:]):
+                    result.append(rule)
+    return result
 
 
 def _merge(base: Any, over: Any) -> Any:
