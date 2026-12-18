@@ -54,12 +54,13 @@ def _str(value: object) -> str:
 
 
 def _env(value: object) -> dict[str, str]:
-    """`Env` is a `KEY=VALUE` list; entries without `=` are ignored, as in Docker."""
+    """`Env` is a `KEY=VALUE` list; entries without `=` are ignored, as in Docker. So is one whose name starts
+    with `-`: no shell can set it and nothing can refer to it, so the image loses nothing it had."""
     out: dict[str, str] = {}
     if isinstance(value, Sequence) and not isinstance(value, str):
         for item in value:
             key, sep, val = str(item).partition("=")
-            if sep and key:
+            if sep and key and not key.startswith("-"):
                 out[key] = val
     return out
 

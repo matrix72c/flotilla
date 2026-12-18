@@ -557,3 +557,10 @@ networks:
 def test_a_services_environment_is_its_own(tmp_path: Path) -> None:
     path = task_dir(tmp_path, compose="services:\n  main:\n    environment:\n      DECLARED: value\n")
     assert plan(path).units["main"].context.env["DECLARED"] == "value"
+
+
+def test_an_image_environment_entry_no_shell_can_set_is_dropped(tmp_path: Path) -> None:
+    configs = Configs(**{APP: {**ROOT_CONFIG, "Env": ["IMAGE_ONLY=from-image", "-XX:ConcGCThreads=2", "=nameless"]}})
+    env = plan(task_dir(tmp_path), configs=configs).units["main"].context.env
+    assert env["IMAGE_ONLY"] == "from-image"
+    assert "-XX:ConcGCThreads" not in env and "" not in env
