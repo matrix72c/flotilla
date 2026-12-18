@@ -479,7 +479,8 @@ Actor's `timeout_sec`: at the limit it cancels `run` and stops every process sta
 | `identity(user)` | Resolve `name[:group]` to `uid:gid` by Docker's rules against the image's `/etc/passwd` and `/etc/group` |
 | `upload_file`, `download_file`, `upload_dir`, `download_dir` | Local paths. Path constraints and the backend's `max_transfer_bytes` are enforced; links and special files are refused in, kept inside or skipped out |
 
-A harness returns `ActorReport` with `completed`, `max_turns` or `failed`; a process that never started, a stop that
+A harness returns `ActorReport` with `completed`, `max_turns` or `failed`; the flow records `timeout` at the Actor's
+`timeout_sec` and `budget` once a harness's `budget_exhausted` event is set. A process that never started, a stop that
 cannot be confirmed and any platform error are raised, and the verdict names the harness as the origin.
 `flotilla.flow.oracle.OracleHarness(task_dir)` runs the task's reference solution.
 

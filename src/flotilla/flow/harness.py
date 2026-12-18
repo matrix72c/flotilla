@@ -12,7 +12,9 @@ from flotilla.models.task import ActorSpec
 from flotilla.platform.fileroot import FileStat
 from flotilla.runtime.environment import Process, Service
 
-EndReason = Literal["completed", "max_turns", "failed", "timeout"]
+#: `budget`: the Actor's own budget was spent, one the flow does not measure (the harness's
+#: `budget_exhausted`, see `Harness.run`); like `timeout`, the run goes on to be graded.
+EndReason = Literal["completed", "max_turns", "failed", "timeout", "budget"]
 
 
 @dataclass(frozen=True)
@@ -133,5 +135,10 @@ class Harness(Protocol):
         as `timeout`; a harness returns `completed`, `max_turns` or `failed`. A process that never
         started, a stop that cannot be confirmed and any platform error are raised, not reported as
         `failed`.
+
+        A harness that measures a budget of its own may expose `budget_exhausted`, an `asyncio.Event`
+        it sets once that budget is spent: the flow then ends the Actor as `budget`, by the path of
+        `timeout` -- whichever of the event, the limit and this call comes first. A harness whose
+        Actor ended on its own after that event may also return `budget` itself.
         """
         ...

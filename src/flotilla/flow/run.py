@@ -24,7 +24,7 @@ from flotilla.compose.task import TaskError, load_environment
 from flotilla.compose.verifier import resolve_verifier_environment
 from flotilla.config import PlatformConfig
 from flotilla.core.admission import admission_errors
-from flotilla.core.waiting import Expired, within
+from flotilla.core.waiting import Aborted, Expired, within
 from flotilla.flow.harness import ActorReport, ActorService, Harness, HarnessCapabilities
 from flotilla.flow.verdict import Origin, Phase, Verdict
 from flotilla.models.harbor import (
@@ -544,17 +544,25 @@ async def _act(
 
     At the limit the harness is cancelled and every process it started is stopped with confirmation
     (`Process.stop` reclaims the environment and raises when it cannot confirm); the Actor's end is
-    `timeout` and the run goes on to be graded, as Harbor grades an agent that timed out.
+    `timeout` and the run goes on to be graded, as Harbor grades an agent that timed out. A harness
+    that exposes `budget_exhausted` (see `Harness.run`) ends the same way as `budget` once it sets
+    that event.
     """
     service = ActorService(environment.service(actor.service))
+    spent = getattr(harness, "budget_exhausted", None)
     with _trace.span(f"actor.{actor.name}", {"flotilla.service": actor.service}) as acting:
         began = clock.monotonic()
         try:
-            report = await within(clock, actor.timeout_sec, harness.run(actor, service, out / "actor" / actor.name))
-        except Expired:
+            report = await within(
+                clock,
+                actor.timeout_sec,
+                harness.run(actor, service, out / "actor" / actor.name),
+                abort=() if spent is None else (spent,),
+            )
+        except (Expired, Aborted) as end:
             for process in service._processes:
                 await process.stop()
-            report = ActorReport("timeout", clock.monotonic() - began)
+            report = ActorReport("timeout" if isinstance(end, Expired) else "budget", clock.monotonic() - began)
         acting.set_attribute("flotilla.end_reason", report.reason)
     reports[actor.name] = report
 

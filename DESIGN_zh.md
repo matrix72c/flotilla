@@ -709,7 +709,9 @@ Harness
 
 - flow 交给它：绑定好的 Actor（题面、env、解析成 `uid:gid` 的 user、workdir、MCP、`skills_dir`、
   轨迹），它所在服务的句柄（执行与文件，第 3 章），以及它自己的输出目录 `out`。
-- 它返回 `ActorReport`：结束原因（`completed`、`max_turns`、`failed`）与耗时；`timeout` 由 flow 记。
+- 它返回 `ActorReport`：结束原因（`completed`、`max_turns`、`failed`）与耗时；`timeout` 和 `budget` 由 flow 记。
+- 自己计量某种预算的 harness 可以暴露 `budget_exhausted`（一个 `asyncio.Event`），预算用完时置位；flow 按
+  `timeout` 的路径把 Actor 记成 `budget`（6.4），运行照常判分。
 - agent 进程没起来、停止确认不了、平台错误：抛出，不报成 `failed`。
 - Oracle（2.7）是一个内置 harness。
 
@@ -739,7 +741,7 @@ Harness
 | 情形 | status | origin | retryable |
 |---|---|---|---|
 | 任务脚本或内置取证/判分超出预算 | `infra` | `task` | 是 |
-| Actor 超出时限 | 不是失败：结束原因记 `timeout`，照常判分 | | |
+| Actor 超出时限，或用完 harness 自己计量的预算 | 不是失败：结束原因记 `timeout` 或 `budget`，照常判分 | | |
 | 一个组没能在时限内打开 | `infra` | `platform` | 是 |
 | 执行或文件通道失败（grading SDK 看到） | `infra` | `platform` | 是 |
 | 服务没起来（`SERVICE`）：healthcheck 失败、一次性服务非零退出、主进程启动后退出 | `infra` | `task` | 否 |
@@ -760,6 +762,8 @@ Harness
 - **时限由 flow 执行。** 到 Actor 的 `timeout_sec`，flow 取消它的 harness，确认停掉 harness 在服务里
   起的进程（3.3.3），结束原因记 `timeout`，照常取证判分。与 Harbor 一致：agent 超时、非零退出、
   上下文超长都照常判分。harness 不实现时限。
+- **harness 自己的预算用完，走同一条路。** harness 计量 flow 看不见的预算时可以暴露 `budget_exhausted`，
+  预算用完时置位；flow 按 `timeout` 的路径处理，结束原因记 `budget`。
 - **一个 harness 抛错，取消其他 Actor。** 抛错说明这次运行不可信，整次记 `infra`，
   `origin = harness`。
 - 停止确认不了时本次不判分（6.2 第 1 条）。
