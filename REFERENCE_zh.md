@@ -432,7 +432,8 @@ env 文件值或变量名里的 `$` 无论是否加引号都拒绝。Flotilla �
 | `identity(user)` | 按 Docker 规则对照镜像的 `/etc/passwd` 与 `/etc/group`，把 `name[:group]` 解析成 `uid:gid` |
 | `upload_file`、`download_file`、`upload_dir`、`download_dir` | 本机路径。路径约束与后端的 `max_transfer_bytes` 强制执行；链接与特殊文件放入时拒绝、取出时保留在树内或跳过 |
 
-harness 返回带 `completed`、`max_turns` 或 `failed` 的 `ActorReport`；没能启动的进程、确认不了的停止以及任何平台错误
+harness 返回带 `completed`、`max_turns` 或 `failed` 的 `ActorReport`；flow 在 Actor 的 `timeout_sec` 到点时记 `timeout`，
+在 harness 的 `budget_exhausted` 事件置位后记 `budget`。没能启动的进程、确认不了的停止以及任何平台错误
 都抛出，verdict 把 harness 记为 origin。`flotilla.flow.oracle.OracleHarness(task_dir)` 运行任务的参考解。
 
 ### 取消与错误

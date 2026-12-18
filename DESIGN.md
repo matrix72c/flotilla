@@ -769,8 +769,10 @@ Harness
 - The flow gives it: the bound Actor (its instruction, env, user resolved to `uid:gid`, workdir, MCP, `skills_dir`,
   trajectory), the handle of the service it is in (execution and files, Chapter 3), and its own output directory
   `out`.
-- It returns an `ActorReport`: the ending (`completed`, `max_turns`, `failed`) and the duration; `timeout` is
-  recorded by the flow.
+- It returns an `ActorReport`: the ending (`completed`, `max_turns`, `failed`) and the duration; `timeout` and
+  `budget` are recorded by the flow.
+- A harness that measures a budget of its own exposes `budget_exhausted`, an `asyncio.Event` it sets once that
+  budget is spent; the flow then ends the Actor as `budget` by the `timeout` path (6.4), and the run is graded.
 - An agent process that never started, a stop that cannot be confirmed, a platform error: raise; do not report it as
   `failed`.
 - Oracle (2.7) is a built-in harness.
@@ -801,7 +803,7 @@ The last three are `task.toml` fields, and the run config overrides them by the 
 | Situation | status | origin | retryable |
 |---|---|---|---|
 | A task script, or built-in collection/grading, exceeds its budget | `infra` | `task` | Yes |
-| An Actor exceeds its limit | Not a failure: the ending is recorded as `timeout` and grading proceeds as usual | | |
+| An Actor exceeds its limit, or spends the budget its harness measures | Not a failure: the ending is recorded as `timeout` or `budget` and grading proceeds as usual | | |
 | A group does not open within its limit | `infra` | `platform` | Yes |
 | The execution or file channel fails (as the grading SDK sees it) | `infra` | `platform` | Yes |
 | A service does not come up (`SERVICE`): a failed healthcheck, a one-shot service exiting nonzero, the main process exiting after it started | `infra` | `task` | No |
@@ -824,6 +826,9 @@ directory when it starts.
   processes the harness started in the service are stopped (3.3.3), records the ending as `timeout`, and collects and
   grades as usual. As in Harbor, an agent that times out, exits nonzero or overruns its context is graded as usual.
   The harness does not implement the limit.
+- **A harness's own budget ends the Actor the same way.** A harness that measures a budget the flow cannot see
+  exposes `budget_exhausted`, an event it sets once that budget is spent; the flow then takes the `timeout` path and
+  records the ending as `budget`.
 - **One harness raising cancels the other Actors.** A raise means this trial cannot be trusted; the whole trial is
   recorded `infra`, `origin = harness`.
 - If a stop cannot be confirmed, this trial is not graded (6.2, item 1).

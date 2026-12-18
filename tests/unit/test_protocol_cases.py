@@ -668,6 +668,55 @@ async def test_the_flow_stops_what_a_timed_out_harness_left_running(case: Case) 
     assert (iid, pid) in stopped
 
 
+async def test_a_harness_that_spends_its_budget_ends_as_budget_stopped_and_scored(case: Case) -> None:
+    """A harness's `budget_exhausted` ends its Actor by the limit's path -- the harness cancelled, its processes
+    stopped with confirmation -- recorded as `budget`, before `timeout_sec` and with the run still graded."""
+    scripted = case.harness
+    spent = asyncio.Event()
+    left: dict[str, str] = {}
+
+    class Budgeted:
+        capabilities = scripted.capabilities
+        mounts = scripted.mounts
+        budget_exhausted = spent
+
+        async def run(self, actor: ActorSpec, service: ActorService, out: Path) -> ActorReport:
+            if actor.name != "inspector":
+                return await scripted.run(actor, service, out)
+            process = await service.start_process(["budgeted-actor"])
+            left[case.units[actor.service]] = process.id
+            asyncio.get_running_loop().call_later(0.05, spent.set)
+            await asyncio.Event().wait()  # never returns and never stops its own process
+            raise AssertionError("unreachable")
+
+    stopped: list[tuple[str, str]] = []
+    stop = case.platform.stop_process
+
+    async def recorded(handle: InstanceHandle, pid: str, *, timeout: float) -> None:
+        stopped.append((handle.iid, pid))
+        await stop(handle, pid, timeout=timeout)
+
+    case.patch.setattr(case.platform, "stop_process", recorded)
+    case.config = replace(case.config, harnesses=dict.fromkeys(case.scripts, Budgeted()))
+    v = await case.play()
+    assert v["status"] == "scored"
+    assert v["actors"]["inspector"] == {"reason": "budget", "duration_sec": 0}
+    assert v["actors"]["picker"]["reason"] == "completed"
+    ((iid, pid),) = left.items()
+    assert (iid, pid) in stopped
+
+
+async def test_an_unspent_budget_event_leaves_the_limit_in_charge(case: Case) -> None:
+    """The limit and the budget event race: an event never set leaves `timeout_sec` to name the ending."""
+    late = ScriptedHarness(
+        case.scripts, case.platform, capabilities=CAPS, clock=case.clock, budget_exhausted=asyncio.Event()
+    )
+    case.never_finish(120)
+    case.config = replace(case.config, harnesses=dict.fromkeys(case.scripts, late))
+    v = await case.play()
+    assert v["actors"]["inspector"] == {"reason": "timeout", "duration_sec": 120}
+
+
 async def test_a_harness_that_raises_timeout_error_is_the_harness(case: Case) -> None:
     """The flow enforces the Actors' limits; a `TimeoutError` out of a harness is the harness's own failure."""
 

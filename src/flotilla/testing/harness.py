@@ -49,12 +49,14 @@ class ScriptedHarness:
         capabilities: HarnessCapabilities,
         mounts: Sequence[SharedVolume] = (),
         clock: Clock | None = None,
+        budget_exhausted: asyncio.Event | None = None,
     ) -> None:
         self.scripts = scripts
         self.platform = platform
         self.clock = clock or platform.clock
         self.capabilities = capabilities
         self.mounts = mounts
+        self.budget_exhausted = budget_exhausted  # what the flow ends the Actor on (Harness.run)
         self.received: list[ActorSpec] = []
 
     async def run(self, actor: ActorSpec, service: ActorService, out: Path) -> ActorReport:
